@@ -409,6 +409,15 @@ still apply to the pull request; this section only removes the question.
 - **Fixing a red scheduled run.** When a scheduled or nightly run fails and
   the cause is in this repository (a script, a test, a pin, a timeout), fix
   it. File for the owner only when the fix needs something in the list below.
+- **Syncing the shared command-refusal list.** Whenever the nightly check
+  flags a stale copy of `tests/fixtures/gate-refusal-corpus.json` or
+  `.claude/hooks/shell-reader.mjs` in a sibling repository, file the sync
+  issue in each stale repository and do the work, without asking the owner.
+  Do it again each time the canonical copy changes. An allow row that fails
+  only because a gate is stricter on purpose: list it as over-refused on
+  purpose and assert it is still refused. A refuse row that fails: fix the
+  gate. Never skip a refuse row or add one to known gaps without asking the
+  owner.
 
 Always ask the owner first for:
 
@@ -416,6 +425,8 @@ Always ask the owner first for:
 - a new permission, token scope, secret or repository setting;
 - turning a check off, loosening it, or adding an exception or allow-list
   entry to one;
+- adding a refuse row to known gaps, or skipping one, when syncing the shared
+  command-refusal list (see "Syncing the shared command-refusal list");
 - upstream syncs or updates that are a major release or marked breaking
   (`!`), except a major update another repository already runs (see
   "Routine updates");
