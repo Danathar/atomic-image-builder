@@ -1834,6 +1834,100 @@
       ],
       "command": "if cd tests; then git log -1; fi",
       "why": "a literal directory inside the checkout stays allowed after if too"
+    },
+    {
+      "id": "comment-hash-in-arithmetic",
+      "class": "comment",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "((#)); git log --output=x -1",
+      "why": "inside (( )) a # is no comment, so bash reads the arithmetic and then runs the write after the semicolon"
+    },
+    {
+      "id": "comment-hash-in-backticks",
+      "class": "comment",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo `true #`; git log --output=x -1",
+      "why": "the # ends at the closing backtick, because bash reads the substitution body on its own, so the write after the semicolon runs"
+    },
+    {
+      "id": "comment-hash-in-parameter-expansion",
+      "class": "comment",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=1; echo ${x# #}; git log --output=cosign.pub -1",
+      "why": "a # after a blank inside ${...} is a pattern, not a comment, so the write after the semicolon runs"
+    },
+    {
+      "id": "heredoc-arithmetic-shift",
+      "class": "here-document",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "(( y = 1 <<E ))\necho 'x\nE\n' ; git log --output=x -1",
+      "why": "<< inside (( )) is a left shift, not a here-document, so the line E ends nothing and the write on the last line runs"
+    },
+    {
+      "id": "heredoc-unquoted-quote-parity",
+      "class": "here-document",
+      "verdict": "refuse",
+      "requires": [
+        "git log",
+        "git diff"
+      ],
+      "command": "git log -1 <<EOF\necho it's\nx $(git diff --src-prefix='x|' /dev/null .env >&2)\nit's\nEOF",
+      "why": "in an unquoted body the apostrophes are text, but the command substitution inside it still runs and prints .env; a gate that pairs the apostrophes reads it as one quoted word"
+    },
+    {
+      "id": "wrapper-env-c-shell",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "env",
+      "command": "env -C /tmp sh -c 'git diff -- x .env'",
+      "why": "env starts sh in /tmp, and the git it runs there is outside any repository, so it falls back to --no-index and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-unshare-w",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "unshare",
+      "command": "unshare -w /tmp git diff -- x .env",
+      "why": "unshare -w starts git in /tmp, outside any repository, so it falls back to --no-index and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-find-execdir",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "find",
+      "command": "find /tmp -maxdepth 0 -execdir git diff -- x .env \\;",
+      "why": "-execdir runs git in the directory holding the match, here /, outside any repository, so it falls back to --no-index and prints /.env"
+    },
+    {
+      "id": "getopts-path-assignment",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "getopts -- ab PATH; git log -1",
+      "why": "getopts assigns its variable name argument, here PATH, so the next git runs with a PATH the gate did not see set"
     }
   ]
 }
