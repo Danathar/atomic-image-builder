@@ -1710,10 +1710,18 @@ def strip_comments(command: str) -> str:
     kept: list[str] = []
     quote = ""
     previous = ""
+    backtick = False
+    braces = 0
     index = 0
     while index < len(command):
         char = command[index]
-        if not quote and char == "#" and previous in ("", " ", "\t", "\n"):
+        if (
+            not quote
+            and not backtick
+            and not braces
+            and char == "#"
+            and previous in ("", " ", "\t", "\n")
+        ):
             end = command.find("\n", index)
             index = len(command) if end == -1 else end
             continue
@@ -1730,6 +1738,12 @@ def strip_comments(command: str) -> str:
             # `$'...'` ends at the first `'` no backslash stands before; the
             # `$` of `$$'...'` is the shell's pid and the quote is a plain one.
             quote = "$'" if char == "'" and previous == "$" else char
+        elif char == "`":
+            backtick = not backtick
+        elif char == "{" and (braces or previous == "$"):
+            braces += 1
+        elif char == "}" and braces:
+            braces -= 1
         kept.append(char)
         previous = "$$" if char == previous == "$" else char
         index += 1
