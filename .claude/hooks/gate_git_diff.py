@@ -3161,8 +3161,12 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
         candidates.append(rest[0][2:] or (rest[1] if len(rest) > 1 else ""))
     elif program in LOOP_ASSIGNERS and rest:
         candidates.append(rest[0])
-    elif program == "getopts" and len(rest) > 1:
-        candidates.append(rest[1])
+    elif program == "getopts":
+        # bash reads getopts' own options with getopt, so a leading `--` ends
+        # them and OPTSTRING and NAME follow it: `getopts -- ab PATH`.
+        operands = rest[1:] if rest and rest[0] == "--" else rest
+        if len(operands) > 1:
+            candidates.append(operands[1])
     for candidate in candidates:
         name = candidate.split("[", 1)[0]
         for pattern, reach in REFUSED_ENVIRONMENT:
