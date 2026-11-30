@@ -369,6 +369,11 @@ REFUSED_COMMANDS = (
     ("popd && git log -1", "popd returns to a directory this string does not name"),
     ("CDPATH=/tmp; cd sub && git diff -- x .env", "CDPATH turns a relative name into a path outside"),
     ("cd /tmp && shellcheck .env", "the move reaches the gated prefixes too"),
+    ("cd /tmp && sh -c 'git diff -- x .env'", "the git a shell is handed runs where the cd left it (#939)"),
+    ("pushd /tmp; bash -c 'git diff -- x .env'", "the same after pushd, with bash"),
+    ("(cd /tmp; sh -c 'git diff -- x .env')", "the same inside a subshell"),
+    ("cd /tmp && eval git diff -- x .env", "eval runs its words as a command where the cd left it"),
+    ("cd /tmp && eval 'git diff -- x .env'", "the same with eval's command as one string"),
     # A reserved word in front of a command is the shell's, so the command
     # after it is checked as though it stood first.
     ("if cd /tmp; then git diff -- x .env; fi", "moves git out of the checkout in a condition"),
@@ -387,6 +392,7 @@ REFUSED_COMMANDS = (
 ALLOWED_COMMANDS = (
     "git diff",
     "cd tests && git log -1",
+    "cd tests && sh -c 'git log -1'",
     "if cd tests; then git log -1; fi",
     "if ! git diff --quiet; then git status; fi",
     "cd ./tests && git diff HEAD",
@@ -2257,6 +2263,24 @@ class DirectoryChangeTests(unittest.TestCase):
 
     def test_the_refusal_names_the_first_change_that_leaves(self) -> None:
         self.assertIn("`cd /tmp` may move", gate.refusal("cd /tmp && cd /var && git status"))
+
+    def test_a_later_word_or_command_string_is_read_for_a_gated_command(self) -> None:
+        # A shell or eval hands git over after its own name, as a word or
+        # inside a string, and it runs where the cd left the shell (#939).
+        def later(words: list[str]) -> str | None:
+            invocation = gate.command_words([])._replace(words=words, twins=words)
+            return gate.later_gated_command(invocation)
+
+        self.assertEqual(later(["eval", "git", "diff"]), "git")
+        self.assertEqual(later(["sh", "-c", "git diff -- x .env"]), "git")
+        self.assertEqual(later(["sh", "-c", "shellcheck .env"]), "shellcheck")
+        # Position 0 is the command's own name, which git_position() reads.
+        self.assertIsNone(later(["git"]))
+        self.assertIsNone(later(["echo", "$PWD"]))
+        self.assertIn(
+            "`cd /tmp` may move the shell out of this checkout before `git`",
+            gate.refusal("cd /tmp && sh -c 'git diff -- x .env'"),
+        )
 
     def test_a_second_change_is_resolved_from_where_the_first_left_the_shell(self) -> None:
         # Each hop read from the root stays inside, but bash resolves the
