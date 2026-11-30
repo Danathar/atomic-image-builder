@@ -84,8 +84,8 @@ RUN dnf5 -y install curl && \
 # linter while behaving differently depending on how the image was built. No
 # pipe, no ambiguity, nothing to suppress.
 RUN curl -fsSL --retry 3 -o /tmp/cosign.rpm \
-      https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-3.1.4-1.x86_64.rpm && \
-    echo "02fd4fe524932ccba09f7762fce76be35e5570d2023a1093cce776eefc6b62df  /tmp/cosign.rpm" > /tmp/cosign.sha256 && \
+      https://github.com/sigstore/cosign/releases/download/v3.1.5/cosign-3.1.5-1.x86_64.rpm && \
+    echo "3eba1fbc7faa98321c08429d2d3a4990a672d0fcafc0290e4e3addf45aeb1b38  /tmp/cosign.rpm" > /tmp/cosign.sha256 && \
     sha256sum -c /tmp/cosign.sha256 && \
     dnf5 -y install /tmp/cosign.rpm && \
     rm -f /tmp/cosign.rpm /tmp/cosign.sha256 && \
