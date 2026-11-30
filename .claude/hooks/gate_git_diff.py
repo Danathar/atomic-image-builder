@@ -2476,6 +2476,28 @@ def string_gated_name(word: str) -> str | None:
     return None
 
 
+def later_gated_command(invocation: Invocation) -> str | None:
+    """The gated command a later word of the invocation starts, or names in a
+    command string it carries, or None.
+
+    git_position() and gated_prefix() read the command's own name behind the
+    wrappers name_positions() steps over. A shell or eval hands the command
+    over as a later word (`eval git diff -- x .env`) or inside a string
+    (`sh -c 'git diff -- x .env'`), and it runs in whatever directory an
+    earlier cd left, so the directory-change refusal reads every later word
+    the way opaque_wrapper_command() does. A command after a cd that leaves
+    the checkout and names git only as data (`cd /tmp && echo git diff`) is
+    over-refused; that is the cheap side.
+    """
+    words = invocation.words
+    for index in range(1, len(words)):
+        spend()
+        found = gated_name(words, index) or string_gated_name(words[index])
+        if found is not None:
+            return found
+    return None
+
+
 def opaque_wrapper_command(invocation: Invocation) -> tuple[str, str] | None:
     """The wrapper and the gated command it hides, or None.
 
@@ -4134,6 +4156,8 @@ def typed_refusal(command: str) -> str | None:
             gated = "git" if git_position(invocation) is not None else None
             if prefix is not None:
                 gated = " ".join(prefix)
+            if gated is None:
+                gated = later_gated_command(invocation)
             if gated is not None:
                 return (
                     f"`{left}` may move the shell out of this checkout before `{gated}` "

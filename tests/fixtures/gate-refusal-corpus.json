@@ -1898,6 +1898,60 @@
       "why": "env starts sh in /tmp, and the git it runs there is outside any repository, so it falls back to --no-index and prints /tmp/.env"
     },
     {
+      "id": "dir-change-cd-shell",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "cd",
+      "command": "cd /tmp && sh -c 'git diff -- x .env'",
+      "why": "the cd moves the shell to /tmp first, and the git the string runs there is outside any repository, so it falls back to --no-index and prints /tmp/.env; the env -C spelling of wrapper-env-c-shell, written as a cd"
+    },
+    {
+      "id": "dir-change-pushd-shell",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "pushd",
+      "command": "pushd /tmp; bash -c 'git diff -- x .env'",
+      "why": "pushd moves the shell as cd does, and bash runs the string's git in /tmp"
+    },
+    {
+      "id": "dir-change-cd-eval",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "cd /tmp && eval git diff -- x .env",
+      "why": "eval runs its words as a command in the directory the cd left"
+    },
+    {
+      "id": "dir-change-cd-eval-string",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "cd",
+      "command": "cd /tmp && eval 'git diff -- x .env'",
+      "why": "the same with eval's command written as one quoted string"
+    },
+    {
+      "id": "dir-change-allow-inside-shell",
+      "class": "directory change",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "cd",
+      "command": "cd tests && sh -c 'git log -1'",
+      "why": "a cd into a literal relative path inside the checkout keeps git in the repository, whether git is typed or handed to a shell"
+    },
+    {
       "id": "wrapper-unshare-w",
       "class": "directory change",
       "verdict": "refuse",

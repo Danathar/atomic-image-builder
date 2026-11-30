@@ -53,7 +53,10 @@ This repository holds the canonical copy. Change the table here first.
   in the default mode, but not in bypass or auto mode, and every gate has to
   refuse it in all of them. `wraps` is never one of the `requires` prefixes, or the
   row would run only where the wrapper itself is allowed. A row without it is
-  read exactly as before.
+  read exactly as before. A `directory change` row whose git is handed to a
+  shell or `eval` as a string after the move (`cd /tmp && sh -c 'git diff
+  ...'`) names its first word, `cd` or `pushd`, here, so the string is read
+  as a command line too.
 - `command`: the command string exactly as the hook receives it.
 - `why`: what the command reaches, in one line, so a failure explains itself.
 
