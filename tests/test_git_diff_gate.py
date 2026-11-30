@@ -2591,6 +2591,12 @@ class RefusalTests(unittest.TestCase):
             ("echo $$$'a\\' # b'", "echo $$$'a\\' # b'"),
             ("echo \\$'a\\' # b", "echo \\$'a\\' "),
             ("echo $'a' # b", "echo $'a' "),
+            # Inside `${...}` a `#` after a space is part of the expansion,
+            # and the comment after a closed one, nested or not, is dropped.
+            ("echo ${x:- #y}", "echo ${x:- #y}"),
+            ("echo ${x} # c", "echo ${x} "),
+            ("echo ${a:-${b}} # c", "echo ${a:-${b}} "),
+            ("echo ${a:-${b} #c}", "echo ${a:-${b} #c}"),
             # A backslash at the very end has no character after it to read.
             ("echo \\", "echo \\"),
         ):
