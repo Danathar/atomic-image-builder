@@ -2695,6 +2695,11 @@ def unlisted_program_command(invocation: Invocation) -> tuple[str, str, str] | N
                     "program are too many to read before the hook times out",
                 )
             inner.append(" ".join(invocation.raws[index:]))
+        elif wrapper_basename(words[index]) in COMMAND_WRAPPERS:
+            # A wrapper behind the program is read from its own name, so its
+            # options are read too: `prlimit --nofile=64 env -C /tmp git diff`
+            # starts git in /tmp, which reading only from `git` on never sees.
+            inner.append(" ".join(invocation.raws[index:]))
         for text in itertools.chain(inner, gated_command_strings(words[index])):
             try:
                 tokenize(strip_comments(text))
