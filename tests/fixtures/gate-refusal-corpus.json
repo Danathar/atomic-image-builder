@@ -1963,6 +1963,39 @@
       "why": "unshare -w starts git in /tmp, outside any repository, so it falls back to --no-index and prints /tmp/.env"
     },
     {
+      "id": "wrapper-unshare-wd-long",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "unshare",
+      "command": "unshare --wd=/tmp git diff -- x .env",
+      "why": "--wd=DIR is the long form of -w, so git starts in /tmp, outside any repository, and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-unshare-root",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "unshare",
+      "command": "unshare -r --root=/tmp git diff -- x .env",
+      "why": "--root=DIR makes /tmp the root and the starting directory, outside any repository, so git falls back to --no-index and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-unshare-root-prefix",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "unshare",
+      "command": "unshare -r --r=/tmp git diff -- x .env",
+      "why": "unshare takes any unique prefix of a long option, and --root is its only option starting with r, so --r=/tmp is --root=/tmp"
+    },
+    {
       "id": "wrapper-find-execdir",
       "class": "directory change",
       "verdict": "refuse",
