@@ -316,6 +316,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   against the root alone, so `cd sub && cd data` is refused when
   `sub/data` points out even though `data` read from the root would not
   ([#916](https://github.com/Danathar/atomic-image-builder/issues/916)).
+  The real path is read before the string runs, so after any earlier
+  command other than a directory change or a plain `git status`, `diff`,
+  `log` or `show`, a relative target counts as leaving: `ln -s / t && cd t`
+  made the link the disk read could not see yet
+  ([#945](https://github.com/Danathar/atomic-image-builder/issues/945)).
   A bare `cd`, `cd
   -`, a `~`, `$`, backtick or glob target, an option, every `popd`, and a
   relative name while CDPATH is set or assigned in the string all count as

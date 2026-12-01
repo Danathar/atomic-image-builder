@@ -1952,6 +1952,26 @@
       "why": "a cd into a literal relative path inside the checkout keeps git in the repository, whether git is typed or handed to a shell"
     },
     {
+      "id": "dir-change-new-symlink",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "ln -s / t && cd t && git diff -- x .env",
+      "why": "t is a relative name inside the checkout when the string is read, but ln has made it a link to / by the time cd runs, so git starts outside any repository, falls back to --no-index and prints /.env"
+    },
+    {
+      "id": "dir-change-new-symlink-semicolon",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "ln -s /tmp t; cd t; git diff -- x .env",
+      "why": "the same link made and followed, ended by ; rather than &&"
+    },
+    {
       "id": "wrapper-unshare-w",
       "class": "directory change",
       "verdict": "refuse",

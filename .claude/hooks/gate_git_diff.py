@@ -2787,7 +2787,27 @@ def checkout_root() -> str:
     return os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
 
 
-def directory_change_leaves(invocation: Invocation, cdpath: bool, reached: set[str]) -> str | None:
+# The git subcommands settings.json allows that make, rename and remove no
+# directory entry, for tree_reader().
+TREE_READING_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "show"})
+
+
+def tree_reader(invocation: Invocation) -> bool:
+    """Is this a git read that makes no directory a later cd could follow?
+
+    Only the subcommand as git's first word counts: a global option ahead of
+    it (`git -c x=y log`) or any other subcommand (`git checkout`, which
+    writes a committed symlink into the tree) is read as one that may.
+    `--output` is refused on its own, and a redirection makes a plain file,
+    which a cd cannot enter.
+    """
+    arguments = git_arguments(invocation)
+    return bool(arguments) and arguments[0] in TREE_READING_GIT_SUBCOMMANDS
+
+
+def directory_change_leaves(
+    invocation: Invocation, cdpath: bool, reached: set[str], changed: bool = False
+) -> str | None:
     """The directory change this invocation makes, as typed, when it may move
     the shell out of the checkout; None when it is no directory change or
     one that stays inside.
@@ -2814,6 +2834,15 @@ def directory_change_leaves(invocation: Invocation, cdpath: bool, reached: set[s
     `popd`, which returns to a directory this string does not name. With
     CDPATH set, bash searches it for a relative name that does not start
     with `./`, so `cdpath` makes those leave too.
+
+    `changed` is set once an earlier command of the same string has run
+    that is not itself a directory change or a tree_reader() git read. The
+    real path is read from the disk as it is before the string runs, so
+    `ln -s .. t && cd t` resolved `t` as a missing name inside the checkout
+    while bash followed the link the string had just made, out of it. Any earlier command may make,
+    rename or replace a directory (`ln -s`, `mv`, `cp -s`, a checkout), so
+    after one a relative operand leaves too; the project root, spelled
+    literally or as `$CLAUDE_PROJECT_DIR`, still stays (#945).
     """
     words, twins = invocation.words, invocation.twins
     if words[:1] == ["builtin"]:
@@ -2836,7 +2865,7 @@ def directory_change_leaves(invocation: Invocation, cdpath: bool, reached: set[s
     root = checkout_root()
     if target.startswith("/"):
         return None if os.path.realpath(target) == root else shown
-    if ".." in target.split("/") or (cdpath and not target.startswith("./")):
+    if changed or ".." in target.split("/") or (cdpath and not target.startswith("./")):
         return shown
     resolved = {os.path.realpath(os.path.join(start, target)) for start in reached}
     if not all(path == root or path.startswith(root + os.sep) for path in resolved):
@@ -4116,6 +4145,10 @@ def typed_refusal(command: str) -> str | None:
     cwd = os.path.realpath(os.getcwd())
     if cwd.startswith(root + os.sep):
         reached.add(cwd)
+    # Set once a command other than a directory change or a git read has run, for
+    # directory_change_leaves(): it may have made the directory a later cd
+    # names, which the disk read there cannot see yet.
+    changed = False
     for positions in segment_positions(tokens, masked):
         segment = [tokens[index] for index in positions]
         twins = [masked[index] for index in positions]
@@ -4171,9 +4204,12 @@ def typed_refusal(command: str) -> str | None:
                     "not refused; otherwise run the command from the checkout and name "
                     "the paths"
                 )
-        moved = directory_change_leaves(invocation, cdpath, reached)
+        moved = directory_change_leaves(invocation, cdpath, reached, changed)
         if left is None and moved is not None:
             left = moved
+        words = invocation.words[1:] if invocation.words[:1] == ["builtin"] else invocation.words
+        if words and words[0] not in DIRECTORY_CHANGERS and not tree_reader(invocation):
+            changed = True
         removed = removed_settings_environment(invocation)
         if removed is not None:
             return (

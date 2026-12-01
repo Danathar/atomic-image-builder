@@ -2318,6 +2318,67 @@ class DirectoryChangeTests(unittest.TestCase):
                 else:
                     os.environ["CLAUDE_PROJECT_DIR"] = saved
 
+    def test_a_link_the_same_string_makes_is_followed_out_of_the_checkout(self) -> None:
+        # The real path is read before the string runs, when `t` does not
+        # exist yet; bash follows the link ln has made by the time cd runs.
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
+            Path(outside, "a.env").write_text("SECRET=1\n")
+            Path(outside, "b").write_text("x\n")
+            command = f"ln -s {outside} t && cd t && git diff -- a.env b"
+            shown = subprocess.run(
+                ["bash", "-c", command],
+                cwd=root,
+                env={**os.environ, "GIT_CEILING_DIRECTORIES": str(Path(root).parent)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertIn("-SECRET=1", shown.stdout)
+            Path(root, "t").unlink()
+            saved = os.environ.get("CLAUDE_PROJECT_DIR")
+            os.environ["CLAUDE_PROJECT_DIR"] = root
+            try:
+                Path(root, "inside").mkdir()
+                for command in (
+                    f"ln -s {outside} t && cd t && git diff -- a.env b",
+                    "ln -s / t; cd t; git diff -- x .env",
+                    "mv inside old && ln -s / inside && cd inside && git diff -- x .env",
+                    "ln -s / t && pushd t && git log -1",
+                    "ln -s / t && builtin cd t && git log -1",
+                    "git checkout x -- t && cd t && git log -1",
+                    "git --no-pager log -1 && cd inside && git log -1",
+                ):
+                    with self.subTest(command=command):
+                        self.assertIn("may move the shell out", gate.refusal(command))
+                # With no other command first the disk read still decides,
+                # and the project root stays inside after one.
+                self.assertIsNone(gate.refusal("cd inside && git log -1"))
+                # A git read makes no directory entry, so a cd after one is
+                # still read from the disk.
+                self.assertIsNone(gate.refusal("git status && cd inside && git log -1"))
+                self.assertIsNone(
+                    gate.refusal("(cd inside && git log -1); (cd inside && git log -1)")
+                )
+                self.assertIsNone(gate.refusal('mkdir -p b && cd "$CLAUDE_PROJECT_DIR" && git status'))
+                self.assertIsNone(gate.refusal(f"mkdir -p b && cd {root} && git status"))
+                # A link with no gated command after it is not this check's.
+                self.assertIsNone(gate.refusal("ln -s / t && cd t && ls"))
+            finally:
+                if saved is None:
+                    os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                else:
+                    os.environ["CLAUDE_PROJECT_DIR"] = saved
+
+    def test_a_relative_change_after_another_command_leaves(self) -> None:
+        def left(words: list[str], changed: bool) -> str | None:
+            invocation = gate.command_words([])._replace(words=words, twins=words)
+            return gate.directory_change_leaves(invocation, False, {gate.checkout_root()}, changed)
+
+        self.assertIsNone(left(["cd", "tests"], False))
+        self.assertEqual(left(["cd", "tests"], True), "cd tests")
+        self.assertEqual(left(["cd", "./tests"], True), "cd ./tests")
+        self.assertIsNone(left(["cd", gate.checkout_root()], True))
+
 
 class RefusalTests(unittest.TestCase):
     def test_each_reaching_command_is_refused(self) -> None:
