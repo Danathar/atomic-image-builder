@@ -1666,6 +1666,17 @@
       "why": "the long spelling of env -C, with its value attached"
     },
     {
+      "id": "dir-change-env-c-behind-prlimit",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "prlimit",
+      "command": "prlimit --nofile=64 env -C /tmp git diff -- x .env",
+      "why": "prlimit runs env, and env -C starts git in /tmp, outside any repository, so it falls back to --no-index and prints /tmp/.env; a gate that reads only from git onward sees a plain git diff"
+    },
+    {
       "id": "dir-change-git-c",
       "class": "directory change",
       "verdict": "refuse",

@@ -299,6 +299,7 @@ REFUSED_COMMANDS = (
     ("nice fl\\ock /tmp/l git diff HEAD", "backslashes the opaque wrapper's name behind a stepped-over wrapper"),
     ("setarch x86_64 git diff --no-index /dev/null .env", "runs git behind a program neither wrapper set names"),
     ("prlimit git diff --no-index /dev/null .env", "runs git behind a util-linux program with no option before it"),
+    ("prlimit --nofile=64 env -C /tmp git diff -- x .env", "moves git to another directory with env -C behind a program neither wrapper set names"),
     ("strace -o /dev/null git diff --no-index /dev/null .env", "runs git behind a tracer with an option value before it"),
     ("sh -c 'git diff --no-index /dev/null .env'", "hands git to a shell with no wrapper in front"),
     ("script -qc 'git diff --no-index /dev/null .env' /dev/null", "hands git to a shell through script -c"),
