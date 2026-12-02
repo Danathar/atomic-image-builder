@@ -37,6 +37,12 @@
       "operator": "core/NumberReplacer",
       "line": "name = candidate.split(\"[\", 1)[0]",
       "reason": "The surviving variant is split(\"[\", 2)[0]. Splitting further changes only the parts after the first [, and [0] is the text before it either way; the split(\"[\", 0) variant, which keeps the subscript, is killed."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "words = invocation.words[1:] if invocation.words[:1] == [\"builtin\"] else invocation.words",
+      "reason": "In typed_refusal() the invocation comes from command_words(), which lists builtin among the wrappers it strips, so invocation.words never starts with builtin there (`builtin cd x`, `builtin builtin cd x` and `command builtin cd x` all read as `cd x`). The condition is always false and words is always invocation.words, so changing either slice bound cannot change which commands set changed."
     }
   ]
 }
