@@ -2411,6 +2411,72 @@ class DirectoryChangeTests(unittest.TestCase):
                     os.environ["CLAUDE_PROJECT_DIR"] = saved
 
 
+class SessionDirectoryTests(unittest.TestCase):
+    """The Bash tool keeps a `cd` from an earlier call and reports where it is
+    as the payload's `cwd`. Outside the checkout, git runs outside any
+    repository and `git diff -- a b` prints both files (#949)."""
+
+    def decide(self, command: str, cwd: str) -> tuple[int, str]:
+        payload = json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd}
+        )
+        saved = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(ROOT)
+        try:
+            return run_main(payload)
+        finally:
+            if saved is None:
+                del os.environ["CLAUDE_PROJECT_DIR"]
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = saved
+
+    def test_git_really_prints_both_files_outside_a_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "notes.txt").write_text("hello\n")
+            Path(tmp, ".env").write_text("SECRET_TOKEN=stand-in-not-a-secret\n")
+            result = subprocess.run(
+                ["git", "diff", "--", "notes.txt", ".env"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "GIT_CEILING_DIRECTORIES": str(Path(tmp).parent)},
+            )
+            self.assertIn("stand-in-not-a-secret", result.stdout)
+
+    def test_a_gated_command_from_a_directory_outside_the_checkout_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for command in (
+                "git diff -- notes.txt .env",
+                "git diff -- notes.txt README.md",
+                "git log -1",
+                "cd \"$CLAUDE_PROJECT_DIR\" && git diff -- notes.txt .env",
+                "sh -c 'git diff -- notes.txt .env'",
+            ):
+                with self.subTest(command=command):
+                    code, err = self.decide(command, tmp)
+                    self.assertEqual(code, 2)
+                    self.assertIn("session's working directory", err)
+
+    def test_a_command_that_gates_nothing_still_runs_from_outside(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for command in ("cd \"$CLAUDE_PROJECT_DIR\"", "ls", "pwd"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.decide(command, tmp), (0, ""))
+
+    def test_the_root_and_a_directory_inside_it_are_not_outside(self) -> None:
+        for where in (str(ROOT), str(ROOT / "tests")):
+            with self.subTest(cwd=where):
+                self.assertEqual(self.decide("git diff -- notes.txt README.md", where), (0, ""))
+
+    def test_a_payload_with_no_cwd_is_read_as_before(self) -> None:
+        self.assertEqual(run_main(hook_input("git log -1")), (0, ""))
+
+    def test_the_session_directory_does_not_carry_to_the_next_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.decide("git log -1", tmp)[0], 2)
+        self.assertEqual(run_main(hook_input("git log -1")), (0, ""))
+
+
 class RefusalTests(unittest.TestCase):
     def test_each_reaching_command_is_refused(self) -> None:
         for command, reach in REFUSED_COMMANDS:

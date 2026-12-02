@@ -854,6 +854,9 @@ UNLISTED_PROGRAM_MAX_COMMANDS = 8
 # seconds leaves a slow machine room inside the 60-second hook timeout.
 REFUSAL_BUDGET_SECONDS = 10.0
 _deadline: float | None = None
+# The session's working directory, as the hook payload's `cwd` gives it, when
+# it is outside the checkout; set by main() for typed_refusal() (#949).
+_session_outside: str | None = None
 
 # The characters that separate the words of a command string a wrapper hands
 # to a shell or re-splits itself (`env -S '...'`, `watch '...'`, `flock -c
@@ -4189,13 +4192,25 @@ def typed_refusal(command: str) -> str | None:
                             "words instead of inside a split string with an escape in it"
                         )
         invocation = command_words(segment, twins, [raws[index] for index in positions])
-        if left is not None:
+        if left is not None or _session_outside is not None:
             prefix = gated_prefix(invocation)
             gated = "git" if git_position(invocation) is not None else None
             if prefix is not None:
                 gated = " ".join(prefix)
             if gated is None:
                 gated = later_gated_command(invocation)
+            if gated is not None and left is None:
+                return (
+                    f"the session's working directory, {_session_outside}, is outside "
+                    f"this checkout, so `{gated}` would run there, and every operand "
+                    "check here resolves paths against the checkout: from a directory "
+                    "outside any repository `git diff -- notes.txt .env` falls back to "
+                    "--no-index on its own and prints both files. The Bash tool keeps a "
+                    "`cd` from an earlier call, so this is the same directory change as "
+                    "`cd /some/dir && git diff`, made in another call. Run `cd "
+                    "\"$CLAUDE_PROJECT_DIR\"` as a call of its own first, then run the "
+                    "command"
+                )
             if gated is not None:
                 return (
                     f"`{left}` may move the shell out of this checkout before `{gated}` "
@@ -4782,9 +4797,16 @@ def main() -> int:
     if not isinstance(command, str):
         print("gate_git_diff: Bash command is not a string", file=sys.stderr)
         return 2
+    global _session_outside
+    _session_outside = None
+    where = payload.get("cwd")
+    if isinstance(where, str) and where:
+        root = checkout_root()
+        session = os.path.realpath(where)
+        if session != root and not session.startswith(root + os.sep):
+            _session_outside = where
     reason = budgeted_refusal(command)
     if reason is None:
-        where = payload.get("cwd")
         reason = untracked_import_refusal(
             command, Path(where) if isinstance(where, str) and where else Path.cwd()
         )
