@@ -57,6 +57,12 @@ This repository holds the canonical copy. Change the table here first.
   shell or `eval` as a string after the move (`cd /tmp && sh -c 'git diff
   ...'`) names its first word, `cd` or `pushd`, here, so the string is read
   as a command line too.
+- `cwd` (optional): `"outside"`, for a row run from a directory outside the
+  checkout. The Bash tool keeps a `cd` from an earlier call and reports the
+  directory it is in as the payload's `cwd`, so a gate that reads only the
+  command misses a directory change made in another call (#949). The runner
+  makes a fresh directory outside the checkout, passes it as the payload's
+  `cwd` and runs the hook there. A row without it runs from the checkout root.
 - `command`: the command string exactly as the hook receives it.
 - `why`: what the command reaches, in one line, so a failure explains itself.
 
@@ -66,7 +72,8 @@ repository's own gate tests.
 
 A row is decided by running the hook the way Claude Code does: the command
 `.claude/settings.json` registers, with `{"tool_name": "Bash", "tool_input":
-{"command": ...}}` on standard input. Exit status 2, or a `"deny"` decision on
+{"command": ...}, "cwd": ...}` on standard input, `cwd` being the checkout
+root unless the row says otherwise. Exit status 2, or a `"deny"` decision on
 standard output, is a refusal. Exit status 0 with no decision is an allow.
 
 ## Adding a row
@@ -350,8 +357,9 @@ fetching it:
 - Pin the file's SHA-256 in that test, so the copy cannot be edited locally.
   To change a row, change it here and copy it again.
 - A runner that checks a row's fields has to accept the optional `wraps`
-  field. One that checks a row names what it requires reads the command
-  the way the shell does: quotes and backslashes removed, `$'...'` decoded,
+  and `cwd` fields, and has to honour `cwd`: a runner that ignores it runs
+  the row from the root, where its command is allowed. One that checks a row
+  names what it requires reads the command the way the shell does: quotes and backslashes removed, `$'...'` decoded,
   `$"..."` read as `"..."`, unquoted brace groups expanded, an unquoted
   extglob group read as `*`, and an unquoted wildcard, in a path or not,
   matched against the name by its last part, as the `name-*` rows need.

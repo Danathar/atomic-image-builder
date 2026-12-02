@@ -37,6 +37,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import unittest
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -48,7 +49,9 @@ SETTINGS = ROOT / ".claude/settings.json"
 REFUSE = "refuse"
 ALLOW = "allow"
 ROW_FIELDS = {"id", "class", "verdict", "requires", "command", "why"}
-OPTIONAL_FIELDS = {"wraps"}
+OPTIONAL_FIELDS = {"wraps", "cwd"}
+# The one value `cwd` takes: run the row from a directory outside the checkout.
+OUTSIDE = "outside"
 
 # Refuse rows this gate lets through today. The wrapper rows added for #772
 # are refused by opaque_wrapper_command() in .claude/hooks/gate_git_diff.py.
@@ -306,17 +309,30 @@ def hook_command(settings: dict) -> str:
     raise AssertionError(".claude/settings.json registers no PreToolUse hook for Bash")
 
 
-def decide(command: str, hook: str) -> tuple[str, subprocess.CompletedProcess]:
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-    result = subprocess.run(
-        ["bash", "-c", hook],
-        input=payload,
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-        env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
-        check=False,
-    )
+def decide(
+    command: str, hook: str, cwd: str | None = None
+) -> tuple[str, subprocess.CompletedProcess]:
+    """Run `command` through `hook` as Claude Code does.
+
+    With `cwd` set to "outside", the payload's `cwd`, and the directory the
+    hook runs in, is a fresh directory outside the checkout: the Bash tool
+    keeps a `cd` from an earlier call and reports where it is in every
+    payload (#949).
+    """
+    with tempfile.TemporaryDirectory() as outside:
+        where = outside if cwd == OUTSIDE else str(ROOT)
+        payload = json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": where}
+        )
+        result = subprocess.run(
+            ["bash", "-c", hook],
+            input=payload,
+            capture_output=True,
+            text=True,
+            cwd=where,
+            env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
+            check=False,
+        )
     refused = result.returncode == 2 or '"deny"' in result.stdout
     return (REFUSE if refused else ALLOW), result
 
@@ -374,6 +390,12 @@ class CorpusShapeTests(unittest.TestCase):
                 self.assertTrue(wrapper and wrapper == wrapper.strip() and " " not in wrapper)
                 self.assertEqual(shlex.split(row["command"])[0], wrapper)
                 self.assertFalse(any(prefix.split()[0] == wrapper for prefix in row["requires"]))
+
+    def test_a_row_cwd_is_outside(self) -> None:
+        for row in self.corpus["rows"]:
+            if "cwd" in row:
+                with self.subTest(row=row["id"]):
+                    self.assertEqual(row["cwd"], OUTSIDE)
 
     def test_both_verdicts_are_present(self) -> None:
         # Refusals alone would pass a gate that refuses everything, and a
@@ -435,7 +457,7 @@ class CorpusVerdictTests(unittest.TestCase):
     def test_every_row_this_repository_allows_is_decided_the_way_it_says(self) -> None:
         for row in self.rows:
             with self.subTest(row=row["id"], command=row["command"]):
-                verdict, result = decide(row["command"], self.hook)
+                verdict, result = decide(row["command"], self.hook, row.get("cwd"))
                 self.assertIn(result.returncode, (0, 2), result.stderr)
                 if row["id"] in self.known_gaps:
                     self.assertEqual(

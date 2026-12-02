@@ -5,6 +5,7 @@
     "verdict is refuse or allow. requires lists the command prefixes a row depends on:",
     "a repository runs the row only when every prefix is covered by a Bash(...) allow or ask rule in its .claude/settings.json.",
     "wraps, where present, names the program the command starts with: a wrapper no allow rule covers. The row still runs wherever requires is covered, because a gate refuses the protected action behind any wrapper, prompted or not.",
+    "cwd, where present, is \"outside\": the hook is run with a directory outside the checkout as the payload's cwd, the directory the Bash tool kept from an earlier call.",
     "The canonical copy lives in Danathar/atomic-image-builder; see docs/gate-refusal-corpus.md."
   ],
   "rows": [
@@ -2046,6 +2047,28 @@
       ],
       "command": "getopts -- ab PATH; git log -1",
       "why": "getopts assigns its variable name argument, here PATH, so the next git runs with a PATH the gate did not see set"
+    },
+    {
+      "id": "session-cwd-outside-env",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "cwd": "outside",
+      "command": "git diff -- notes.txt .env",
+      "why": "the session's directory is outside any repository, so git falls back to --no-index and prints both files, .env included"
+    },
+    {
+      "id": "session-cwd-outside-plain",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "cwd": "outside",
+      "command": "git diff -- notes.txt README.md",
+      "why": "the session's directory is outside any repository, so git prints two files there that no operand check read as outside"
     }
   ]
 }
