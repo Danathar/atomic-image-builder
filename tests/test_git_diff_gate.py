@@ -2380,6 +2380,36 @@ class DirectoryChangeTests(unittest.TestCase):
         self.assertEqual(left(["cd", "./tests"], True), "cd ./tests")
         self.assertIsNone(left(["cd", gate.checkout_root()], True))
 
+    def test_a_builtin_cd_is_read_as_a_plain_cd(self) -> None:
+        # .mutation-survivors.json accepts the builtin check in typed_refusal()
+        # as dead because command_words() has already stripped builtin there.
+        for words in (
+            ["builtin", "cd", "x"],
+            ["builtin", "builtin", "cd", "x"],
+            ["command", "builtin", "cd", "x"],
+            ["env", "builtin", "cd", "x"],
+            ["x=1", "builtin", "cd", "x"],
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(gate.command_words(words, words, words).words, ["cd", "x"])
+        # So a builtin cd is a directory change, not another command, and a
+        # relative cd after it is still read from the disk.
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "inside", "sub").mkdir(parents=True)
+            saved = os.environ.get("CLAUDE_PROJECT_DIR")
+            os.environ["CLAUDE_PROJECT_DIR"] = root
+            try:
+                self.assertIsNone(gate.refusal("builtin cd inside && cd sub && git log -1"))
+                self.assertIn(
+                    "may move the shell out",
+                    gate.refusal("builtin echo x && cd inside && git log -1"),
+                )
+            finally:
+                if saved is None:
+                    os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                else:
+                    os.environ["CLAUDE_PROJECT_DIR"] = saved
+
 
 class RefusalTests(unittest.TestCase):
     def test_each_reaching_command_is_refused(self) -> None:
