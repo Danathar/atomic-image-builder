@@ -820,6 +820,31 @@ def carries_command_substitution(word: str, twin: str) -> bool:
     return False
 
 
+# An array element assignment, `x[0]=value` or `x[0]+=value`. assignment()
+# reads no subscript, so command_words() takes the word for the command's
+# name, but bash assigns it and runs a substitution in its value the same.
+ARRAY_ELEMENT_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[[^\]]*\]\+?=")
+
+
+def assignment_substitution(word: str, twin: str) -> str | None:
+    """The value of an assignment word when bash runs a command
+    substitution in it, as a command string of its own, or None.
+
+    `x="$(git log --output=x -1)"` reaches the scan as the one word
+    `x=$(git log --output=x -1)`: the double quotes keep the `$(` from
+    being split off as a nested command, so the git inside was never read,
+    while bash runs it before it stores the output. The value after the
+    first `=` (after `+=` too, since the `+` stands before it) is the
+    substitution as bash runs it, `$(...)` or a backtick pair, so refusal()
+    can read it the way it reads `echo "$(...)"`'s word. A `$` or backtick
+    inside single quotes is masked in `twin` and opens nothing, so
+    `x='$(git log --output=x -1)'` is a literal and is not read.
+    """
+    if not carries_command_substitution(word, twin):
+        return None
+    return word.partition("=")[2]
+
+
 def searcher_starts_a_program(program: str, words: list[str]) -> bool:
     """Does this searcher invocation carry an option that names a program?
 
@@ -2059,9 +2084,11 @@ class Invocation(NamedTuple):
     what the text was. `wrappers` are the wrapper words stepped over before
     the name, each as bash reads it and as typed, and `wrapped` says whether
     there were any; `name` is the token that named the command as it was
-    typed (before a path or a substitution prefix was stripped from it), and
+    typed (before a path or a substitution prefix was stripped from it),
     `assignments` are the variables assigned before the name, which are the
-    command's environment rather than its arguments.
+    command's environment rather than its arguments, and `assigned` are
+    those assignment words whole, each with its twin, plus an array element
+    assignment read as the name, for assignment_substitution().
     """
 
     words: list[str]
@@ -2070,6 +2097,7 @@ class Invocation(NamedTuple):
     wrappers: list[tuple[str, str]]
     name: str
     assignments: list[str]
+    assigned: list[tuple[str, str]]
 
     @property
     def wrapped(self) -> bool:
@@ -2119,6 +2147,7 @@ def command_words(
     kept: list[str] = []
     typed: list[str] = []
     assignments: list[str] = []
+    assigned_words: list[tuple[str, str]] = []
     wrappers: list[tuple[str, str]] = []
     name = ""
     index = 0
@@ -2146,12 +2175,15 @@ def command_words(
             assigned = assignment(token)
             if assigned is not None:
                 assignments.append(assigned)
+                assigned_words.append((token, twins[index]))
                 index += 1
                 continue
             if wrapper_word(token, raws[index]) is not None:
                 wrappers.append((token, raws[index]))
                 index += 1
                 continue
+            if ARRAY_ELEMENT_ASSIGNMENT.match(token):
+                assigned_words.append((token, twins[index]))
             name = token
             words.append(bare(token).rsplit("/", 1)[-1])
         else:
@@ -2159,7 +2191,7 @@ def command_words(
         kept.append(twins[index])
         typed.append(raws[index])
         index += 1
-    return Invocation(words, kept, typed, wrappers, name, assignments)
+    return Invocation(words, kept, typed, wrappers, name, assignments, assigned_words)
 
 
 def name_positions(invocation: Invocation) -> range:
@@ -4259,6 +4291,31 @@ def typed_refusal(command: str) -> str | None:
                 "refused on these names wherever they are written; use another "
                 "variable name"
             )
+        for word, twin in invocation.assigned:
+            # export, local and every other program already have their
+            # arguments read as command strings by unlisted_program_command();
+            # an assignment before the name, or standing alone, is no argument
+            # of anything, so its value is read here.
+            value = assignment_substitution(word, twin)
+            if value is None:
+                continue
+            try:
+                # The value is read with the outer quotes already removed,
+                # so `x="$(echo \")"` leaves a lone `"` bash never saw as a
+                # quote; a value that cannot be split that way is skipped,
+                # as unlisted_program_command() skips such a string.
+                tokenize(strip_comments(value))
+            except ValueError:
+                continue
+            reason = refusal(value)
+            if reason is not None:
+                return (
+                    f"{word} runs `{value}` before it stores the output, and that "
+                    f"command is refused here on its own: {reason}. Double quotes "
+                    "around a $(...) or backtick substitution keep its output one "
+                    "word, but bash still runs the command inside, so saving it in a "
+                    "variable is read as though the command stood alone"
+                )
         if invocation.words and invocation.words[0] in EXPORT_FAMILY:
             # Every word after the name is a candidate assignment
             # assigned_environment() already tests by content; this is

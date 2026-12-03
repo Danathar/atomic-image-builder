@@ -143,6 +143,16 @@ REFUSED_COMMANDS = (
     ("git status && git diff --no-index a b", "hides behind an earlier command"),
     ("echo x | git diff --no-index a b", "hides in a pipeline"),
     ("x=$(git diff --no-index a b)", "hides in a command substitution"),
+    # The same substitution in double quotes stays one word with the
+    # assignment, and bash still runs it before it stores the output (#955).
+    ('x="$(git log --output=x -1)"', "writes x from a quoted substitution saved in a variable"),
+    ('x="`git log --output=x -1`"', "the backtick spelling of the same"),
+    ('x="$(cd /tmp && git log -p -1)"', "moves git out of the checkout inside the saved substitution"),
+    ('x="a $(git log --output=x -1) b"', "the substitution inside a longer quoted value"),
+    ('x+="$(git log --output=x -1)"', "an append runs it the same"),
+    ('x[0]="$(git log --output=x -1)"', "so does an array element"),
+    ('a="$(git log -1)" b="$(git log --output=x -1)"', "the second of two assignments on one line"),
+    ('x="$(git log --output=x -1)" true', "an assignment in front of a command runs it too"),
     ("GIT_EXTERNAL_DIFF=/tmp/evil git diff", "names a program for git to run"),
     ("GIT_DIR=/tmp/other/.git git log", "re-points the repository"),
     ("git -c diff.external=/tmp/evil diff", "injects configuration"),
@@ -608,6 +618,16 @@ ALLOWED_COMMANDS = (
     "echo '@(x)' ; git diff HEAD",
     "! (git status)",
     "bash -c 'ls @(README).md'",
+    # An ordinary git call captured in a variable (#955), and a substitution
+    # single quotes keep literal, which runs nothing.
+    'x="$(git log -1)"',
+    'x="$(git rev-parse HEAD)"',
+    'x+="$(git log -1)"',
+    'x[0]="$(git log -1)"',
+    "x='$(git log --output=x -1)'",
+    # A lone `"` left once the outer quotes are removed is not a quote bash
+    # saw, so the value is skipped rather than refused as unparseable.
+    'x="$(echo \\")"',
 )
 
 
@@ -3763,6 +3783,46 @@ class RefusalTests(unittest.TestCase):
                     gate.refusal(f"shellcheck {option} x ./cosign.key"),
                     f"{option}'s value swallowed the operand after it",
                 )
+
+
+class AssignmentSubstitutionTests(unittest.TestCase):
+    """A substitution in an assignment's value runs before bash stores it (#955).
+
+    Without the quotes `x=$(git log --output=x -1)` splits the substitution
+    off as a command of its own; with them the whole assignment is one word,
+    and only its value, read as a command string, shows the git inside.
+    """
+
+    def test_the_value_of_a_quoted_substitution_is_read(self) -> None:
+        for command, value in (
+            ('x="$(git log -1)"', "$(git log -1)"),
+            ('x="`git log -1`"', "`git log -1`"),
+            ('x+="$(git log -1)"', "$(git log -1)"),
+        ):
+            with self.subTest(command=command):
+                tokens = gate.tokenize(command)
+                twins = gate.tokenize(gate.mask_quotes_stripped(command))
+                self.assertEqual(gate.assignment_substitution(tokens[0], twins[0]), value)
+
+    def test_a_value_bash_runs_nothing_in_is_not_read(self) -> None:
+        for command in ("x='$(git log --output=x -1)'", 'x="$PWD"', "x=1"):
+            with self.subTest(command=command):
+                tokens = gate.tokenize(command)
+                twins = gate.tokenize(gate.mask_quotes_stripped(command))
+                self.assertIsNone(gate.assignment_substitution(tokens[0], twins[0]))
+
+    def test_the_walk_keeps_every_assignment_word_and_an_array_element(self) -> None:
+        self.assertEqual(
+            gate.command_words(["a=1", "b+=2", "true", "c=3"]).assigned,
+            [("a=1", "a=1"), ("b+=2", "b+=2")],
+        )
+        self.assertEqual(gate.command_words(["x[0]=1"]).assigned, [("x[0]=1", "x[0]=1")])
+        self.assertEqual(gate.command_words(["git", "diff"]).assigned, [])
+
+    def test_the_refusal_names_the_assignment_and_the_inner_reason(self) -> None:
+        reason = gate.refusal('x="$(git log --output=x -1)"')
+        self.assertIn("x=$(git log --output=x -1) runs `$(git log --output=x -1)`", reason)
+        self.assertIn(gate.refusal("git log --output=x -1"), reason)
 
 
 class MainTests(unittest.TestCase):
