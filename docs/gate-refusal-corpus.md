@@ -149,6 +149,17 @@ words that are not a name: a whole command string in `$'...'` handed to
 ends later than a word splitter that does not know `$'...'` does
 (`ansi-c-escaped-quote`).
 
+The `quoted-*` rows
+([#955](https://github.com/Danathar/atomic-image-builder/issues/955)) put a
+git command inside a `$(...)` or backtick substitution wrapped in double
+quotes, the spelling shellcheck asks for: as an argument (`echo
+"$(git log --output=x -1)"`), saved in a variable (`x="$(git log
+--output=x -1)"`), and with a `cd /tmp` inside the substitution. The quotes
+keep the output one word, but bash still runs the command inside. A gate that
+splits a substitution off as a command of its own only where it is unquoted
+lets these through; this one missed the variable form until #955. Two allow
+rows keep an ordinary captured `git log -1`, printed or saved, open.
+
 Three further `name spelling` rows split the name with a backslash-newline
 inside a command string: `bash -c 'gi\<newline>t diff ...'`, the same
 through `script -qc`, and an extglob name split at its `(`
@@ -371,7 +382,10 @@ fetching it:
   global options (`--bare`, `--git-dir=...`, and `-C`, `-c`, `--git-dir`,
   `--work-tree`, `--namespace`, `--config-env`, `--attr-source` or
   `--shallow-file` with their
-  value as the next word), as the `named-repo-*` rows need. A wrapped row's words are read that way a second
+  value as the next word), as the `named-repo-*` rows need. It reads the
+  command inside each `$(...)` or backtick substitution as a command line
+  too, in double quotes or not, and none inside single quotes, as the
+  `quoted-*` rows need. A wrapped row's words are read that way a second
   time, as `unlisted-script-split-quote` needs. `inner_words()` in
   [`tests/test_gate_refusal_corpus.py`](../tests/test_gate_refusal_corpus.py)
   is the reference. A gate that lets a row through lists

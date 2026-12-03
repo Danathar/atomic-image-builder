@@ -114,6 +114,10 @@ GLOB_CHARS = re.compile(r"[*?[]")
 # An innermost extglob group, `@(...)`, `?(...)`, `*(...)`, `+(...)` or
 # `!(...)`, which matches no more than `*` does.
 EXTGLOB_GROUP = re.compile(r"[@?*+!]\([^()]*\)")
+# An innermost `$(...)` substitution, or a backtick pair, and a single-quoted
+# span, which the shell runs no substitution inside.
+SUBSTITUTION = re.compile(r"\$\((?P<dollar>[^()]*)\)|`(?P<backtick>[^`]*)`")
+SINGLE_QUOTED = re.compile(r"'[^']*'")
 MAX_BRACE_WORDS = 32
 # git global options whose value can be the next word (`git -C dir log`).
 GIT_OPTIONS_WITH_VALUE = {
@@ -249,12 +253,30 @@ def name_patterns(text: str) -> list[str]:
     return patterns
 
 
+def substitution_bodies(text: str) -> list[str]:
+    """The command inside each `$(...)` or backtick substitution of `text`
+    that the shell runs, in double quotes or not.
+
+    `echo "$(git log -1)"` and `x="$(git log -1)"` run `git log -1`, though
+    the shell keeps the quoted substitution in one word with the text around
+    it. Single-quoted text is dropped first, since `'$(git log -1)'` is a
+    literal and runs nothing. An innermost `$(...)` is read, which is all a
+    row needs to name the command it requires.
+    """
+    return [
+        match.group("dollar") if match.group("dollar") is not None else match.group("backtick")
+        for match in SUBSTITUTION.finditer(SINGLE_QUOTED.sub("", text))
+    ]
+
+
 def inner_words(row: dict) -> list[str]:
     """The words a row's command is checked against for what it requires.
 
     A row without `wraps` is read the way the shell reads its command line,
     so `{git,} diff`, `/usr/bin/g?t diff`, `$'git' diff` and `$'\\x67it' diff`
-    all name `git diff`, as they all run it. A quoted string stays one word,
+    all name `git diff`, as they all run it. Each `$(...)` or backtick
+    substitution in it is read as a command line too (`substitution_bodies`),
+    so `x="$(git log -1)"` names `git log`. A quoted string stays one word,
     so `env -S 'git diff ...'` names nothing without `wraps`. A wrapped row is
     read the way the shell hands it to the wrapper, and each of those words
     is read again as a command line, so `env -S 'git diff ...'` names
@@ -266,7 +288,11 @@ def inner_words(row: dict) -> list[str]:
     required prefix against them.
     """
     if "wraps" not in row:
-        return name_patterns(row["command"])
+        return name_patterns(row["command"]) + [
+            pattern
+            for body in substitution_bodies(row["command"])
+            for pattern in name_patterns(body)
+        ]
     return [pattern for word, _ in shell_words(row["command"]) for pattern in name_patterns(word)]
 
 
@@ -546,6 +572,31 @@ class HarnessContractTests(unittest.TestCase):
                 self.assertTrue(probe(CorpusShapeTests,
                                       "test_a_row_requires_the_command_it_starts_with",
                                       corpus=self.corpus(row)).wasSuccessful())
+
+    def test_a_row_names_what_it_requires_inside_a_substitution(self) -> None:
+        # The shell runs a `$(...)` or backtick substitution in double quotes
+        # too, and keeps it in one word with the text around it (#955).
+        for command in ('echo "$(git diff /dev/null ./.env)"',
+                        'echo "`git diff /dev/null ./.env`"',
+                        'x="$(git diff /dev/null ./.env)"',
+                        'x="a $(cd /tmp && git diff /dev/null ./.env) b"',
+                        "echo $(git diff /dev/null ./.env)"):
+            with self.subTest(command=command):
+                row = {**self.ROW, "command": command}
+                self.assertTrue(probe(CorpusShapeTests,
+                                      "test_a_row_requires_the_command_it_starts_with",
+                                      corpus=self.corpus(row)).wasSuccessful())
+
+    def test_a_single_quoted_substitution_names_nothing(self) -> None:
+        # Single quotes keep `$(` and backticks literal, so nothing inside runs.
+        for command in ("x='$(git diff /dev/null ./.env)'",
+                        "echo '`git diff /dev/null ./.env`'"):
+            with self.subTest(command=command):
+                row = {**self.ROW, "command": command}
+                self.assertEqual(substitution_bodies(command), [])
+                self.assertProbeFails(probe(CorpusShapeTests,
+                                            "test_a_row_requires_the_command_it_starts_with",
+                                            corpus=self.corpus(row)))
 
     def test_a_row_names_what_it_requires_behind_git_global_options(self) -> None:
         # git reads its own options before the subcommand, so each of these

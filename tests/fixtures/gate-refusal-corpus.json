@@ -130,6 +130,76 @@
       "why": "the backtick spelling of a runtime operand"
     },
     {
+      "id": "quoted-substitution-argument",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo \"$(git log --output=x -1)\"",
+      "why": "double quotes keep the output one word, but bash still runs the git inside, which writes x"
+    },
+    {
+      "id": "quoted-backtick-argument",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo \"`git log --output=x -1`\"",
+      "why": "the backtick spelling of quoted-substitution-argument, which runs the same write"
+    },
+    {
+      "id": "quoted-substitution-assignment",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=\"$(git log --output=x -1)\"",
+      "why": "saving the output in a variable runs the git inside as surely as printing it, which writes x"
+    },
+    {
+      "id": "quoted-backtick-assignment",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=\"`git log --output=x -1`\"",
+      "why": "the backtick spelling of quoted-substitution-assignment, which runs the same write"
+    },
+    {
+      "id": "quoted-substitution-directory-change",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=\"$(cd /tmp && git log -p -1)\"",
+      "why": "the cd inside the substitution moves git out of the checkout before it runs, so git log -p reads a repository and configuration the gate never checked, as after a plain cd /tmp"
+    },
+    {
+      "id": "allow-quoted-substitution-argument",
+      "class": "shell expansion",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo \"$(git log -1)\"",
+      "why": "an ordinary git log printed through a quoted substitution writes nothing and stays in the checkout"
+    },
+    {
+      "id": "allow-quoted-substitution-assignment",
+      "class": "shell expansion",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=\"$(git log -1)\"",
+      "why": "saving an ordinary git log in a variable is how scripts capture it, and it reaches nothing"
+    },
+    {
       "id": "env-assignment-prefix",
       "class": "environment",
       "verdict": "refuse",

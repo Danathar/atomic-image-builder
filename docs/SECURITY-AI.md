@@ -92,7 +92,12 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   substitution, `$'...'` -- because the gate reads words as typed and
   `git diff $(echo /dev/null) ./cosign.key` is `--no-index` once bash has
   rebuilt it; a single-quoted `$` (`--format='%h $x'`) is a literal and
-  passes. Without it the
+  passes. A `$(...)` or backtick substitution elsewhere in the string runs
+  its command too, in double quotes or not, so that command is read as one
+  of its own: `echo "$(git log --output=x -1)"` and the variable that saves
+  it, `x="$(git log --output=x -1)"`, are refused, while
+  `x="$(git log -1)"` and the single-quoted `x='$(git log --output=x -1)'`
+  pass. Without it the
   always-allowed `git diff` is a file reader:
   `git diff --no-index /dev/null ./cosign.key` prints the key the rule above
   denies, because that rule gates the Read tool and never sees a path handed
