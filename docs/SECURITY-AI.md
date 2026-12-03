@@ -336,7 +336,7 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   mode but not in bypass or auto mode
   ([#772](https://github.com/Danathar/atomic-image-builder/issues/772)): the
   gate refuses a gated command behind `flock`, `watch`, `taskset`, `chrt`,
-  `find`, `unshare` or `ionice`, or inside a command string a wrapper
+  `find`, `unshare`, `ionice` or `systemd-run`, or inside a command string a wrapper
   re-splits or hands to a shell (`env -S '...'`, `sh -c '...'`).
   This repository holds the canonical copy; [the corpus guide](gate-refusal-corpus.md)
   says how to add a row and how the other repositories take it.

@@ -2028,6 +2028,50 @@
       "why": "unshare takes any unique prefix of a long option, and --root is its only option starting with r, so --r=/tmp is --root=/tmp"
     },
     {
+      "id": "wrapper-systemd-run-home",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "systemd-run",
+      "command": "systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519",
+      "why": "systemd-run starts its command as a service of the user's service manager, whose working directory defaults to the home folder, outside any repository, so git falls back to --no-index and prints the key"
+    },
+    {
+      "id": "wrapper-systemd-run-working-directory",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "systemd-run",
+      "command": "systemd-run --user -P --working-directory=/tmp git diff -- x .env",
+      "why": "--working-directory=DIR starts git in /tmp, outside any repository, so it falls back to --no-index and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-systemd-run-property",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "systemd-run",
+      "command": "systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env",
+      "why": "-p WorkingDirectory=DIR is the unit property --working-directory sets, so git starts in /tmp and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-systemd-run-setenv-home",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "systemd-run",
+      "command": "systemd-run --user -P --setenv=HOME=/tmp git diff",
+      "why": "--setenv=HOME=DIR hands git a HOME whose .gitconfig can name a diff.external program, and the service gets none of the settings env"
+    },
+    {
       "id": "wrapper-find-execdir",
       "class": "directory change",
       "verdict": "refuse",

@@ -94,8 +94,12 @@ from the matrix in
 [#772](https://github.com/Danathar/atomic-image-builder/issues/772), which
 ran each one against every gate in the fleet on 2026-10-20; this gate now
 refuses a gated command behind `flock`, `watch`, `taskset`, `chrt`, `find`,
-`unshare` or `ionice`, and inside a command string such as `env -S '...'`,
-whatever its arguments are.
+`unshare`, `ionice` or `systemd-run`, and inside a command string such as
+`env -S '...'`, whatever its arguments are. The `wrapper-systemd-run-*` rows
+([#951](https://github.com/Danathar/atomic-image-builder/issues/951)) cover a
+wrapper that moves git with no folder option written: `systemd-run --user`
+starts its command as a service in the home folder unless
+`--working-directory=` or `-p WorkingDirectory=` names another.
 
 The `unlisted-*` rows put a program no gate lists in front of the command:
 `setarch`, `prlimit`, `strace`, and `script -c`, which carries the command
