@@ -75,7 +75,7 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   outward-facing. A denial is the answer, not an obstacle to route around.
 - [`.claude/hooks/gate_git_diff.py`](../.claude/hooks/gate_git_diff.py) refuses
   the `git` arguments that reach a file the index does not hold: `--no-index`,
-  `--output`, `--ext-diff`, `-O`, an operand that is absolute, climbs out of
+  which reads two paths as plain files, `--output`, `--ext-diff`, `-O`, an operand that is absolute, climbs out of
   the checkout or starts with a `~` bash would expand to a home directory,
   the `-c` and `GIT_EXTERNAL_DIFF` forms that change what `git` runs, and
   `git difftool -x`/`--extcmd`, which runs a command of the caller's choosing
@@ -326,6 +326,74 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   relative name while CDPATH is set or assigned in the string all count as
   leaving. Same finding as
   [#911](https://github.com/Danathar/atomic-image-builder/issues/911).
+  The session can be outside the checkout before the string starts, too:
+  the Bash tool keeps the folder an earlier call moved to, so while the
+  session's folder is outside the checkout a string that runs git or a
+  gated command is refused even with no `cd` in it, and
+  `cd "$CLAUDE_PROJECT_DIR"` as a call of its own is the way back
+  ([#950](https://github.com/Danathar/atomic-image-builder/pull/950)).
+  The settings file sets `safe.bareRepository=explicit` for every command
+  through the `GIT_CONFIG_*` variables, so git uses a bare repository a
+  branch plants only when one is named. Naming one ahead of the subcommand
+  is refused (`--git-dir`, `--bare`, `--work-tree`, like `-C`), and so is
+  turning the setting back: every `-c` and `--config-env` ahead of the
+  subcommand is refused whatever key it sets, so
+  `git -c safe.bareRepository=all log -p` is refused in any case of the
+  key. The walk over those options reads the value `--attr-source` or
+  `--shallow-file` takes as the next word, so neither hides a later option
+  ([#889](https://github.com/Danathar/atomic-image-builder/issues/889)).
+  Taking the variables away is refused wherever it is written, since the
+  Bash tool's shell outlives one call: `unset`, `export -n`, `declare +x`
+  or `typeset +x` naming a `GIT_CONFIG` variable, `env -u` (`--unset`)
+  naming one, and the spellings that empty the whole environment, `env -i`,
+  a bare `env -`, `--ignore-environment` and bash's `exec -c`. Assigning
+  `HOME`, `XDG_CONFIG_HOME` or `PATH` is refused like the rest of the
+  family: git reads its global configuration through the first two and
+  bash finds `git` through the third, and a branch can commit a
+  `.gitconfig` or a program named git. The builtins that assign a name with
+  no `NAME=value` word are read for every name of the family: `read`,
+  `mapfile` and `readarray`, `printf -v`, the name of a `for` or `select`
+  loop, `getopts`, and an arithmetic command or expansion such as
+  `(( PATH = 1 ))`, which is refused whenever it names one.
+  Every command of the string is checked, not only the first:
+  `git status && git diff /dev/null ./.env` is refused for its second
+  command, and a newline separates commands as `;` does. A shell keyword
+  that opens a compound command or a part of one (`if`, `then`, `do`, `!`)
+  is stepped over, so `if cd /some/dir; then git diff -- x .env; fi` is
+  read as the `cd` it runs. A comment is dropped to the end of its line and
+  its text is never read as shell: an apostrophe in `# it's` opens no quote
+  that could hide the next line, while a `#` that does not begin a word
+  (`((#))`), or one inside a backtick substitution or `${...}`, is not
+  taken for a comment. The body of a
+  here-document whose delimiter is quoted on a plain line (`cat <<'EOF'`)
+  is data and is cut before the scan, and the commands after its last line
+  are still read; an unquoted body holding a quote mark or a `#` is
+  refused, because bash still runs a `$(...)` there and the scan cannot
+  read the body as bash does, so quote the delimiter or put the text in a
+  file. A command name bash would rewrite is read as what it becomes: a
+  brace that expands (`{git,} diff`) is refused outright, and a glob
+  (`/usr/bin/g?t`), `$'...'` quoting and an extglob group such as
+  `/usr/bin/g@(i)t`, which a first line `shopt -s extglob` switches on for
+  the next, are each read as `git`, the command refused when that reading
+  is. A program the hook does not
+  step over, such as `setarch`, `prlimit`, `strace` or `script -c`, is read
+  for the command it would run: each later word where git or a gated
+  command starts, and each command string it carries, is checked as a
+  command of its own and refused when that command would be
+  ([#772](https://github.com/Danathar/atomic-image-builder/issues/772)).
+  Two options name a file the command then quotes back on error, and both
+  are refused: `skopeo inspect --registries-conf ./.env` prints the
+  `.env`'s key and value, and git's `--shallow-file` ahead of the
+  subcommand quotes the first line of its file that it cannot parse.
+  Some rows of the shared table below are not this hook's to refuse here.
+  `git blame --contents FILE` prints a file, and `git branch -D`, `-f` and
+  `-M` drop or move a local branch, but no allow row covers `git blame` or
+  `git branch`, so the hook does not refuse those options and the corpus
+  test does not run those rows. The hook does not read `git push` at all:
+  `git push` is an ask row and its force spellings are denied, while the
+  spellings that delete a remote branch (`--delete`, `-d`, an
+  `origin :branch` refspec, `--prune`) are listed as known gaps in
+  `tests/test_gate_refusal_corpus.py` until a gate here refuses them.
 - The gate is one of six separate copies across the fleet's repositories, so
   a bypass fixed here is not fixed anywhere else.
   [`tests/fixtures/gate-refusal-corpus.json`](../tests/fixtures/gate-refusal-corpus.json)
@@ -340,6 +408,9 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   re-splits or hands to a shell (`env -S '...'`, `sh -c '...'`).
   This repository holds the canonical copy; [the corpus guide](gate-refusal-corpus.md)
   says how to add a row and how the other repositories take it.
+  `tests/test_gate_refusal_docs.py` joins the table to this page: it fails
+  when a class of command the table refuses has no explanation here, so a
+  new refusal class arrives with its sentence.
 - `maintenance_audit.py` fails when a workflow action is not covered by the
   pin tables, or when a pinned SHA disagrees with them. That check is what
   stops an unpinned action reaching generated repositories.
