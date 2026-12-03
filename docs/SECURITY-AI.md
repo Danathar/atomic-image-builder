@@ -97,7 +97,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   of its own: `echo "$(git log --output=x -1)"` and the variable that saves
   it, `x="$(git log --output=x -1)"`, are refused, while
   `x="$(git log -1)"` and the single-quoted `x='$(git log --output=x -1)'`
-  pass. Without it the
+  pass. So is the array that saves it, `x=("$(git log --output=x -1)")`,
+  where the substitution stands where a command name would. Without it the
   always-allowed `git diff` is a file reader:
   `git diff --no-index /dev/null ./cosign.key` prints the key the rule above
   denies, because that rule gates the Read tool and never sees a path handed

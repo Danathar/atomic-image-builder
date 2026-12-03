@@ -200,6 +200,36 @@
       "why": "saving an ordinary git log in a variable is how scripts capture it, and it reaches nothing"
     },
     {
+      "id": "quoted-substitution-array",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=(\"$(git log --output=x -1)\")",
+      "why": "filling an array from a quoted substitution runs the git inside before the array is set, which writes x; the substitution stands where a command name would"
+    },
+    {
+      "id": "quoted-backtick-array",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=(\"`git log --output=x -1`\")",
+      "why": "the backtick spelling of quoted-substitution-array, which runs the same write"
+    },
+    {
+      "id": "allow-quoted-substitution-array",
+      "class": "shell expansion",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=(\"$(git log -1)\")",
+      "why": "saving an ordinary git log in an array reaches nothing"
+    },
+    {
       "id": "env-assignment-prefix",
       "class": "environment",
       "verdict": "refuse",

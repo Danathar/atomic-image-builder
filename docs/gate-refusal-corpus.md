@@ -157,8 +157,12 @@ quotes, the spelling shellcheck asks for: as an argument (`echo
 --output=x -1)"`), and with a `cd /tmp` inside the substitution. The quotes
 keep the output one word, but bash still runs the command inside. A gate that
 splits a substitution off as a command of its own only where it is unquoted
-lets these through; this one missed the variable form until #955. Two allow
-rows keep an ordinary captured `git log -1`, printed or saved, open.
+lets these through; this one missed the variable form until #955, and the
+array form, `x=("$(git log --output=x -1)")`, until
+[#958](https://github.com/Danathar/atomic-image-builder/issues/958): there
+the substitution stands where the next command's name would, and a gate that
+reads only the words after a name never sees it. Three allow rows keep an
+ordinary captured `git log -1`, printed, saved or put in an array, open.
 
 Three further `name spelling` rows split the name with a backslash-newline
 inside a command string: `bash -c 'gi\<newline>t diff ...'`, the same
