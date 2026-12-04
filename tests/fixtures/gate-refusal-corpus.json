@@ -2216,6 +2216,50 @@
       "why": "-w is the short form of nsenter --wd and takes its value packed, so git starts in /tmp"
     },
     {
+      "id": "wrapper-flatpak-spawn-directory",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "flatpak-spawn",
+      "command": "flatpak-spawn --host --directory=/tmp git diff -- x .env",
+      "why": "flatpak-spawn --directory=DIR starts its command in DIR, so git starts in /tmp outside any repository, falls back to --no-index and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-flatpak-spawn-directory-separate",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "flatpak-spawn",
+      "command": "flatpak-spawn --host --directory /tmp git diff -- x .env",
+      "why": "the separate-word spelling of flatpak-spawn --directory starts git in /tmp the same way"
+    },
+    {
+      "id": "wrapper-flatpak-spawn-env",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "flatpak-spawn",
+      "command": "flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff",
+      "why": "flatpak-spawn --env=VAR=VALUE sets GIT_EXTERNAL_DIFF for git, which then runs /tmp/x as its diff program; no assignment check reads the option"
+    },
+    {
+      "id": "wrapper-flatpak-spawn-env-chdir",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "flatpak-spawn",
+      "command": "flatpak-spawn --host env -C /tmp git diff -- x .env",
+      "why": "env -C behind flatpak-spawn still starts git in /tmp; a gate that looks through flatpak-spawn straight to the first git word skips it"
+    },
+    {
       "id": "wrapper-find-execdir",
       "class": "directory change",
       "verdict": "refuse",

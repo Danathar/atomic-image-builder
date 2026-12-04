@@ -738,6 +738,8 @@ COMMAND_WRAPPERS = frozenset(
 # folder unless `--working-directory=` or `-p WorkingDirectory=` names
 # another, and without this session's environment (#951). `bwrap --chdir DIR`
 # and `nsenter --wd=DIR` start their command in DIR, as `unshare --wd` does
+# (#958). `flatpak-spawn --directory=DIR` does the same, and its
+# `--env=VAR=VALUE` hands the command settings no assignment check reads
 # (#958). So a gated command behind one of these is refused outright, whatever
 # its own arguments are (#772); see opaque_wrapper_command().
 OPAQUE_WRAPPERS = frozenset(
@@ -752,6 +754,7 @@ OPAQUE_WRAPPERS = frozenset(
         "systemd-run",
         "bwrap",
         "nsenter",
+        "flatpak-spawn",
     }
 )
 
@@ -4440,9 +4443,10 @@ def typed_refusal(command: str) -> str | None:
                 f"{wrapper} runs `{gated}` where this scan cannot check it: either "
                 "behind a program Claude Code's matcher does not step over (flock, "
                 "watch, taskset, chrt, unshare, ionice, find, systemd-run, bwrap, "
-                "nsenter), whose own options can move the command out of this "
-                "checkout (`unshare --wd`, `find -execdir`, `bwrap --chdir`, `nsenter "
-                "--wd`, `systemd-run`, which starts it in the home folder), hand it "
+                "nsenter, flatpak-spawn), whose own options can move the command out "
+                "of this checkout (`unshare --wd`, `find -execdir`, `bwrap --chdir`, "
+                "`nsenter --wd`, `flatpak-spawn --directory`, `systemd-run`, which "
+                "starts it in the home folder), hand it "
                 "operands that are not in this string (`find "
                 "-exec ... {}`) or pass it to `sh -c` as one string (`watch`, `flock "
                 "-c`), or inside a command string a wrapper re-splits or hands to a "
