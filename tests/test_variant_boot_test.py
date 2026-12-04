@@ -25,6 +25,7 @@ from variant_boot_test import (
     HOST_ISSUE_TITLE,
     NIGHTLY_SLOTS,
     ROOTHOME_UNIT,
+    SCHEDULE_OFFSET,
     WORST_CASE_SLOT_SECONDS,
     Boot,
     Result,
@@ -110,6 +111,27 @@ class PlanCommandTests(unittest.TestCase):
             json.loads(printed.call_args.args[0]),
             [{"base": "bazzite", "method": CONTAINERFILE}, {"base": "silverblue", "method": CONTAINERFILE}],
         )
+
+    def planned_at(self, now: dt.datetime) -> list[str]:
+        with patch("variant_boot_test.dt.datetime", wraps=dt.datetime) as clock, patch("builtins.print") as printed:
+            clock.now.return_value = now
+            self.assertEqual(main(["plan"]), 0)
+        clock.now.assert_called_once_with(dt.timezone.utc)
+        return [slot["base"] for slot in json.loads(printed.call_args.args[0])]
+
+    def test_a_run_that_starts_after_midnight_plans_the_night_it_was_scheduled_for(self) -> None:
+        # GitHub started Wednesday's run on Thursday before Thursday's was due,
+        # and Wednesday's pair went untested for the week (#962).
+        thursday = dt.datetime(2026, 10, 22, tzinfo=dt.timezone.utc)
+        for late in (thursday, thursday.replace(hour=1), thursday.replace(hour=2, minute=40, second=59)):
+            with self.subTest(now=late.isoformat()):
+                self.assertEqual(self.planned_at(late), ["bluefin", "sway-atomic"])
+
+    def test_a_run_from_the_scheduled_time_on_plans_that_days_pair(self) -> None:
+        thursday = dt.datetime(2026, 10, 22, tzinfo=dt.timezone.utc)
+        for now in (thursday.replace(hour=2, minute=41), thursday.replace(hour=23, minute=59)):
+            with self.subTest(now=now.isoformat()):
+                self.assertEqual(self.planned_at(now), ["bazzite-gnome", "budgie-atomic"])
 
     def test_a_dispatched_base_replaces_the_nights_pair(self) -> None:
         with patch("builtins.print") as printed:
@@ -604,6 +626,17 @@ class BootTests(unittest.TestCase):
         self.assertIn("virtiofsd failed to start", empty.host_error)
         written, _ = self.boot(output, journal="{}\n", log="boot-2")
         self.assertEqual(written.host_error, "")
+
+
+class WorkflowScheduleTests(unittest.TestCase):
+    def test_the_planned_night_turns_over_at_the_workflows_cron_time(self) -> None:
+        # Moving the cron line without the offset would hand runs that start on
+        # time, or late, another day's pair.
+        workflow = (REPO_ROOT / ".github" / "workflows" / "variant-boot-test.yml").read_text()
+        crons = re.findall(r'^    - cron: "(\d+) (\d+) \* \* \*"$', workflow, re.MULTILINE)
+        self.assertEqual(len(crons), 1)
+        minute, hour = (int(field) for field in crons[0])
+        self.assertEqual(SCHEDULE_OFFSET, dt.timedelta(hours=hour, minutes=minute))
 
 
 class WorkflowBudgetTests(unittest.TestCase):

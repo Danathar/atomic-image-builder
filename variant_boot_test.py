@@ -61,6 +61,11 @@ NIGHTLY_SLOTS: tuple[tuple[str, str], ...] = (
     ("bazzite-dx-gnome", BLUEBUILD),
 )
 
+# The time of day, UTC, in variant-boot-test.yml's cron line. GitHub can start a
+# scheduled run many hours late, past midnight, and that run still owes the
+# pair of the day it was scheduled for (scheduled_night()).
+SCHEDULE_OFFSET = dt.timedelta(hours=2, minutes=41)
+
 # What the generated project is asked to add, chosen to exercise the two
 # customizations every user reaches for: a package, installed with dnf5 by the
 # generated build.sh, and a service, enabled by it. tmux is in the Fedora
@@ -265,6 +270,13 @@ def bluebuild_base(day: dt.date) -> BaseImage:
     # A count of weeks that never resets. The ISO week number wraps from 52
     # or 53 to 1 at New Year, which skipped a base in the rotation each year.
     return BASE_IMAGES[day.toordinal() // 7 % len(BASE_IMAGES)]
+
+
+def scheduled_night(now: dt.datetime) -> dt.date:
+    # The date of the latest scheduled time at or before now (UTC). This holds
+    # for a start less than 24 hours late; the run is not told which trigger it
+    # came from, so a longer delay cannot be recognised.
+    return (now - SCHEDULE_OFFSET).date()
 
 
 def plan(day: dt.date) -> list[Slot]:
@@ -797,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
 
     plan_cmd = commands.add_parser("plan", help="print tonight's slots as a JSON matrix")
-    plan_cmd.add_argument("--date", type=dt.date.fromisoformat, help="the night to plan (default: today, UTC)")
+    plan_cmd.add_argument("--date", type=dt.date.fromisoformat, help="the night to plan (default: the date of the latest scheduled time, UTC)")
     plan_cmd.add_argument("--base", help="plan this one base instead of the night's pair")
     plan_cmd.add_argument("--method", choices=METHODS, default=CONTAINERFILE)
 
@@ -820,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.base:
                 slots = [slot_from_args(args.base, args.method)]
             else:
-                slots = plan(args.date or dt.datetime.now(dt.timezone.utc).date())
+                slots = plan(args.date or scheduled_night(dt.datetime.now(dt.timezone.utc)))
             print(json.dumps([{"base": slot.base.key, "method": slot.method} for slot in slots]))
             return 0
         slot = slot_from_args(args.base, args.method)
