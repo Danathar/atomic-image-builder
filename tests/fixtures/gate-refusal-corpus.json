@@ -2172,6 +2172,50 @@
       "why": "--setenv=HOME=DIR hands git a HOME whose .gitconfig can name a diff.external program, and the service gets none of the settings env"
     },
     {
+      "id": "wrapper-bwrap-chdir",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bwrap",
+      "command": "bwrap --bind / / --chdir /tmp git diff -- x .env",
+      "why": "bwrap --chdir DIR starts its command in DIR, and --bind / / keeps every file visible, so git starts in /tmp outside any repository, falls back to --no-index and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-bwrap-chdir-equals",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bwrap",
+      "command": "bwrap --dev-bind / / --chdir=/tmp git diff -- x .env",
+      "why": "the --opt=value spelling of bwrap --chdir starts git in /tmp the same way"
+    },
+    {
+      "id": "wrapper-nsenter-wd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "nsenter",
+      "command": "nsenter --wd=/tmp git diff -- x .env",
+      "why": "nsenter --wd=DIR starts its command in DIR, as unshare --wd does, so git starts in /tmp outside any repository and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-nsenter-w-packed",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "nsenter",
+      "command": "nsenter -w/tmp git diff -- x .env",
+      "why": "-w is the short form of nsenter --wd and takes its value packed, so git starts in /tmp"
+    },
+    {
       "id": "wrapper-find-execdir",
       "class": "directory change",
       "verdict": "refuse",

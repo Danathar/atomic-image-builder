@@ -736,9 +736,10 @@ COMMAND_WRAPPERS = frozenset(
 # are not in this string, and `watch` and `flock -c` hand it to `sh -c` as
 # one string. `systemd-run` starts its command as a service, in the home
 # folder unless `--working-directory=` or `-p WorkingDirectory=` names
-# another, and without this session's environment (#951). So a gated command
-# behind one of these is refused outright, whatever its own arguments are
-# (#772); see opaque_wrapper_command().
+# another, and without this session's environment (#951). `bwrap --chdir DIR`
+# and `nsenter --wd=DIR` start their command in DIR, as `unshare --wd` does
+# (#958). So a gated command behind one of these is refused outright, whatever
+# its own arguments are (#772); see opaque_wrapper_command().
 OPAQUE_WRAPPERS = frozenset(
     {
         "flock",
@@ -749,6 +750,8 @@ OPAQUE_WRAPPERS = frozenset(
         "ionice",
         "find",
         "systemd-run",
+        "bwrap",
+        "nsenter",
     }
 )
 
@@ -4436,9 +4439,11 @@ def typed_refusal(command: str) -> str | None:
             return (
                 f"{wrapper} runs `{gated}` where this scan cannot check it: either "
                 "behind a program Claude Code's matcher does not step over (flock, "
-                "watch, taskset, chrt, unshare, ionice, find, systemd-run), whose own "
-                "options can move the command out of this checkout (`unshare --wd`, "
-                "`find -execdir`, `systemd-run`, which starts it in the home folder), hand it operands that are not in this string (`find "
+                "watch, taskset, chrt, unshare, ionice, find, systemd-run, bwrap, "
+                "nsenter), whose own options can move the command out of this "
+                "checkout (`unshare --wd`, `find -execdir`, `bwrap --chdir`, `nsenter "
+                "--wd`, `systemd-run`, which starts it in the home folder), hand it "
+                "operands that are not in this string (`find "
                 "-exec ... {}`) or pass it to `sh -c` as one string (`watch`, `flock "
                 "-c`), or inside a command string a wrapper re-splits or hands to a "
                 "shell (`env -S '...'`, `sh -c '...'`). Bypass and auto modes prompt "
