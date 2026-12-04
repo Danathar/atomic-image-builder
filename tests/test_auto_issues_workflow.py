@@ -5,8 +5,9 @@ workflow passes again. What the shell decides, and what goes wrong quietly
 when it stops deciding it:
 
 * Which runs count. Only a scheduled or dispatched run on the default branch
-  says anything about `main`; a cancelled run is neither a pass nor a fail.
-  Closing on one of those hides a failure nobody fixed.
+  says anything about `main`. A cancelled scheduled run is a failure, since a
+  job stopped at its time limit ends that way; a cancelled dispatch is neither
+  a pass nor a fail. Closing on either hides a failure nobody fixed.
 * Which open issue is the tracking issue. Matched by exact title *and* by the
   github-actions author, because anyone can open an issue with that title.
   Matching the title alone lets a squatted issue absorb every failure.
@@ -212,9 +213,10 @@ class AutoIssuesWorkflowTests(unittest.TestCase):
         self.assertEqual(names, [name for name in scheduled if name not in SELF_REPORTING])
 
     def test_a_first_failure_opens_one_issue_naming_the_run(self) -> None:
-        # Every conclusion the step counts as a failure, including the one
-        # a workflow file GitHub cannot start ends with.
-        for conclusion in ("failure", "timed_out", "startup_failure"):
+        # Every conclusion the step counts as a failure on a scheduled run,
+        # including the one a workflow file GitHub cannot start ends with and
+        # the one a job stopped at its time limit ends with.
+        for conclusion in ("failure", "timed_out", "startup_failure", "cancelled"):
             with self.subTest(conclusion=conclusion):
                 for log in ("gh.log", "stdin.log"):
                     (Path(self.tmpdir.name) / log).unlink(missing_ok=True)
@@ -244,6 +246,19 @@ class AutoIssuesWorkflowTests(unittest.TestCase):
         self.assertIn(RUN_URL, self.step.stdin())
         self.assertIn(SHA, self.step.stdin())
         self.assertIn("`timed_out`", self.step.stdin())
+
+    def test_a_cancelled_scheduled_run_is_reported_on_the_open_issue_not_closing_it(self) -> None:
+        # A check that hangs every night is stopped at its time limit and ends
+        # `cancelled`. That is not a pass: the issue stays open and is told.
+        result = self.step.run(
+            issues=[issue(7, "Scheduled run failing: Nightly compliance")],
+            conclusion="cancelled",
+            event="schedule",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        writes = self.step.writes()
+        self.assertEqual([call[:3] for call in writes], [["issue", "comment", "7"]])
+        self.assertIn("`cancelled`", self.step.stdin())
 
     def test_the_tracking_issue_is_found_behind_thirty_other_open_issues(self) -> None:
         # gh lists 30 issues unless told otherwise, newest first. The tracking
@@ -315,7 +330,9 @@ class AutoIssuesWorkflowTests(unittest.TestCase):
         cases = {
             "a dispatch on another branch": {"branch": "feature", "event": "workflow_dispatch"},
             "a push": {"event": "push"},
-            "a cancelled run": {"conclusion": "cancelled"},
+            "a cancelled dispatch": {"conclusion": "cancelled", "event": "workflow_dispatch"},
+            "a cancelled push": {"conclusion": "cancelled", "event": "push"},
+            "a cancelled pull request run": {"conclusion": "cancelled", "event": "pull_request"},
             "a skipped run": {"conclusion": "skipped"},
         }
         for label, overrides in cases.items():
