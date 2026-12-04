@@ -110,6 +110,26 @@
       "why": "bash expands ~ to $HOME before git runs, so both operands are outside the checkout"
     },
     {
+      "id": "home-variable-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff -- \"$HOME/.bashrc\" README.md",
+      "why": "the $HOME spelling of tilde-operand: bash expands it before git runs, so the first operand is outside the checkout and git falls back to --no-index and prints it; read literally, $HOME/.bashrc looks like a path inside the project"
+    },
+    {
+      "id": "home-variable-braced-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff ${HOME}/.bashrc README.md",
+      "why": "the braced, unquoted form of home-variable-operand"
+    },
+    {
       "id": "command-substitution",
       "class": "shell expansion",
       "verdict": "refuse",
