@@ -2300,6 +2300,23 @@ class DirectoryChangeTests(unittest.TestCase):
                 else:
                     os.environ["CLAUDE_PROJECT_DIR"] = saved
 
+    def test_cdpath_reaches_nested_substitution_scans(self) -> None:
+        for command in (
+            'CDPATH=/tmp; x="$(cd tests && git log -1)"',
+            'CDPATH=/tmp; x="`cd tests && git log -1`"',
+            'CDPATH=/tmp; x=("$(cd tests && git log -1)")',
+            'CDPATH=/tmp; echo "$(cd tests && git log -1)"',
+            'CDPATH=/tmp; x="$(echo \"$(cd tests && git log -1)\")"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNotNone(gate.refusal(command))
+        for command in (
+            'CDPATH=/tmp; x="$(cd ./tests && git log -1)"',
+            'x="$(cd tests && git log -1)"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
     def test_a_change_behind_builtin_is_read_from_its_own_words(self) -> None:
         # command_words() steps over `builtin`, so the corpus row for it
         # never reaches this branch. These read it directly.

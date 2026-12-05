@@ -2702,7 +2702,7 @@ def gated_command_strings(word: str) -> Iterator[str]:
             yield text.replace("$", "")
 
 
-def unlisted_program_command(invocation: Invocation) -> tuple[str, str, str] | None:
+def unlisted_program_command(invocation: Invocation, cdpath: bool = False) -> tuple[str, str, str] | None:
     """The program, the command it runs and why that command is refused, or
     None.
 
@@ -2769,7 +2769,7 @@ def unlisted_program_command(invocation: Invocation) -> tuple[str, str, str] | N
                 tokenize(strip_comments(text))
             except ValueError:
                 continue
-            reason = refusal(text)
+            reason = refusal(text, cdpath=cdpath)
             if reason is not None:
                 return program, text, reason
     return None
@@ -3960,7 +3960,7 @@ def decoded_word(raw: str) -> str | None:
     return shlex.quote("".join(char for char, _ in chars))
 
 
-def spelled_name_refusal(tokens: list[str], raws: list[str]) -> str | None:
+def spelled_name_refusal(tokens: list[str], raws: list[str], cdpath: bool = False) -> str | None:
     """Why the command is refused once its words are read the way bash
     expands or decodes them, or None.
 
@@ -3997,7 +3997,7 @@ def spelled_name_refusal(tokens: list[str], raws: list[str]) -> str | None:
                 rewritten[index] = name
         readings.append((name, rewritten))
     for name, rewritten in readings:
-        reason = refusal(" ".join(rewritten), spell_names=False)
+        reason = refusal(" ".join(rewritten), spell_names=False, cdpath=cdpath)
         if reason is None:
             continue
         if not name:
@@ -4068,7 +4068,7 @@ def extglob_flattened(command: str) -> tuple[str, str] | None:
     return "".join(out), first
 
 
-def refusal(command: str, spell_names: bool = True) -> str | None:
+def refusal(command: str, spell_names: bool = True, cdpath: bool = False) -> str | None:
     """Why this command is blocked, or None when it is left alone.
 
     The command is read as typed first (typed_refusal()). With
@@ -4077,17 +4077,18 @@ def refusal(command: str, spell_names: bool = True) -> str | None:
     extglob group written as `*` (extglob_flattened()), so those readings
     only ever add a refusal and never change the reason one already gets.
     """
-    reason = typed_refusal(command)
+    cdpath = cdpath or "CDPATH" in command or "CDPATH" in os.environ
+    reason = typed_refusal(command, cdpath)
     if reason is not None or not spell_names:
         return reason
-    reason = spelled_refusal(command)
+    reason = spelled_refusal(command, cdpath)
     if reason is not None:
         return reason
     flattened = extglob_flattened(join_continuations(command))
     if flattened is None:
         return None
     rewritten, group = flattened
-    reason = refusal(rewritten)
+    reason = refusal(rewritten, cdpath=cdpath)
     if reason is None:
         return None
     if len(group) > 40:
@@ -4100,7 +4101,7 @@ def refusal(command: str, spell_names: bool = True) -> str | None:
     )
 
 
-def spelled_refusal(command: str) -> str | None:
+def spelled_refusal(command: str, cdpath: bool = False) -> str | None:
     """The reading refusal() makes the way bash expands and decodes the
     command's words (spelled_name_refusal()), or None."""
     try:
@@ -4118,10 +4119,10 @@ def spelled_refusal(command: str) -> str | None:
         )
     if len(tokens) != len(raws):
         return None
-    return spelled_name_refusal(tokens, raws)
+    return spelled_name_refusal(tokens, raws, cdpath)
 
 
-def typed_refusal(command: str) -> str | None:
+def typed_refusal(command: str, cdpath: bool = False) -> str | None:
     """Why this command is blocked as its words are typed, or None."""
     command = drop_quoted_heredoc_bodies(command)
     body = heredoc_body_quote(command)
@@ -4204,7 +4205,8 @@ def typed_refusal(command: str) -> str | None:
             "arithmetic naming these is refused wherever it is written; use another "
             "variable name"
         )
-    cdpath = "CDPATH" in command or "CDPATH" in os.environ
+    # Nested scans must retain the outer shell's possible CDPATH setting.
+    cdpath = cdpath or "CDPATH" in command or "CDPATH" in os.environ
     left: str | None = None
     # The directories the shell may be in, for directory_change_leaves(): the
     # root, and the directory the hook starts in when that is inside it, since
@@ -4332,7 +4334,7 @@ def typed_refusal(command: str) -> str | None:
                 tokenize(strip_comments(value))
             except ValueError:
                 continue
-            reason = refusal(value)
+            reason = refusal(value, cdpath=cdpath)
             if reason is not None:
                 return (
                     f"{word} runs `{value}` before it stores the output, and that "
@@ -4351,7 +4353,7 @@ def typed_refusal(command: str) -> str | None:
                 tokenize(strip_comments(value))
             except ValueError:
                 value = None
-        reason = refusal(value) if value is not None else None
+        reason = refusal(value, cdpath=cdpath) if value is not None else None
         if reason is not None:
             return (
                 f"`{value}` runs its command first, and that command is refused here "
@@ -4454,7 +4456,7 @@ def typed_refusal(command: str) -> str | None:
                 "for none of these, so a gated command behind them is refused "
                 "whatever its arguments are; run the command on its own instead"
             )
-        unlisted = unlisted_program_command(invocation)
+        unlisted = unlisted_program_command(invocation, cdpath)
         if unlisted is not None:
             program, inner, reason = unlisted
             return (
