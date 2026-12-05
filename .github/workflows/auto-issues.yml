@@ -19,6 +19,10 @@ name: Auto issues
 # can open an issue. A further failure comments on the open issue instead of
 # filing another; the next passing run on main closes it.
 #
+# A scheduled run that ends `cancelled` counts as a failure: a job stopped at
+# its time limit ends that way, the same as one stopped by hand. A cancelled
+# dispatch is left alone, because a person started it.
+#
 # The filtering is done in the step's shell rather than in a job `if:` so
 # tests/test_auto_issues_workflow.py can execute it. Every run of the watched
 # workflows is a scheduled or dispatched one, so a runner starting only to
@@ -76,11 +80,13 @@ jobs:
               ;;
           esac
 
-          # A cancelled or skipped run is neither a pass nor a failure. Closing
-          # on one would hide a failure nobody has fixed.
-          case "$CONCLUSION" in
-            failure|timed_out|startup_failure) failed=true ;;
-            success) failed=false ;;
+          # A job stopped at its time limit ends `cancelled`, and so does its
+          # run, so a cancelled scheduled run is a failure. A cancelled dispatch
+          # or a skipped run is neither a pass nor a failure. Closing on one
+          # would hide a failure nobody has fixed.
+          case "$CONCLUSION:$EVENT" in
+            failure:*|timed_out:*|startup_failure:*|cancelled:schedule) failed=true ;;
+            success:*) failed=false ;;
             *)
               echo "$WORKFLOW concluded $CONCLUSION; leaving any tracking issue as it is."
               exit 0
@@ -122,7 +128,7 @@ jobs:
                 "- Conclusion: \`$CONCLUSION\`" \
                 "- Commit: $HEAD_SHA" \
                 "" \
-                "Open the run's failed step to see what broke. The workflow file's header comment says what a failure in it means." \
+                "Open the run's failed or cancelled step to see what broke. A \`cancelled\` scheduled run hit a job's time limit or was stopped by hand. The workflow file's header comment says what a failure in it means." \
                 "" \
                 "\`.github/workflows/auto-issues.yml\` opened this issue. It comments here on each further failure, and closes the issue when the next scheduled or dispatched run on \`$DEFAULT_BRANCH\` passes." \
                 | gh issue create --repo "$REPO" --title "$title" --body-file -
