@@ -94,12 +94,20 @@ from the matrix in
 [#772](https://github.com/Danathar/atomic-image-builder/issues/772), which
 ran each one against every gate in the fleet on 2026-10-20; this gate now
 refuses a gated command behind `flock`, `watch`, `taskset`, `chrt`, `find`,
-`unshare`, `ionice` or `systemd-run`, and inside a command string such as
+`unshare`, `ionice`, `systemd-run`, `bwrap`, `nsenter` or `flatpak-spawn`, and inside a command string such as
 `env -S '...'`, whatever its arguments are. The `wrapper-systemd-run-*` rows
 ([#951](https://github.com/Danathar/atomic-image-builder/issues/951)) cover a
 wrapper that moves git with no folder option written: `systemd-run --user`
 starts its command as a service in the home folder unless
-`--working-directory=` or `-p WorkingDirectory=` names another.
+`--working-directory=` or `-p WorkingDirectory=` names another. The
+`wrapper-bwrap-*` and `wrapper-nsenter-*` rows
+([#958](https://github.com/Danathar/atomic-image-builder/issues/958)) cover
+two sandbox tools that start their command in a folder they name, as
+`unshare --wd` does: `bwrap --chdir` and `nsenter --wd`. The
+`wrapper-flatpak-spawn-*` rows (also #958) cover `flatpak-spawn`, which a
+Flatpak-packaged editor uses to run host tools: `--directory=` starts the
+command in another folder and `--env=` hands it settings such as
+`GIT_EXTERNAL_DIFF` that no assignment check reads.
 
 The `unlisted-*` rows put a program no gate lists in front of the command:
 `setarch`, `prlimit`, `strace`, and `script -c`, which carries the command
@@ -157,8 +165,12 @@ quotes, the spelling shellcheck asks for: as an argument (`echo
 --output=x -1)"`), and with a `cd /tmp` inside the substitution. The quotes
 keep the output one word, but bash still runs the command inside. A gate that
 splits a substitution off as a command of its own only where it is unquoted
-lets these through; this one missed the variable form until #955. Two allow
-rows keep an ordinary captured `git log -1`, printed or saved, open.
+lets these through; this one missed the variable form until #955, and the
+array form, `x=("$(git log --output=x -1)")`, until
+[#958](https://github.com/Danathar/atomic-image-builder/issues/958): there
+the substitution stands where the next command's name would, and a gate that
+reads only the words after a name never sees it. Three allow rows keep an
+ordinary captured `git log -1`, printed, saved or put in an array, open.
 
 Three further `name spelling` rows split the name with a backslash-newline
 inside a command string: `bash -c 'gi\<newline>t diff ...'`, the same

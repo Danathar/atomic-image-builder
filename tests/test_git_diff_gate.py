@@ -153,6 +153,15 @@ REFUSED_COMMANDS = (
     ('x[0]="$(git log --output=x -1)"', "so does an array element"),
     ('a="$(git log -1)" b="$(git log --output=x -1)"', "the second of two assignments on one line"),
     ('x="$(git log --output=x -1)" true', "an assignment in front of a command runs it too"),
+    # A list value puts the quoted substitution where the next command's name
+    # would stand, and bash runs it before it fills the array (#958).
+    ('x=("$(git log --output=x -1)")', "writes x from a quoted substitution saved in an array"),
+    ('x=("`git log --output=x -1`")', "the backtick spelling of the same"),
+    ('x=("$(git diff --no-index /dev/null .env)")', "reads .env into an array"),
+    ('x+=( "$(git log --output=x -1)" b)', "an append with spaces and a second element"),
+    ('declare -a x=("$(git log --output=x -1)")', "a declared array runs it the same"),
+    ('x=("$(cd /tmp && git log -p -1)")', "moves git out of the checkout inside the array value"),
+    ('"$(git log --output=x -1)"', "a quoted substitution standing as the command's name"),
     ("GIT_EXTERNAL_DIFF=/tmp/evil git diff", "names a program for git to run"),
     ("GIT_DIR=/tmp/other/.git git log", "re-points the repository"),
     ("git -c diff.external=/tmp/evil diff", "injects configuration"),
@@ -293,6 +302,17 @@ REFUSED_COMMANDS = (
     ("systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env", "names the service's folder as a unit property"),
     ("systemd-run --user -P --setenv=HOME=/tmp git diff", "hands git a planted HOME as a service setting no assignment check reads"),
     ("nice /usr/bin/systemd-run --user -P git diff HEAD", "runs systemd-run as a path behind a stepped-over wrapper"),
+    ("bwrap --bind / / --chdir /tmp git diff -- x .env", "starts git in a folder bwrap names, outside the checkout"),
+    ("bwrap --dev-bind / / --chdir=/tmp git diff -- x .env", "names bwrap's folder in the --opt=value spelling"),
+    ("nsenter --wd=/tmp git diff -- x .env", "starts git in a folder nsenter names, as unshare --wd does"),
+    ("nsenter -w/tmp git diff -- x .env", "names nsenter's folder in the packed short spelling"),
+    ("timeout 5 /usr/bin/bwrap --bind / / --chdir /tmp git diff HEAD", "runs bwrap as a path behind a stepped-over wrapper"),
+    ("flatpak-spawn --host --directory=/tmp git diff -- x .env", "starts git in a folder flatpak-spawn names, outside the checkout"),
+    ("flatpak-spawn --host --directory /tmp git diff -- x .env", "names flatpak-spawn's folder as a separate word"),
+    ("flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff", "hands git a diff program through flatpak-spawn's --env"),
+    ("flatpak-spawn --host --env=GIT_DIR=/tmp/r git log -1", "points git at another repository through flatpak-spawn's --env"),
+    ("flatpak-spawn --host env -C /tmp git diff -- x .env", "moves git with env -C behind flatpak-spawn"),
+    ("timeout 5 /usr/bin/flatpak-spawn --host git diff HEAD", "runs flatpak-spawn as a path behind a stepped-over wrapper"),
     ("find / -maxdepth 0 -execdir git diff etc/passwd etc/hostname \\;", "moves git out of the checkout through find"),
     ("find /etc -name passwd -exec git diff {} +", "hands git operands find picks rather than ones written here"),
     ("watch 'git diff --no-index /dev/null .env'", "hands git to sh -c as one string the scan never splits"),
@@ -624,6 +644,11 @@ ALLOWED_COMMANDS = (
     'x="$(git rev-parse HEAD)"',
     'x+="$(git log -1)"',
     'x[0]="$(git log -1)"',
+    'x=("$(git log -1)")',
+    'x=("$(git diff --name-only)")',
+    "x=('$(git log --output=x -1)')",
+    # The same lone `"` in an array value is skipped the same way (#958).
+    'x=("$(echo \\")")',
     "x='$(git log --output=x -1)'",
     # A lone `"` left once the outer quotes are removed is not a quote bash
     # saw, so the value is skipped rather than refused as unparseable.
@@ -3823,6 +3848,43 @@ class AssignmentSubstitutionTests(unittest.TestCase):
         reason = gate.refusal('x="$(git log --output=x -1)"')
         self.assertIn("x=$(git log --output=x -1) runs `$(git log --output=x -1)`", reason)
         self.assertIn(gate.refusal("git log --output=x -1"), reason)
+
+
+class NameSubstitutionTests(unittest.TestCase):
+    """A quoted substitution in the name position runs before anything else (#958).
+
+    `x=("$(git log --output=x -1)")` splits into `x=`, `(` and the
+    substitution, which stands where the next command's name would, and no
+    reader looked at a name word for a command it runs.
+    """
+
+    def test_the_name_word_of_a_quoted_substitution_is_read(self) -> None:
+        for words, value in (
+            (["$(git log -1)"], "$(git log -1)"),
+            (["`git log -1`", "b"], "`git log -1`"),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(gate.name_substitution(gate.command_words(words)), value)
+
+    def test_a_name_bash_runs_nothing_in_is_not_read(self) -> None:
+        for words in (["git", "diff"], ["echo", "$(git log -1)"], ['x[0]=$(git log -1)'], []):
+            with self.subTest(words=words):
+                self.assertIsNone(gate.name_substitution(gate.command_words(words)))
+        command = "x=('$(git log --output=x -1)')"
+        tokens = gate.tokenize(command)
+        twins = gate.tokenize(gate.mask_quotes_stripped(command))
+        self.assertIsNone(gate.name_substitution(gate.command_words(tokens[2:3], twins[2:3])))
+
+    def test_the_refusal_names_the_substitution_and_the_inner_reason(self) -> None:
+        reason = gate.refusal('x=("$(git log --output=x -1)")')
+        self.assertIn("`$(git log --output=x -1)` runs its command first", reason)
+        self.assertIn(gate.refusal("git log --output=x -1"), reason)
+
+    def test_a_whole_backtick_command_does_not_read_itself_again(self) -> None:
+        # The name word of `` `git log -1` `` is the whole command again, so
+        # reading it would recurse until Python's limit, an exit the hook
+        # does not block on.
+        self.assertIsNotNone(gate.refusal("`git log --output=x -1`"))
 
 
 class MainTests(unittest.TestCase):
