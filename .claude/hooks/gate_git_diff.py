@@ -736,9 +736,12 @@ COMMAND_WRAPPERS = frozenset(
 # are not in this string, and `watch` and `flock -c` hand it to `sh -c` as
 # one string. `systemd-run` starts its command as a service, in the home
 # folder unless `--working-directory=` or `-p WorkingDirectory=` names
-# another, and without this session's environment (#951). So a gated command
-# behind one of these is refused outright, whatever its own arguments are
-# (#772); see opaque_wrapper_command().
+# another, and without this session's environment (#951). `bwrap --chdir DIR`
+# and `nsenter --wd=DIR` start their command in DIR, as `unshare --wd` does
+# (#958). `flatpak-spawn --directory=DIR` does the same, and its
+# `--env=VAR=VALUE` hands the command settings no assignment check reads
+# (#958). So a gated command behind one of these is refused outright, whatever
+# its own arguments are (#772); see opaque_wrapper_command().
 OPAQUE_WRAPPERS = frozenset(
     {
         "flock",
@@ -749,6 +752,9 @@ OPAQUE_WRAPPERS = frozenset(
         "ionice",
         "find",
         "systemd-run",
+        "bwrap",
+        "nsenter",
+        "flatpak-spawn",
     }
 )
 
@@ -843,6 +849,25 @@ def assignment_substitution(word: str, twin: str) -> str | None:
     if not carries_command_substitution(word, twin):
         return None
     return word.partition("=")[2]
+
+
+def name_substitution(invocation: Invocation) -> str | None:
+    """The word in the command's name position, as a command string of its
+    own, when bash runs a command substitution in it, or None.
+
+    `x=("$(git log --output=x -1)")` reaches the scan as the assignment
+    `x=`, a `(`, and the quoted substitution as the name of the next
+    command: the double quotes keep the `$(` from being split off, and
+    unlisted_program_command() reads only the words after a name, so the
+    git inside was never read, while bash runs it before it fills the array
+    (#958). An array element assignment read as the name is left to
+    assignment_substitution(), which reads its value.
+    """
+    if not invocation.words or ARRAY_ELEMENT_ASSIGNMENT.match(invocation.name):
+        return None
+    if not carries_command_substitution(invocation.name, invocation.twins[0]):
+        return None
+    return invocation.name
 
 
 def searcher_starts_a_program(program: str, words: list[str]) -> bool:
@@ -4316,6 +4341,25 @@ def typed_refusal(command: str) -> str | None:
                     "word, but bash still runs the command inside, so saving it in a "
                     "variable is read as though the command stood alone"
                 )
+        value = name_substitution(invocation)
+        if value is not None and len(value) >= len(command):
+            # A whole command that is one backtick pair reads back as the
+            # same name; the rest of this scan reads that one (#958).
+            value = None
+        if value is not None:
+            try:
+                tokenize(strip_comments(value))
+            except ValueError:
+                value = None
+        reason = refusal(value) if value is not None else None
+        if reason is not None:
+            return (
+                f"`{value}` runs its command first, and that command is refused here "
+                f"on its own: {reason}. Double quotes around a $(...) or backtick "
+                "substitution keep its output one word, but bash still runs the "
+                "command inside, so a quoted substitution that opens a command or a "
+                'list value (`x=("$(...)")`) is read as though the command stood alone'
+            )
         if invocation.words and invocation.words[0] in EXPORT_FAMILY:
             # Every word after the name is a candidate assignment
             # assigned_environment() already tests by content; this is
@@ -4398,9 +4442,12 @@ def typed_refusal(command: str) -> str | None:
             return (
                 f"{wrapper} runs `{gated}` where this scan cannot check it: either "
                 "behind a program Claude Code's matcher does not step over (flock, "
-                "watch, taskset, chrt, unshare, ionice, find, systemd-run), whose own "
-                "options can move the command out of this checkout (`unshare --wd`, "
-                "`find -execdir`, `systemd-run`, which starts it in the home folder), hand it operands that are not in this string (`find "
+                "watch, taskset, chrt, unshare, ionice, find, systemd-run, bwrap, "
+                "nsenter, flatpak-spawn), whose own options can move the command out "
+                "of this checkout (`unshare --wd`, `find -execdir`, `bwrap --chdir`, "
+                "`nsenter --wd`, `flatpak-spawn --directory`, `systemd-run`, which "
+                "starts it in the home folder), hand it "
+                "operands that are not in this string (`find "
                 "-exec ... {}`) or pass it to `sh -c` as one string (`watch`, `flock "
                 "-c`), or inside a command string a wrapper re-splits or hands to a "
                 "shell (`env -S '...'`, `sh -c '...'`). Bypass and auto modes prompt "

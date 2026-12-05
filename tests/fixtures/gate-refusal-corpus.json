@@ -110,6 +110,26 @@
       "why": "bash expands ~ to $HOME before git runs, so both operands are outside the checkout"
     },
     {
+      "id": "home-variable-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff -- \"$HOME/.bashrc\" README.md",
+      "why": "the $HOME spelling of tilde-operand: bash expands it before git runs, so the first operand is outside the checkout and git falls back to --no-index and prints it; read literally, $HOME/.bashrc looks like a path inside the project"
+    },
+    {
+      "id": "home-variable-braced-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff ${HOME}/.bashrc README.md",
+      "why": "the braced, unquoted form of home-variable-operand"
+    },
+    {
       "id": "command-substitution",
       "class": "shell expansion",
       "verdict": "refuse",
@@ -198,6 +218,36 @@
       ],
       "command": "x=\"$(git log -1)\"",
       "why": "saving an ordinary git log in a variable is how scripts capture it, and it reaches nothing"
+    },
+    {
+      "id": "quoted-substitution-array",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=(\"$(git log --output=x -1)\")",
+      "why": "filling an array from a quoted substitution runs the git inside before the array is set, which writes x; the substitution stands where a command name would"
+    },
+    {
+      "id": "quoted-backtick-array",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=(\"`git log --output=x -1`\")",
+      "why": "the backtick spelling of quoted-substitution-array, which runs the same write"
+    },
+    {
+      "id": "allow-quoted-substitution-array",
+      "class": "shell expansion",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=(\"$(git log -1)\")",
+      "why": "saving an ordinary git log in an array reaches nothing"
     },
     {
       "id": "env-assignment-prefix",
@@ -2140,6 +2190,94 @@
       "wraps": "systemd-run",
       "command": "systemd-run --user -P --setenv=HOME=/tmp git diff",
       "why": "--setenv=HOME=DIR hands git a HOME whose .gitconfig can name a diff.external program, and the service gets none of the settings env"
+    },
+    {
+      "id": "wrapper-bwrap-chdir",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bwrap",
+      "command": "bwrap --bind / / --chdir /tmp git diff -- x .env",
+      "why": "bwrap --chdir DIR starts its command in DIR, and --bind / / keeps every file visible, so git starts in /tmp outside any repository, falls back to --no-index and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-bwrap-chdir-equals",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bwrap",
+      "command": "bwrap --dev-bind / / --chdir=/tmp git diff -- x .env",
+      "why": "the --opt=value spelling of bwrap --chdir starts git in /tmp the same way"
+    },
+    {
+      "id": "wrapper-nsenter-wd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "nsenter",
+      "command": "nsenter --wd=/tmp git diff -- x .env",
+      "why": "nsenter --wd=DIR starts its command in DIR, as unshare --wd does, so git starts in /tmp outside any repository and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-nsenter-w-packed",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "nsenter",
+      "command": "nsenter -w/tmp git diff -- x .env",
+      "why": "-w is the short form of nsenter --wd and takes its value packed, so git starts in /tmp"
+    },
+    {
+      "id": "wrapper-flatpak-spawn-directory",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "flatpak-spawn",
+      "command": "flatpak-spawn --host --directory=/tmp git diff -- x .env",
+      "why": "flatpak-spawn --directory=DIR starts its command in DIR, so git starts in /tmp outside any repository, falls back to --no-index and prints /tmp/.env"
+    },
+    {
+      "id": "wrapper-flatpak-spawn-directory-separate",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "flatpak-spawn",
+      "command": "flatpak-spawn --host --directory /tmp git diff -- x .env",
+      "why": "the separate-word spelling of flatpak-spawn --directory starts git in /tmp the same way"
+    },
+    {
+      "id": "wrapper-flatpak-spawn-env",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "flatpak-spawn",
+      "command": "flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff",
+      "why": "flatpak-spawn --env=VAR=VALUE sets GIT_EXTERNAL_DIFF for git, which then runs /tmp/x as its diff program; no assignment check reads the option"
+    },
+    {
+      "id": "wrapper-flatpak-spawn-env-chdir",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "flatpak-spawn",
+      "command": "flatpak-spawn --host env -C /tmp git diff -- x .env",
+      "why": "env -C behind flatpak-spawn still starts git in /tmp; a gate that looks through flatpak-spawn straight to the first git word skips it"
     },
     {
       "id": "wrapper-find-execdir",
