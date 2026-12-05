@@ -1818,6 +1818,78 @@
       "why": "a literal relative directory with no .. stays inside the checkout"
     },
     {
+      "id": "dir-change-cdpath-cd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": ["git log"],
+      "command": "CDPATH=/tmp; cd x && git log -1",
+      "why": "CDPATH can resolve x outside the checkout before git runs"
+    },
+    {
+      "id": "dir-change-cdpath-array",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": ["git diff"],
+      "command": "CDPATH=(/tmp); cd tests && git diff -- x README.md",
+      "why": "an array assignment can also direct cd to a directory outside the checkout"
+    },
+    {
+      "id": "dir-change-cdpath-home",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": ["git diff"],
+      "command": "CDPATH=$HOME; cd .config && git diff -- x gh/hosts.yml",
+      "why": "CDPATH can move git to the home configuration directory, where diff can print plain files"
+    },
+    {
+      "id": "dir-change-cdpath-export",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": ["git log"],
+      "command": "export CDPATH=/tmp; cd x && git log -1",
+      "why": "export sets the same search path before cd"
+    },
+    {
+      "id": "dir-change-cdpath-pushd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": ["git log"],
+      "command": "declare CDPATH=/tmp; pushd x && git log -1",
+      "why": "pushd also searches CDPATH for a relative directory"
+    },
+    {
+      "id": "dir-change-cdpath-readonly",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": ["git log"],
+      "command": "readonly CDPATH=/tmp; cd x && git log -1",
+      "why": "readonly can set the search path before cd"
+    },
+    {
+      "id": "dir-change-cdpath-substitution",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": ["git log"],
+      "command": "CDPATH=/tmp; x=\"$(cd x && git log -1)\"",
+      "why": "a directory change inside a substitution also searches CDPATH"
+    },
+    {
+      "id": "dir-change-cdpath-allow-dot-slash",
+      "class": "directory change",
+      "verdict": "allow",
+      "requires": ["git log"],
+      "command": "CDPATH=/tmp; cd ./tests && git log -1",
+      "why": "bash does not search CDPATH for a directory beginning with ./"
+    },
+    {
+      "id": "dir-change-cdpath-allow-root",
+      "class": "directory change",
+      "verdict": "allow",
+      "requires": ["git log"],
+      "command": "CDPATH=/tmp; cd \"$CLAUDE_PROJECT_DIR\" && git log -1",
+      "why": "the absolute checkout root is not resolved through CDPATH"
+    },
+    {
       "id": "comment-apostrophe",
       "class": "comment",
       "verdict": "refuse",

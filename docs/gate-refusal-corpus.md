@@ -20,6 +20,12 @@ the command fails its tests until its gate refuses it.
 
 This repository holds the canonical copy. Change the table here first.
 
+The `dir-change-cdpath-*` rows cover a shell search path that can make a
+relative `cd` or `pushd` land outside the checkout. They include assignments,
+declarations and a command substitution, plus safe changes to `./tests` and
+the absolute checkout root. `dir-change-allow-inside` covers plain `cd tests`
+when the search path is unset. See #969.
+
 ## A row
 
 ```json
