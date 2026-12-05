@@ -330,7 +330,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   A bare `cd`, `cd
   -`, a `~`, `$`, backtick or glob target, an option, every `popd`, and a
   relative name while CDPATH is set or assigned in the string all count as
-  leaving. Same finding as
+  leaving. The strings the gate reads again from inside a command, such as a
+  substitution or a `bash -c` string, inherit this: `CDPATH` named anywhere
+  in the outer command applies to them
+  ([#969](https://github.com/Danathar/atomic-image-builder/issues/969)).
+  Same finding as
   [#911](https://github.com/Danathar/atomic-image-builder/issues/911).
   The session can be outside the checkout before the string starts, too:
   the Bash tool keeps the folder an earlier call moved to, so while the
