@@ -25,6 +25,7 @@ from variant_boot_test import (
     HOST_ISSUE_TITLE,
     NIGHTLY_SLOTS,
     ROOTHOME_UNIT,
+    SCHEDULE_OFFSET,
     WORST_CASE_SLOT_SECONDS,
     Boot,
     Result,
@@ -110,6 +111,24 @@ class PlanCommandTests(unittest.TestCase):
             json.loads(printed.call_args.args[0]),
             [{"base": "bazzite", "method": CONTAINERFILE}, {"base": "silverblue", "method": CONTAINERFILE}],
         )
+
+    def test_default_date_tracks_the_most_recent_schedule(self) -> None:
+        for now, expected in (
+            (dt.datetime(2026, 12, 3, 1, 0, tzinfo=dt.timezone.utc), ["bluefin", "sway-atomic"]),
+            (dt.datetime(2026, 12, 3, 2, 40, 59, tzinfo=dt.timezone.utc), ["bluefin", "sway-atomic"]),
+            (dt.datetime(2026, 12, 3, 2, 41, tzinfo=dt.timezone.utc), ["bazzite-gnome", "budgie-atomic"]),
+        ):
+            with self.subTest(now=now), patch("variant_boot_test.dt.datetime") as clock, patch("builtins.print") as printed:
+                clock.now.return_value = now
+                main(["plan"])
+                clock.now.assert_called_once_with(dt.timezone.utc)
+                self.assertEqual([slot["base"] for slot in json.loads(printed.call_args.args[0])], expected)
+
+    def test_schedule_offset_matches_workflow_cron(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/variant-boot-test.yml").read_text()
+        cron = re.search(r'^\s*- cron: "(\d+) (\d+) \* \* \*"$', workflow, re.MULTILINE)
+        self.assertIsNotNone(cron)
+        self.assertEqual(SCHEDULE_OFFSET, dt.timedelta(hours=int(cron[2]), minutes=int(cron[1])))
 
     def test_a_dispatched_base_replaces_the_nights_pair(self) -> None:
         with patch("builtins.print") as printed:

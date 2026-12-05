@@ -44,6 +44,10 @@ CONTAINERFILE = "containerfile"
 BLUEBUILD = "bluebuild"
 METHODS = (CONTAINERFILE, BLUEBUILD)
 
+# A run starting before the daily cron time belongs to the previous night.
+# Keep this in step with the schedule in variant-boot-test.yml.
+SCHEDULE_OFFSET = dt.timedelta(hours=2, minutes=41)
+
 # Monday first, matching date.weekday(). Each night pairs a Universal Blue base
 # with a Fedora Atomic one where the counts allow, so every family comes up
 # every two or three days even though each base comes up once a week.
@@ -797,7 +801,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
 
     plan_cmd = commands.add_parser("plan", help="print tonight's slots as a JSON matrix")
-    plan_cmd.add_argument("--date", type=dt.date.fromisoformat, help="the night to plan (default: today, UTC)")
+    plan_cmd.add_argument("--date", type=dt.date.fromisoformat, help="the night to plan (default: most recent 02:41 UTC)")
     plan_cmd.add_argument("--base", help="plan this one base instead of the night's pair")
     plan_cmd.add_argument("--method", choices=METHODS, default=CONTAINERFILE)
 
@@ -820,7 +824,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.base:
                 slots = [slot_from_args(args.base, args.method)]
             else:
-                slots = plan(args.date or dt.datetime.now(dt.timezone.utc).date())
+                slots = plan(args.date or (dt.datetime.now(dt.timezone.utc) - SCHEDULE_OFFSET).date())
             print(json.dumps([{"base": slot.base.key, "method": slot.method} for slot in slots]))
             return 0
         slot = slot_from_args(args.base, args.method)
