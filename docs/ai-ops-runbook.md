@@ -107,6 +107,10 @@ or `agent-audit.yml` fails on `main`. It comments there on each further
 failure and closes the issue when the next run passes. Follow that workflow's
 section in this runbook; the issue links the failed run.
 
+A scheduled run that ends `cancelled` counts as failed: a job stopped at its
+time limit ends that way, and so does a run stopped by hand. A cancelled
+dispatch opens and closes nothing.
+
 To confirm a fix without waiting for the schedule, dispatch the workflow on
 `main`. A pass closes the issue. Close it by hand only if the workflow was
 removed or renamed, since nothing else will.

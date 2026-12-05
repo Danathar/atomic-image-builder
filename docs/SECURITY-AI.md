@@ -472,9 +472,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   [`.github/workflows/auto-issues.yml`](../.github/workflows/auto-issues.yml)
   fires when `nightly-compliance.yml`, `maintenance-audit.yml` or
   `agent-audit.yml` completes, and keeps one issue per workflow open while
-  it fails on `main`. Its token holds `issues: write` and nothing else; it
-  checks nothing out and runs no code from the run it reacts to, and it acts
-  only on scheduled or dispatched runs, which a fork cannot start.
+  it fails on `main`; a scheduled run that ends `cancelled`, as one stopped
+  at its time limit does, counts as failing. Its token holds `issues: write`
+  and nothing else; it checks nothing out and runs no code from the run it
+  reacts to, and it acts only on scheduled or dispatched runs, which a fork
+  cannot start.
 
 ## Reporting
 
