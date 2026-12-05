@@ -131,6 +131,8 @@ jobs:
                 "Open the run's failed or cancelled step to see what broke. A \`cancelled\` scheduled run hit a job's time limit or was stopped by hand. The workflow file's header comment says what a failure in it means." \
                 "" \
                 "\`.github/workflows/auto-issues.yml\` opened this issue. It comments here on each further failure, and closes the issue when the next scheduled or dispatched run on \`$DEFAULT_BRANCH\` passes." \
+                "" \
+                "<!-- hive:closes-on-next-run -->" \
                 | gh issue create --repo "$REPO" --title "$title" --body-file -
               echo "$WORKFLOW failed; opened a tracking issue."
             fi
