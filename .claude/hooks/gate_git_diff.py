@@ -2702,7 +2702,7 @@ def gated_command_strings(word: str) -> Iterator[str]:
             yield text.replace("$", "")
 
 
-def unlisted_program_command(invocation: Invocation, cdpath: bool = False) -> tuple[str, str, str] | None:
+def unlisted_program_command(invocation: Invocation, cdpath: bool) -> tuple[str, str, str] | None:
     """The program, the command it runs and why that command is refused, or
     None.
 
@@ -3960,7 +3960,7 @@ def decoded_word(raw: str) -> str | None:
     return shlex.quote("".join(char for char, _ in chars))
 
 
-def spelled_name_refusal(tokens: list[str], raws: list[str], cdpath: bool = False) -> str | None:
+def spelled_name_refusal(tokens: list[str], raws: list[str], cdpath: bool) -> str | None:
     """Why the command is refused once its words are read the way bash
     expands or decodes them, or None.
 
@@ -4101,7 +4101,7 @@ def refusal(command: str, spell_names: bool = True, cdpath: bool = False) -> str
     )
 
 
-def spelled_refusal(command: str, cdpath: bool = False) -> str | None:
+def spelled_refusal(command: str, cdpath: bool) -> str | None:
     """The reading refusal() makes the way bash expands and decodes the
     command's words (spelled_name_refusal()), or None."""
     try:
@@ -4122,7 +4122,7 @@ def spelled_refusal(command: str, cdpath: bool = False) -> str | None:
     return spelled_name_refusal(tokens, raws, cdpath)
 
 
-def typed_refusal(command: str, cdpath: bool = False) -> str | None:
+def typed_refusal(command: str, cdpath: bool) -> str | None:
     """Why this command is blocked as its words are typed, or None."""
     command = drop_quoted_heredoc_bodies(command)
     body = heredoc_body_quote(command)

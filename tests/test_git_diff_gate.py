@@ -39,6 +39,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / ".claude/hooks/gate_git_diff.py"
@@ -2316,6 +2317,39 @@ class DirectoryChangeTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertIsNone(gate.refusal(command))
+
+    def test_cdpath_sources_are_independent(self) -> None:
+        command = "cd tests && git log -1"
+        with mock.patch.dict(os.environ, {}, clear=True):
+            for scan in (gate.refusal, gate.typed_refusal):
+                with self.subTest(scan=scan.__name__):
+                    self.assertIsNone(scan(command, cdpath=False))
+                    self.assertIsNotNone(scan(command, cdpath=True))
+                    self.assertIsNotNone(scan("CDPATH=/tmp; " + command, cdpath=False))
+            with mock.patch.dict(os.environ, {"CDPATH": "/tmp"}):
+                for scan in (gate.refusal, gate.typed_refusal):
+                    with self.subTest(scan=scan.__name__, source="environment"):
+                        self.assertIsNotNone(scan(command, cdpath=False))
+
+            # Even when the typed reading is harmless, spelling rewrites
+            # must receive the outer CDPATH state for their nested scans.
+            with mock.patch.object(gate, "spelled_refusal", wraps=gate.spelled_refusal) as spelled:
+                gate.refusal("echo hello", cdpath=True)
+                self.assertTrue(spelled.call_args.args[1])
+                gate.refusal("CDPATH=/tmp; echo hello")
+                self.assertTrue(spelled.call_args.args[1])
+                with mock.patch.dict(os.environ, {"CDPATH": "/tmp"}):
+                    gate.refusal("echo hello")
+                    self.assertTrue(spelled.call_args.args[1])
+
+    def test_spelling_rewrite_does_not_repeat_name_expansion(self) -> None:
+        # Rewritten readings are scanned once; recursively expanding names
+        # again would defeat the bound on work per command.
+        with mock.patch.object(gate, "refusal", wraps=gate.refusal) as scan:
+            gate.spelled_refusal("g?t status", False)
+        rewritten = [call for call in scan.call_args_list if call.kwargs.get("spell_names") is False]
+        self.assertTrue(rewritten)
+        self.assertTrue(all(call.kwargs.get("spell_names") is False for call in scan.call_args_list))
 
     def test_a_change_behind_builtin_is_read_from_its_own_words(self) -> None:
         # command_words() steps over `builtin`, so the corpus row for it
