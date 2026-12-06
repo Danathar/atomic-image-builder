@@ -2176,6 +2176,46 @@
       "why": "the same link made and followed, ended by ; rather than &&"
     },
     {
+      "id": "dir-change-new-symlink-log",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "ln -s /tmp t && cd t && git log -p",
+      "why": "ln makes t a link out of the checkout before cd runs, so git log reads the repository and configuration of the folder it points to"
+    },
+    {
+      "id": "dir-change-new-symlink-show",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git show"
+      ],
+      "command": "ln -s /tmp t; cd t; git show HEAD",
+      "why": "the same link made and followed before git show, ended by ;"
+    },
+    {
+      "id": "dir-change-new-symlink-quoted-substitution",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "ln -s / t; x=\"$(cd t && git diff -- x .env)\"",
+      "why": "the link is followed inside a double-quoted substitution, which bash runs after ln, so git starts outside any repository, falls back to --no-index and prints /.env"
+    },
+    {
+      "id": "dir-change-new-symlink-quoted-substitution-log",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "ln -s /tmp t; x=\"$(cd t && git log -1)\"",
+      "why": "the same link followed inside a double-quoted substitution before git log, which reads the folder's repository and configuration"
+    },
+    {
       "id": "wrapper-unshare-w",
       "class": "directory change",
       "verdict": "refuse",

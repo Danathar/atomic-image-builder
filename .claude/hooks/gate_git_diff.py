@@ -2702,7 +2702,9 @@ def gated_command_strings(word: str) -> Iterator[str]:
             yield text.replace("$", "")
 
 
-def unlisted_program_command(invocation: Invocation, cdpath: bool) -> tuple[str, str, str] | None:
+def unlisted_program_command(
+    invocation: Invocation, cdpath: bool, changed: bool = False
+) -> tuple[str, str, str] | None:
     """The program, the command it runs and why that command is refused, or
     None.
 
@@ -2732,6 +2734,8 @@ def unlisted_program_command(invocation: Invocation, cdpath: bool) -> tuple[str,
     (`gh pr create --title 'fix(gate): refuse git diff -O<file>'`).
     Wrapped invocations are not read here: name_positions() already reads
     every word behind a stepped-over wrapper as the possible name.
+    `changed` is typed_refusal()'s flag from before this invocation, passed
+    on to each nested reading as `cdpath` is (#972).
     """
     words = invocation.words
     if invocation.wrapped or not words or gated_name(words, 0) is not None:
@@ -2769,7 +2773,7 @@ def unlisted_program_command(invocation: Invocation, cdpath: bool) -> tuple[str,
                 tokenize(strip_comments(text))
             except ValueError:
                 continue
-            reason = refusal(text, cdpath=cdpath)
+            reason = refusal(text, cdpath=cdpath, changed=changed)
             if reason is not None:
                 return program, text, reason
     return None
@@ -3960,7 +3964,9 @@ def decoded_word(raw: str) -> str | None:
     return shlex.quote("".join(char for char, _ in chars))
 
 
-def spelled_name_refusal(tokens: list[str], raws: list[str], cdpath: bool) -> str | None:
+def spelled_name_refusal(
+    tokens: list[str], raws: list[str], cdpath: bool, changed: bool = False
+) -> str | None:
     """Why the command is refused once its words are read the way bash
     expands or decodes them, or None.
 
@@ -3997,7 +4003,7 @@ def spelled_name_refusal(tokens: list[str], raws: list[str], cdpath: bool) -> st
                 rewritten[index] = name
         readings.append((name, rewritten))
     for name, rewritten in readings:
-        reason = refusal(" ".join(rewritten), spell_names=False, cdpath=cdpath)
+        reason = refusal(" ".join(rewritten), spell_names=False, cdpath=cdpath, changed=changed)
         if reason is None:
             continue
         if not name:
@@ -4068,7 +4074,9 @@ def extglob_flattened(command: str) -> tuple[str, str] | None:
     return "".join(out), first
 
 
-def refusal(command: str, spell_names: bool = True, cdpath: bool = False) -> str | None:
+def refusal(
+    command: str, spell_names: bool = True, cdpath: bool = False, changed: bool = False
+) -> str | None:
     """Why this command is blocked, or None when it is left alone.
 
     The command is read as typed first (typed_refusal()). With
@@ -4076,19 +4084,25 @@ def refusal(command: str, spell_names: bool = True, cdpath: bool = False) -> str
     and decodes its words (spelled_name_refusal()), and then with each
     extglob group written as `*` (extglob_flattened()), so those readings
     only ever add a refusal and never change the reason one already gets.
+
+    `changed` is set when the command is a substitution read on its own and
+    an earlier command of the line around it has already run (see
+    directory_change_leaves()): `ln -s / t; x="$(cd t && git diff -- x
+    .env)"` reads the quoted value here, and without it `cd t` was judged
+    from the disk as it is before the link exists (#972).
     """
     cdpath = cdpath or "CDPATH" in command or "CDPATH" in os.environ
-    reason = typed_refusal(command, cdpath)
+    reason = typed_refusal(command, cdpath, changed)
     if reason is not None or not spell_names:
         return reason
-    reason = spelled_refusal(command, cdpath)
+    reason = spelled_refusal(command, cdpath, changed)
     if reason is not None:
         return reason
     flattened = extglob_flattened(join_continuations(command))
     if flattened is None:
         return None
     rewritten, group = flattened
-    reason = refusal(rewritten, cdpath=cdpath)
+    reason = refusal(rewritten, cdpath=cdpath, changed=changed)
     if reason is None:
         return None
     if len(group) > 40:
@@ -4101,7 +4115,7 @@ def refusal(command: str, spell_names: bool = True, cdpath: bool = False) -> str
     )
 
 
-def spelled_refusal(command: str, cdpath: bool) -> str | None:
+def spelled_refusal(command: str, cdpath: bool, changed: bool = False) -> str | None:
     """The reading refusal() makes the way bash expands and decodes the
     command's words (spelled_name_refusal()), or None."""
     try:
@@ -4119,10 +4133,10 @@ def spelled_refusal(command: str, cdpath: bool) -> str | None:
         )
     if len(tokens) != len(raws):
         return None
-    return spelled_name_refusal(tokens, raws, cdpath)
+    return spelled_name_refusal(tokens, raws, cdpath, changed)
 
 
-def typed_refusal(command: str, cdpath: bool) -> str | None:
+def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | None:
     """Why this command is blocked as its words are typed, or None."""
     command = drop_quoted_heredoc_bodies(command)
     body = heredoc_body_quote(command)
@@ -4218,8 +4232,8 @@ def typed_refusal(command: str, cdpath: bool) -> str | None:
         reached.add(cwd)
     # Set once a command other than a directory change or a git read has run, for
     # directory_change_leaves(): it may have made the directory a later cd
-    # names, which the disk read there cannot see yet.
-    changed = False
+    # names, which the disk read there cannot see yet. A nested reading of a
+    # substitution starts with the outer line's flag (#972).
     for positions in segment_positions(tokens, masked):
         segment = [tokens[index] for index in positions]
         twins = [masked[index] for index in positions]
@@ -4290,8 +4304,18 @@ def typed_refusal(command: str, cdpath: bool) -> str | None:
         moved = directory_change_leaves(invocation, cdpath, reached, changed)
         if left is None and moved is not None:
             left = moved
+        # A substitution in this invocation runs before its command does, so
+        # it is read with the flag as the earlier commands left it.
+        before = changed
         words = invocation.words[1:] if invocation.words[:1] == ["builtin"] else invocation.words
         if words and words[0] not in DIRECTORY_CHANGERS and not tree_reader(invocation):
+            changed = True
+        # A substitution runs a command too, also in an assignment standing
+        # alone: `x="$(ln -s /tmp t)"; cd t` follows the link it made (#972).
+        if any(
+            carries_command_substitution(word, twin)
+            for word, twin in [*invocation.assigned, *zip(invocation.words, invocation.twins)]
+        ):
             changed = True
         removed = removed_settings_environment(invocation)
         if removed is not None:
@@ -4334,7 +4358,7 @@ def typed_refusal(command: str, cdpath: bool) -> str | None:
                 tokenize(strip_comments(value))
             except ValueError:
                 continue
-            reason = refusal(value, cdpath=cdpath)
+            reason = refusal(value, cdpath=cdpath, changed=before)
             if reason is not None:
                 return (
                     f"{word} runs `{value}` before it stores the output, and that "
@@ -4353,7 +4377,7 @@ def typed_refusal(command: str, cdpath: bool) -> str | None:
                 tokenize(strip_comments(value))
             except ValueError:
                 value = None
-        reason = refusal(value, cdpath=cdpath) if value is not None else None
+        reason = refusal(value, cdpath=cdpath, changed=before) if value is not None else None
         if reason is not None:
             return (
                 f"`{value}` runs its command first, and that command is refused here "
@@ -4456,7 +4480,7 @@ def typed_refusal(command: str, cdpath: bool) -> str | None:
                 "for none of these, so a gated command behind them is refused "
                 "whatever its arguments are; run the command on its own instead"
             )
-        unlisted = unlisted_program_command(invocation, cdpath)
+        unlisted = unlisted_program_command(invocation, cdpath, before)
         if unlisted is not None:
             program, inner, reason = unlisted
             return (

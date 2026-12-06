@@ -327,6 +327,10 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `log` or `show`, a relative target counts as leaving: `ln -s / t && cd t`
   made the link the disk read could not see yet
   ([#945](https://github.com/Danathar/atomic-image-builder/issues/945)).
+  A command substitution counts as such a command, and a substitution read
+  again on its own keeps what ran before it on the line, so
+  `ln -s / t; x="$(cd t && git diff -- x .env)"` is refused too
+  ([#972](https://github.com/Danathar/atomic-image-builder/issues/972)).
   A bare `cd`, `cd
   -`, a `~`, `$`, backtick or glob target, an option, every `popd`, and a
   relative name while CDPATH is set or assigned in the string all count as

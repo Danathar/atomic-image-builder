@@ -2471,6 +2471,51 @@ class DirectoryChangeTests(unittest.TestCase):
                 else:
                     os.environ["CLAUDE_PROJECT_DIR"] = saved
 
+    def test_a_link_the_line_made_is_followed_inside_a_quoted_substitution(self) -> None:
+        # #972: a double-quoted substitution is read by a nested refusal(),
+        # which started again as though nothing had run before it.
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
+            Path(outside, "x").write_text("")
+            Path(outside, ".env").write_text("SECRET=1\n")
+            command = f'ln -s {outside} t; x="$(cd t && git diff -- x .env)"; echo "$x"'
+            shown = subprocess.run(
+                ["bash", "-c", command],
+                cwd=root,
+                env={**os.environ, "GIT_CEILING_DIRECTORIES": str(Path(root).parent)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertIn("+SECRET=1", shown.stdout)
+            Path(root, "t").unlink()
+            saved = os.environ.get("CLAUDE_PROJECT_DIR")
+            os.environ["CLAUDE_PROJECT_DIR"] = root
+            try:
+                Path(root, "inside").mkdir()
+                for command in (
+                    'ln -s / t; x="$(cd t && git diff -- x .env)"',
+                    'ln -s /tmp t; x="$(cd t && git log -1)"',
+                    'ln -s /tmp t; x="$(cd t; git show HEAD)"',
+                    'ln -s /tmp t; echo "$(cd t && git log -1)"',
+                    'ln -s /tmp t; x=("$(cd t && git log -1)")',
+                    'x="$(ln -s /tmp t)"; y="$(cd t && git log -1)"',
+                    'x="$(ln -s /tmp t)"; cd t && git log -1',
+                ):
+                    with self.subTest(command=command):
+                        reason = gate.refusal(command)
+                        self.assertIsNotNone(reason)
+                        self.assertIn("may move the shell out", reason)
+                # With nothing run before it, the substitution's cd is still
+                # read from the disk.
+                self.assertIsNone(gate.refusal('x="$(cd inside && git log -1)"'))
+                self.assertIsNone(gate.refusal('echo "$(cd inside && git log -1)"'))
+                self.assertIsNone(gate.refusal('git status && x="$(cd inside && git log -1)"'))
+            finally:
+                if saved is None:
+                    os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                else:
+                    os.environ["CLAUDE_PROJECT_DIR"] = saved
+
     def test_a_relative_change_after_another_command_leaves(self) -> None:
         def left(words: list[str], changed: bool) -> str | None:
             invocation = gate.command_words([])._replace(words=words, twins=words)
