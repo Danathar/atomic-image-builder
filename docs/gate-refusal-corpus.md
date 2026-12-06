@@ -414,3 +414,10 @@ The `shared-copies` job in
 compares every repository's copy with the original each night and fails when
 one has fallen behind, so a new repository that takes the corpus also needs a
 one-line addition to its list of repositories.
+
+A copy is not behind while it matches the current file or any version of it
+committed here in the last 7 days, because a change here reaches each
+repository as a sync pull request some time later. It fails only when it
+matches none of those. [`scripts/check_shared_copies.py`](../scripts/check_shared_copies.py)
+makes that comparison. The shell reader is still compared exactly with the
+copy in akmods.

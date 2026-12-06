@@ -112,13 +112,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Checkout
+      # Full history: a sibling's copy of the corpus passes when it matches
+      # any version committed here in the last 7 days, and that lookup reads
+      # `git log`. A shallow checkout would silently shrink it to the current
+      # file, so the script refuses to run on one.
+      - name: Checkout with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
       # The refusal corpus is canonical here and the guards' shell reader is
       # canonical in Danathar/akmods. Each copy's own sha256 test catches a
       # local edit but not a copy that has fallen behind its original, so this
       # compares every copy with the original once a day.
+      #
+      # The reader must match akmods exactly. A corpus copy may also match any
+      # version committed here in the last 7 days, because a change here lands
+      # in each sibling as a sync pull request some time later and a copy
+      # waiting on that pull request is not stale (#966). The comparison is in
+      # scripts/check_shared_copies.py so a test can run it.
       - name: Compare every copy with its original
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,7 +139,6 @@ jobs:
           raw() { gh api "repos/$1/contents/$2" -H 'Accept: application/vnd.github.raw' | sha256sum | cut -d' ' -f1; }
           corpus=tests/fixtures/gate-refusal-corpus.json
           reader=.claude/hooks/shell-reader.mjs
-          want_corpus=$(sha256sum "$corpus" | cut -d' ' -f1)
           want_reader=$(raw Danathar/akmods "$reader")
           stale=0
           check() {
@@ -137,9 +148,12 @@ jobs:
               stale=1
             fi
           }
+          copies=""
           for repo in akmods appbox arch-bootc aurora-zfs-simple dns-failover exult goodreads-mcp openaudible-autoupdate sensi tududi zfs-aurora-complex zfs-kinoite-complex; do
-            check "Danathar/$repo" "$corpus" "$want_corpus"
+            got=$(raw "Danathar/$repo" "$corpus") || got=missing
+            copies+="Danathar/$repo $got"$'\n'
           done
+          python3 scripts/check_shared_copies.py --path "$corpus" --days 7 <<< "$copies" || stale=1
           for repo in appbox dns-failover exult openaudible-autoupdate tududi; do
             check "Danathar/$repo" "$reader" "$want_reader"
           done
