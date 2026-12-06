@@ -26,6 +26,11 @@ declarations and a command substitution, plus safe changes to `./tests` and
 the absolute checkout root. `dir-change-allow-inside` covers plain `cd tests`
 when the search path is unset. See #969.
 
+The `dir-change-new-symlink*` rows cover a link the same command line makes
+before a `cd` follows it, which a gate reading the disk before the line runs
+cannot see. They cover `git diff`, `git log` and `git show` after the link,
+and the link followed inside a double-quoted substitution. See #945 and #972.
+
 ## A row
 
 ```json
