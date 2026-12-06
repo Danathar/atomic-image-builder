@@ -33,7 +33,8 @@ repository or write to its issue tracker —
 `.github/workflows/auto-issues.yml`, `.github/workflows/variant-boot-test.yml`
 — with `snapshot_drift_issue.py`, which the audit workflow runs to open its
 issues, and `variant_boot_test.py`, which the boot workflow runs to build,
-boot and open its issues
+boot and open its issues, and `scripts/check_shared_copies.py`, which the
+compliance workflow runs to compare the shared copies
 
 **Reaches:** contributors and maintainers. Nothing users run.
 
