@@ -39,7 +39,8 @@
         ".github/workflows/auto-issues.yml",
         ".github/workflows/variant-boot-test.yml",
         "snapshot_drift_issue.py",
-        "variant_boot_test.py"
+        "variant_boot_test.py",
+        "scripts/check_shared_copies.py"
       ],
       "evidence": [
         "python3 -m unittest discover -s tests"
