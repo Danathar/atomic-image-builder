@@ -10,7 +10,8 @@
 # format_markdown_tables is a contributor-facing helper with the same
 # shape, run from a checkout and never from the image. .claude/hooks holds
 # the Bash command gate Claude Code runs before each command; the tests load
-# it by path, so it is listed as a directory. Tests are deliberately
+# it by path, so it is listed as a directory; scripts/ holds the helpers the
+# workflows call (check_shared_copies.py), loaded the same way. Tests are deliberately
 # excluded from measurement — covering the test file tells us nothing.
 #
 # A module missing from this list lowers no percentage, so the gap is silent.
@@ -29,6 +30,7 @@ source =
     variant_boot_test
     mutation_check
     .claude/hooks
+    scripts
 # Store paths relative to the checkout instead of absolute. Without this the
 # data file records the runner's workspace path, which makes the coverage
 # artifact useless anywhere but that runner -- see .coveragerc.e2e.
