@@ -60,12 +60,32 @@ image every night and is where that shows up next.
 
 ## Nightly compliance failed
 
-The job rebuilds `main`'s image from scratch and re-runs the gate. Its own
-comment says a failure means the world changed, not that someone pushed. Check
-that first: compare the failing run's commit with the last green one.
+The workflow has two jobs, so open the run and see which one is red.
+
+*Copies of the shared safety files are current* compares files that other
+repositories copy from a canonical original. It reads their default branches,
+so it can fail while `main` here is unchanged. The error names the repository
+and file that differ. If it says a copy is `missing`, the file could not be
+fetched: check that it can be read, or rerun the job, before syncing anything.
+
+- The [refusal corpus](gate-refusal-corpus.md) is canonical here. A copy passes
+  if it matches the current file or any version committed in the last 7 days.
+  Sync a stale copy with a pull request in the repository the error names.
+- `.claude/hooks/shell-reader.mjs` is canonical in `Danathar/akmods` and must
+  match it exactly. Before overwriting a copy, check whether an open akmods
+  pull request already holds the same change. If one does, the copy is ahead,
+  not behind: leave it and wait for that pull request to merge.
+
+The other job, *Rebuild main and re-run the gate*, rebuilds `main`'s image from
+scratch, and the rest of this section is about it. Its own comment says a
+failure means the world changed, not that someone pushed. Check that first:
+compare the failing run's commit with that of the last green night. Green here
+means this job passed. The run's own conclusion is `failure` when only the
+other job failed, so read the jobs of each run that is not `success`:
 
 ```bash
-gh run list --workflow nightly-compliance.yml -L 7 --json headSha,conclusion,createdAt
+gh run list --workflow nightly-compliance.yml -L 7 --json databaseId,headSha,conclusion,createdAt
+gh run view <run-id> --json jobs --jq '.jobs[] | {name, conclusion}'
 ```
 
 Same commit as a green night: the cause is outside the repository. A new
