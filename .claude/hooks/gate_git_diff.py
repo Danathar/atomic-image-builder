@@ -223,7 +223,7 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -2022,10 +2022,56 @@ def segments(tokens: list[str], masked: list[str]) -> list[tuple[list[str], list
 def segment_positions(tokens: list[str], masked: list[str]) -> list[list[int]]:
     """segments(), as the positions in `tokens` each command's words stand
     at, so a list lined up with the tokens -- raw_words() -- is split the
-    same way."""
+    same way.
+
+    shlex splits a backtick value at its blanks, so `` x=`echo 1` read HOME
+    `` read as typed names `` 1` `` as the command. A line with such a value
+    is split a second time without the rest of the value
+    (backtick_value_rest()), and each command that reading changes is added
+    after the typed one it ends in. The typed reading stays, since it is the
+    one that reads the words inside the backticks.
+    """
+    found = split_positions(tokens, masked, range(len(tokens)))
+    rest = backtick_value_rest(tokens, masked)
+    if not rest:
+        return found
+    typed = {tuple(positions) for positions in found}
+    ends = {index: number for number, positions in enumerate(found) for index in positions}
+    added: dict[int, list[list[int]]] = {}
+    for positions in split_positions(tokens, masked, [k for k in range(len(tokens)) if k not in rest]):
+        if tuple(positions) not in typed:
+            added.setdefault(ends[positions[-1]], []).append(positions)
+    return [
+        reading
+        for number, positions in enumerate(found)
+        for reading in (positions, *added.get(number, []))
+    ]
+
+
+def backtick_value_rest(tokens: list[str], masked: list[str]) -> set[int]:
+    """The positions of the words that finish an assignment's backtick value:
+    those after the word that opens it, through the word that closes it."""
+    rest: set[int] = set()
+    substituting = in_value = False
+    for index, token in enumerate(tokens):
+        if in_value:
+            rest.add(index)
+        if masked[index].count("`") % 2:
+            substituting = not substituting
+            in_value = substituting and bool(
+                assignment(token) is not None or ARRAY_ELEMENT_ASSIGNMENT.match(token)
+            )
+    return rest
+
+
+def split_positions(
+    tokens: list[str], masked: list[str], indexes: Iterable[int]
+) -> list[list[int]]:
+    """The positions in `indexes` split into commands, for segment_positions()."""
     found: list[list[int]] = [[]]
     outer: list[list[int]] = []
-    for index, (_, twin) in enumerate(zip(tokens, masked, strict=True)):
+    for index in indexes:
+        twin = masked[index]
         if twin == "(" and found[-1] and tokens[found[-1][-1]].endswith("$"):
             outer.append(found.pop())
             found.append([])

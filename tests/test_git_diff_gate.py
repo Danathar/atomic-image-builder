@@ -3923,10 +3923,54 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(gate.spelled_names(longest + "t"), gate.GATED_NAMES)
         # Only the name bash would run is measured, not its folders.
         self.assertEqual(gate.spelled_names("d" * 200 + "/g?t"), frozenset({"git"}))
-        started = time.monotonic()
         for command in ("[[ ", "echo "):
-            gate.budgeted_refusal(command + "a[" * 50_000 + " ]]; git log -p")
-        self.assertLess(time.monotonic() - started, gate.REFUSAL_BUDGET_SECONDS)
+            with self.subTest(command=command):
+                started = time.monotonic()
+                gate.budgeted_refusal(command + "a[" * 50_000 + " ]]; git log -p")
+                self.assertLess(time.monotonic() - started, gate.REFUSAL_BUDGET_SECONDS)
+
+    def test_a_command_after_a_backtick_value_is_read(self) -> None:
+        for command in (
+            "x=`echo 1` declare -i n=HOME=1; git log -p",
+            "x=`echo 1` read HOME <<< /tmp",
+            "x+=`echo 1` read HOME <<< /tmp",
+            'x="a b"`echo 1` read HOME <<< /tmp',
+            "x=`echo 1`y`echo 2 3` read HOME <<< /tmp",
+            "x=`echo 1` y=`echo 2` read HOME <<< /tmp",
+            "x=`echo 1; echo 2` read HOME <<< /tmp",
+            "x=`echo 1 | cat` read HOME <<< /tmp",
+            "echo `echo a=b`; x=`echo 1` read HOME <<< /tmp",
+            "echo '`'; x=`echo 1` read HOME <<< /tmp",
+            "x=`echo 1` cd /tmp; git diff -- a b",
+            # The words inside the backticks are still read as typed.
+            "x=` read HOME <<< /tmp `",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNotNone(gate.budgeted_refusal(command))
+        for command in (
+            "x=`echo 1` read line <<< /tmp",
+            "echo a=`echo 1` read HOME",
+            "x=`date +%s`; git log -p",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.budgeted_refusal(command))
+
+    def test_the_reading_past_a_backtick_value_follows_the_typed_one(self) -> None:
+        for command, expected in (
+            (
+                "x=`echo 1` read y; true",
+                [["x=`echo", "1`", "read", "y"], ["x=`echo", "read", "y"], ["true"]],
+            ),
+            # It follows the typed command it ends in, not the one it starts in.
+            (
+                "x=`echo 1; echo 2` read; true",
+                [["x=`echo", "1"], ["echo", "2`", "read"], ["x=`echo", "read"], ["true"]],
+            ),
+        ):
+            with self.subTest(command=command):
+                tokens = gate.tokenize(command)
+                found = gate.segments(tokens, gate.tokenize(gate.mask_quotes(command)))
+                self.assertEqual([words for words, _ in found], expected)
 
     def test_an_overlong_glob_operand_is_refused_unexpanded(self) -> None:
         for command in ("shellcheck ", "just --fmt --check --justfile "):
