@@ -1635,6 +1635,86 @@
       "why": "an arithmetic expansion assigns as the command does, so git reads 1/git/config and runs the textconv it names"
     },
     {
+      "id": "home-integer-attribute",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "declare -i n=HOME=1; git log -p",
+      "why": "an integer variable's value is arithmetic, so it assigns HOME and git reads 1/.gitconfig and runs the textconv it names"
+    },
+    {
+      "id": "home-integer-attribute-later",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "declare -i n; n=HOME=5; git log -p",
+      "why": "a later assignment to an integer variable is arithmetic too, so it assigns HOME"
+    },
+    {
+      "id": "config-integer-attribute-local",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "f() { local -i n=GIT_CONFIG_COUNT=0; git log -p; }; f",
+      "why": "local -i in a function assigns the exported settings env the same way"
+    },
+    {
+      "id": "home-nameref",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "declare -n r=HOME; r=/tmp; git log -p",
+      "why": "assigning a nameref assigns the variable it names, so HOME becomes /tmp and git reads /tmp/.gitconfig"
+    },
+    {
+      "id": "home-substring-offset",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=abc; y=\"${x:HOME=1}\"; git log -p",
+      "why": "a substring offset is arithmetic, so it assigns HOME"
+    },
+    {
+      "id": "xdg-config-home-substring-length",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=abc; echo ${x:0:XDG_CONFIG_HOME=1}; git log -p",
+      "why": "a substring length is arithmetic, so it assigns XDG_CONFIG_HOME and git reads 1/git/config"
+    },
+    {
+      "id": "allow-integer-attribute",
+      "class": "configuration reach",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "declare -i n=1; git log -p",
+      "why": "an integer variable whose value names nothing git reads"
+    },
+    {
+      "id": "allow-substring-default",
+      "class": "configuration reach",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo ${x:-HOME}; git log -1",
+      "why": "a default value is a word, not arithmetic"
+    },
+    {
       "id": "path-arithmetic-after-comment-apostrophe",
       "class": "configuration reach",
       "verdict": "refuse",

@@ -738,6 +738,17 @@ REACH_CORPUS = (
     ("environment", ': "$(( HOME = 1 ))"; git log -p', REFUSED, "a double-quoted expansion is still evaluated"),
     ("environment", "((PATH++)); git log -1", REFUSED, "an increment with no spaces assigns PATH too"),
     ("environment", "(( i = 1 )); git log -1", ALLOWED, "arithmetic on a name git takes nothing from"),
+    ("environment", "declare -i n=HOME=1; git log -p", REFUSED, "an integer variable's value is arithmetic, so it assigns HOME"),
+    ("environment", "declare -i n; n=HOME=5; git log -p", REFUSED, "a later assignment to an integer variable is arithmetic too"),
+    ("environment", "f() { local -i n=GIT_CONFIG_COUNT=0; git log -p; }; f", REFUSED, "local -i in a function, the settings env"),
+    ("environment", "typeset -gi n=PATH=1; git log -1", REFUSED, "-i in an option cluster"),
+    ("environment", "declare -n r=HOME; r=/tmp; git log -p", REFUSED, "assigning a nameref assigns the name it holds"),
+    ("environment", 'x=abc; y="${x:HOME=1}"; git log -p', REFUSED, "a substring offset is arithmetic"),
+    ("environment", "x=abc; echo ${x:0:XDG_CONFIG_HOME=1}; git log -p", REFUSED, "a substring length is arithmetic"),
+    ("environment", "declare -i n=1; git log -p", ALLOWED, "an integer variable whose values name nothing git reads"),
+    ("environment", "declare -a list=(a b); git log -n 3", ALLOWED, "a declaration without -i or -n, and git's own -n"),
+    ("environment", "x=abc; echo ${x:1:1}; git log -1", ALLOWED, "a substring of numbers"),
+    ("environment", "echo ${x:-HOME}; git log -1", ALLOWED, "a default value is a word, not arithmetic"),
     ("environment", "( echo PATH ); git log -1", ALLOWED, "a single paren is a subshell, and printing the word PATH assigns nothing"),
     ("environment", "echo $(( 1 + 2 )); git log -1", ALLOWED, "an expansion that names no variable"),
     ("environment", "GIT_CONFIG_VALUE_0=all; git log -p", REFUSED, "the settings env is exported, so a stand-alone assignment changes the value git reads"),
@@ -3764,6 +3775,24 @@ class RefusalTests(unittest.TestCase):
         # whole command run.
         self.assertIsNone(name("("))
         self.assertIsNone(name("( ( 1"))
+
+    def test_substring_and_reaching_attributes_are_read_as_arithmetic(self) -> None:
+        def name(text: str) -> str | None:
+            tokens = text.split()
+            found = gate.arithmetic_named_environment(tokens, tokens)
+            return None if found is None else found[0]
+
+        self.assertEqual(name("echo ${x:HOME=1}"), "HOME")
+        self.assertEqual(name("echo ${x[@]:0:PATH}"), "PATH")
+        self.assertIsNone(name("echo ${x:-HOME} ${x:=PATH} ${x:+HOME} ${x:?PATH}"))
+        self.assertEqual(name("declare -i n=HOME=1"), "HOME")
+        self.assertEqual(name("local -rn r=GIT_CONFIG_COUNT"), "GIT_CONFIG_COUNT")
+        # The attribute is set in one command and used in a later one.
+        self.assertEqual(name("declare -i n ; n=PATH=1"), "PATH")
+        self.assertIsNone(name("declare -x n=HOME"))
+        self.assertIsNone(name("declare -i n=1"))
+        # -n after another program is git's own option, not an attribute.
+        self.assertIsNone(name("git log -n 3 ; echo HOME"))
 
     def test_a_shellcheck_glob_is_judged_by_the_files_it_names(self) -> None:
         # The one expansion the scan performs instead of refusing, because

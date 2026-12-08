@@ -1072,6 +1072,18 @@ ARITHMETIC_NAME = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
 # An arithmetic expansion inside one word, as it is left when a double
 # quote keeps the word whole (`: "$(( PATH = 1 ))"`).
 WORD_ARITHMETIC = re.compile(r"\$\(\((.*)\)\)", re.DOTALL)
+# A substring expansion, `${x:offset}` or `${x:offset:length}`: bash reads
+# both as arithmetic, so `${x:HOME=1}` assigns HOME. `:-`, `:=`, `:+` and
+# `:?` are defaults and checks, not a substring, and are not read here.
+WORD_SUBSTRING = re.compile(
+    r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(?:\[[^\]]*\])?:(?![-=+?])([^}]*)\}"
+)
+# The builtins that give a variable an attribute. With -i (integer) every
+# value later assigned to the variable is arithmetic (`declare -i n=HOME=1`
+# assigns HOME), and with -n (nameref) assigning the variable assigns the
+# name it holds (`declare -n r=HOME; r=x`). See arithmetic_named_environment().
+ATTRIBUTE_DECLARERS = frozenset({"declare", "typeset", "local"})
+REACHING_ATTRIBUTE = re.compile(r"-[A-Za-z]*[in][A-Za-z]*")
 
 
 # Both of bash's assignment operators, longest first. `+=` appends, and
@@ -3313,8 +3325,26 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     is refused as well, which only over-refuses. A single paren is a
     subshell, not arithmetic, and is not read here. A double-quoted
     expansion stays one word to the lexer and is read from the word.
+
+    A substring expansion's offset and length (`${x:HOME=1}`) are
+    arithmetic too. And once the line gives a variable the integer or
+    nameref attribute (`declare -i`, `local -n`, `typeset -in`), a value
+    assigned to it anywhere later, by `=`, `read` or any other assigner, is
+    arithmetic or names the variable it writes, so every whole name in
+    every word of the line is tested, as for `(( ))`.
     """
     names: list[str] = []
+    for positions in segment_positions(tokens, masked):
+        words = [bare(tokens[position]) for position in positions]
+        declarer = next(
+            (k for k, word in enumerate(words) if word in ATTRIBUTE_DECLARERS), None
+        )
+        if declarer is not None and any(
+            REACHING_ATTRIBUTE.fullmatch(word) for word in words[declarer + 1 :]
+        ):
+            for token in tokens:
+                names.extend(ARITHMETIC_NAME.findall(token))
+            break
     index = 0
     while index < len(tokens):
         if masked[index] == "(" and index + 1 < len(tokens) and masked[index + 1] == "(":
@@ -3331,6 +3361,8 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
             continue
         if "$" in masked[index]:
             for body in WORD_ARITHMETIC.findall(tokens[index]):
+                names.extend(ARITHMETIC_NAME.findall(body))
+            for body in WORD_SUBSTRING.findall(tokens[index]):
                 names.extend(ARITHMETIC_NAME.findall(body))
         index += 1
     for name in names:
@@ -4214,7 +4246,9 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         return (
             f"an arithmetic command or expansion names {name}, which {reach}. "
             f"`(( {name} = 1 ))` and `$(( {name} = 1 ))` assign it with no NAME=value "
-            "word, and the new value reaches every later command the same way -- "
+            f"word, as do a substring offset (`${{x:{name}=1}}`) and a variable "
+            f"declared -i or -n (`declare -i n={name}=1`, `declare -n r={name}`), "
+            "and the new value reaches every later command the same way -- "
             "HOME, PATH and the GIT_CONFIG_* settings env are already exported -- so "
             "arithmetic naming these is refused wherever it is written; use another "
             "variable name"
