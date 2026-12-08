@@ -2,7 +2,8 @@
 
 Script: tests/test_ai_ops_runbook.py
 What: Reads the runbook against `.github/workflows/`, the nightly compliance
-      job's steps, the messages the agent audit and the snapshot drift script
+      job's steps, the nightly workflow's job names, copy window and canonical
+      source, the messages the agent audit and the snapshot drift script
       print, the `workflow_dispatch` inputs its commands pass, and the headings
       its links point at.
 Why: A runbook is read when something is already wrong, which is the worst
@@ -11,9 +12,9 @@ Why: A runbook is read when something is already wrong, which is the worst
      else reads this page: no coverage tier measures Markdown and ruff does
      not lint it, so a workflow change that leaves it stale stays green.
 Goal: Adding a workflow without saying what to do when it fails, renaming a
-      nightly step, rewording a quoted message, changing the audit's cap, or
-      renaming a heading the runbook links to fails here, in the change that
-      caused it.
+      nightly job or step, changing the copy window, rewording a quoted
+      message, changing the audit's cap, or renaming a heading the runbook
+      links to fails here, in the change that caused it.
 """
 
 from __future__ import annotations
@@ -133,6 +134,27 @@ class RunbookTests(unittest.TestCase):
             "the step table under 'Nightly compliance failed' does not list the "
             "nightly job's checks, in order, by their step names",
         )
+
+    def test_nightly_section_matches_the_workflows_jobs(self) -> None:
+        workflow = NIGHTLY.read_text()
+        body = " ".join(section(self.text, "Nightly compliance failed").split())
+
+        names = re.findall(r"^    name: (.+)$", workflow, re.M)
+        self.assertEqual(len(names), 2, "the runbook says the nightly workflow has two jobs")
+        for name in names:
+            with self.subTest(job=name):
+                self.assertIn(f"*{name}*", body)
+
+        days = re.search(r"check_shared_copies\.py .*--days (\d+)", workflow)
+        self.assertIsNotNone(days, "the nightly workflow no longer passes --days N")
+        self.assertIn(f"committed in the last {days.group(1)} days", body)
+
+        source = re.search(r"want_reader=\$\(raw (\S+) ", workflow)
+        self.assertIsNotNone(source, "the nightly workflow no longer fetches the original reader")
+        self.assertIn(f"is canonical in `{source.group(1)}`", body)
+
+        self.assertIn("got=missing", workflow)
+        self.assertIn("a copy is `missing`", body)
 
     def test_quoted_messages_are_still_printed(self) -> None:
         flat = re.sub(r"\s+", " ", self.text)
