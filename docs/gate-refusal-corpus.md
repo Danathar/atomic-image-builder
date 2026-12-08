@@ -31,12 +31,14 @@ before a `cd` follows it, which a gate reading the disk before the line runs
 cannot see. They cover `git diff`, `git log` and `git show` after the link,
 and the link followed inside a double-quoted substitution. See #945 and #972.
 
-The `*-integer-attribute*`, `*-integer-variable`, `home-nameref` and
-`*-substring-*` rows cover assignments with no `NAME=value` word of their own:
+The `*-integer-attribute*`, `*-integer-variable*`, `home-nameref`,
+`*-substring-*`, `home-bracket-arithmetic` and `home-expansion-subscript` rows
+cover assignments with no `NAME=value` word of their own:
 a variable declared `-i` reads every value as arithmetic (`declare -i
 n=HOME=1`), assigning a `-n` variable assigns the name it holds, and a
 substring's offset and length are arithmetic (`${x:HOME=1}`). bash also makes
-some variables integers itself (`RANDOM=HOME=1`). See #977.
+some variables integers itself (`RANDOM=HOME=1`, `read RANDOM`). `$[ ]` and an
+array subscript (`${a[HOME=1]}`) are arithmetic as well. See #977.
 
 ## A row
 

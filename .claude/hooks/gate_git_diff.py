@@ -1072,16 +1072,20 @@ ARITHMETIC_NAME = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
 # An arithmetic expansion inside one word, as it is left when a double
 # quote keeps the word whole (`: "$(( PATH = 1 ))"`).
 WORD_ARITHMETIC = re.compile(r"\$\(\((.*)\)\)", re.DOTALL)
-# A substring expansion, `${x:offset}` or `${x:offset:length}`: bash reads
-# both as arithmetic, so `${x:HOME=1}` assigns HOME. `:-`, `:=`, `:+` and
-# `:?` are defaults and checks, not a substring, and are not read here.
-# This matches up to the parameter's name; substring_operands() reads the
-# rest, which may nest braces or run over several words.
-SUBSTRING_OPENER = re.compile(r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])")
+# A parameter expansion, matched up to the parameter's name, which may be a
+# special parameter (`${?:HOME=1}`, `${$:HOME=1}`, `${!#:HOME=1}`). bash reads
+# as arithmetic a substring's offset and length (`${x:HOME=1}`) and an array
+# subscript (`${a[HOME=1]}`). `:-`, `:=`, `:+` and `:?` are defaults and
+# checks, not a substring. expansion_arithmetic() reads what follows, which
+# may nest braces or run over several words.
+PARAMETER_OPENER = re.compile(r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*?$#!-])")
+# The older spelling of `$(( ... ))`.
+BRACKET_ARITHMETIC = re.compile(r"\$\[")
 # The variables bash itself makes integers in a script, so a value assigned
 # to one is arithmetic with no `declare -i` (`RANDOM=HOME=1` assigns HOME).
+INTEGER_VARIABLES = ("RANDOM", "SRANDOM", "OPTIND", "HISTCMD")
 INTEGER_VARIABLE_ASSIGNMENT = re.compile(
-    r"(?:RANDOM|SRANDOM|OPTIND|HISTCMD)(?:\[.*?\])?\+?=(.*)", re.DOTALL
+    rf"(?:{'|'.join(INTEGER_VARIABLES)})(?:\[.*?\])?\+?=(.*)", re.DOTALL
 )
 # The builtins that give a variable an attribute. With -i (integer) every
 # value later assigned to the variable is arithmetic (`declare -i n=HOME=1`
@@ -3288,8 +3292,18 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
     itself and is read without it.
     """
     words = [bare(word) for word in words]
+    for name in builtin_assigned_names(words):
+        for pattern, reach in REFUSED_ENVIRONMENT:
+            if fnmatch.fnmatchcase(name, pattern):
+                return words[0], name, reach
+    return None
+
+
+def builtin_assigned_names(words: list[str]) -> list[str]:
+    """The variables the builtin `words` runs names as operands to assign."""
+    words = [bare(word) for word in words]
     if not words:
-        return None
+        return []
     program, rest = words[0], words[1:]
     candidates: list[str] = []
     if program in OPERAND_ASSIGNERS:
@@ -3308,22 +3322,24 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
         operands = rest[1:] if rest and rest[0] == "--" else rest
         if len(operands) > 1:
             candidates.append(operands[1])
+    names: list[str] = []
     for candidate in candidates:
         name = candidate.split("[", 1)[0]
-        for pattern, reach in REFUSED_ENVIRONMENT:
-            if fnmatch.fnmatchcase(name, pattern):
-                return program, name, reach
-    return None
+        names.append(name)
+    return names
 
 
-def substring_operands(tokens: list[str], masked: list[str]) -> list[str]:
-    """The text of every substring offset and length on the line.
+def expansion_arithmetic(tokens: list[str], masked: list[str]) -> list[str]:
+    """The text bash reads as arithmetic inside the line's expansions: a
+    substring's offset and length, a parameter's array subscript, and `$[ ]`.
 
     Unquoted, `${x: HOME = 1}` is several words to the lexer, and an offset
     may hold an expansion of its own (`${x:${#x}:HOME=1}`), so the words are
-    joined and each `${` is read to the `}` that closes it by depth. One that
-    never closes is read to the end of the line, which only over-refuses.
-    The line is walked once, however deep the nesting.
+    joined and each `${` or `$[` is read to the `}` or `]` that closes it by
+    depth. One that never closes is read to the end of the line, which only
+    over-refuses. An associative array's key is read like an index, which
+    over-refuses too. The line is walked once and the spans found are merged,
+    so nested text is read once however deep the nesting.
     """
     line = " ".join(tokens)
     closes: dict[int, int] = {}
@@ -3338,22 +3354,30 @@ def substring_operands(tokens: list[str], masked: list[str]) -> list[str]:
             closes[braces.pop()] = at
         elif char == "]" and brackets:
             closes[brackets.pop()] = at
-    operands: list[str] = []
-    start = read_to = 0
+    spans: list[tuple[int, int]] = []
+    start = 0
     for token, twin in zip(tokens, masked, strict=True):
         if "$" in twin:
-            for opener in SUBSTRING_OPENER.finditer(token):
+            for opener in BRACKET_ARITHMETIC.finditer(token):
+                at = start + opener.start() + 1
+                spans.append((at + 1, closes.get(at, len(line))))
+            for opener in PARAMETER_OPENER.finditer(token):
                 at = start + opener.end()
                 if line.startswith("[", at):
-                    at = closes.get(at, len(line)) + 1
+                    close = closes.get(at, len(line))
+                    spans.append((at + 1, close))
+                    at = close + 1
                 if not line.startswith(":", at) or line.startswith((":-", ":=", ":+", ":?"), at):
                     continue
-                end = closes.get(start + opener.start() + 1, len(line))
-                # A nested substring is already inside the outer one's text.
-                operands.append(line[max(at + 1, read_to) : end])
-                read_to = max(read_to, end)
+                spans.append((at + 1, closes.get(start + opener.start() + 1, len(line))))
         start += len(token) + 1
-    return operands
+    found: list[str] = []
+    read_to = 0
+    for begin, end in sorted(spans):
+        if end > max(begin, read_to):
+            found.append(line[max(begin, read_to) : end])
+            read_to = end
+    return found
 
 
 def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[str, str] | None:
@@ -3371,25 +3395,30 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     subshell, not arithmetic, and is not read here. A double-quoted
     expansion stays one word to the lexer and is read from the word.
 
-    A substring expansion's offset and length (`${x:HOME=1}`) are
-    arithmetic too. And once the line gives a variable the integer or
+    A substring expansion's offset and length (`${x:HOME=1}`), an array
+    subscript in a parameter expansion (`${a[HOME=1]}`) and `$[ ]` are
+    arithmetic too (expansion_arithmetic()). And once the line gives a variable the integer or
     nameref attribute (`declare -i`, `local -n`, `typeset -in`), a value
     assigned to it anywhere later, by `=`, `read` or any other assigner, is
     arithmetic or names the variable it writes, so every whole name in
     every word of the line is tested, as for `(( ))`. RANDOM, SRANDOM,
     OPTIND and HISTCMD are integers without being declared, so the names in
     a value assigned to one are tested too; the rest of the line is not,
-    since `OPTIND=1` is ordinary.
+    since `OPTIND=1` is ordinary. When a builtin names one of them to assign
+    (`read RANDOM`, `printf -v OPTIND`, `for OPTIND in`), the value stands
+    elsewhere on the line, so the whole line is tested.
     """
     names: list[str] = []
-    for positions in segment_positions(tokens, masked):
-        words = [bare(tokens[position]) for position in positions]
+    for segment, twins in segments(tokens, masked):
+        words = [bare(word) for word in segment]
         declarer = next(
             (k for k, word in enumerate(words) if word in ATTRIBUTE_DECLARERS), None
         )
-        if declarer is not None and any(
+        declares = declarer is not None and any(
             REACHING_ATTRIBUTE.fullmatch(word) for word in words[declarer + 1 :]
-        ):
+        )
+        assigns = builtin_assigned_names(command_words(segment, twins).words)
+        if declares or any(name in INTEGER_VARIABLES for name in assigns):
             for token in tokens:
                 names.extend(ARITHMETIC_NAME.findall(token))
             break
@@ -3411,7 +3440,7 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
             for body in WORD_ARITHMETIC.findall(tokens[index]):
                 names.extend(ARITHMETIC_NAME.findall(body))
         index += 1
-    for body in substring_operands(tokens, masked):
+    for body in expansion_arithmetic(tokens, masked):
         names.extend(ARITHMETIC_NAME.findall(body))
     for token in tokens:
         integer = INTEGER_VARIABLE_ASSIGNMENT.match(token)
@@ -4298,9 +4327,10 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         return (
             f"an arithmetic command or expansion names {name}, which {reach}. "
             f"`(( {name} = 1 ))` and `$(( {name} = 1 ))` assign it with no NAME=value "
-            f"word, as do a substring offset (`${{x:{name}=1}}`), a variable "
+            f"word, as do a substring offset (`${{x:{name}=1}}`), a subscript "
+            f"(`${{a[{name}=1]}}`), `$[{name}=1]`, a variable "
             f"declared -i or -n (`declare -i n={name}=1`, `declare -n r={name}`) "
-            f"and one bash makes an integer itself (`RANDOM={name}=1`), "
+            f"and one bash makes an integer itself (`RANDOM={name}=1`, `read RANDOM`), "
             "and the new value reaches every later command the same way -- "
             "HOME, PATH and the GIT_CONFIG_* settings env are already exported -- so "
             "arithmetic naming these is refused wherever it is written; use another "

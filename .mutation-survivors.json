@@ -30,7 +30,7 @@
       "module": ".claude/hooks/gate_git_diff.py",
       "operator": "core/NumberReplacer",
       "line": "candidates.extend(word[start:] for start in range(1, len(word)))",
-      "reason": "In builtin_assigned_environment() the surviving variants are range(0, ...) and range(2, ...). range(0, ...) also reads the whole option word, dash included, and no REFUSED_ENVIRONMENT pattern starts with a dash, so it can never match. range(2, ...) drops only the tail that starts at the first option letter, and that tail names a variable only when the option letter is part of the name, as in `read -HOME`; read, mapfile and readarray reject such a word as an invalid option and assign nothing. Every tail that starts after a real option letter (`read -aHOME`, `read -raHOME`) is still read."
+      "reason": "In builtin_assigned_names() the surviving variants are range(0, ...) and range(2, ...). range(0, ...) also reads the whole option word, dash included, and no REFUSED_ENVIRONMENT pattern or INTEGER_VARIABLES name starts with a dash, so it can never match. range(2, ...) drops only the tail that starts at the first option letter, and that tail names a variable only when the option letter is part of the name, as in `read -HOME`; read, mapfile and readarray reject such a word as an invalid option and assign nothing. Every tail that starts after a real option letter (`read -aHOME`, `read -raHOME`) is still read."
     },
     {
       "module": ".claude/hooks/gate_git_diff.py",

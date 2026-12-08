@@ -751,6 +751,22 @@ REACH_CORPUS = (
     ("environment", "RANDOM=HOME=1; git log -p", REFUSED, "RANDOM is an integer without declare"),
     ("environment", "OPTIND=HOME=1; git log -p", REFUSED, "so is OPTIND"),
     ("environment", "OPTIND=1; echo $HOME $RANDOM; git log -1", ALLOWED, "a number assigned to OPTIND, and RANDOM only read"),
+    ("environment", "read RANDOM <<< 'HOME = 1'; git log -p", REFUSED, "read writes an integer, so the text is arithmetic"),
+    ("environment", "printf -v OPTIND %s 'HOME = 1'; git log -p", REFUSED, "so does printf -v"),
+    ("environment", "for OPTIND in 'HOME = 1'; do git log -p; done", REFUSED, "and a loop"),
+    ("environment", "mapfile -t SRANDOM <<< 'HOME = 1'; git log -p", REFUSED, "and mapfile"),
+    ("environment", "read -r line; echo $HOME $RANDOM; git log -1", ALLOWED, "read into an ordinary name, RANDOM only read"),
+    ("environment", "echo ${?:HOME=1}; git log -p", REFUSED, "a substring of a special parameter"),
+    ("environment", "echo ${$:HOME=1}; git log -p", REFUSED, "the shell's process id"),
+    ("environment", "echo ${-:HOME=1}; git log -p", REFUSED, "the option flags"),
+    ("environment", "echo ${#:HOME=1}; git log -p", REFUSED, "the argument count"),
+    ("environment", "echo ${!#:HOME=1}; git log -p", REFUSED, "the last argument"),
+    ("environment", "b=x; a=(1); echo ${a[${b:HOME=1}]:1}; git log -p", REFUSED, "a substring inside a subscript"),
+    ("environment", "echo $[HOME=1]; git log -p", REFUSED, "the older arithmetic expansion"),
+    ("environment", 'echo "$[ HOME = 1 ]"; git log -p', REFUSED, "quoted, with spaces"),
+    ("environment", "a=(1); echo ${a[HOME=1]}; git log -p", REFUSED, "a subscript is arithmetic"),
+    ("environment", 'a=(1); echo "${#a[ HOME = 1 ]}"; git log -p', REFUSED, "a subscript in a length"),
+    ("environment", "a=(1); echo ${a[0]} ${a[@]} ${#:-HOME} $[1+2]; git log -1", ALLOWED, "numeric subscripts, a default and numbers"),
     ("environment", "x=abc; echo ${x: -1} ${x:${#x}}; echo $HOME", ALLOWED, "a substring ends at its own brace"),
     ("environment", "declare -i n=1; git log -p", ALLOWED, "an integer variable whose values name nothing git reads"),
     ("environment", "declare -a list=(a b); git log -n 3", ALLOWED, "a declaration without -i or -n, and git's own -n"),
@@ -3804,6 +3820,14 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(name("export SRANDOM=PATH=1"), "PATH")
         self.assertEqual(name("HISTCMD[0]=HOME=1"), "HOME")
         self.assertIsNone(name("OPTIND=1 ; MYRANDOM=HOME ; echo $RANDOM $HOME"))
+        self.assertEqual(name("while read -r HISTCMD ; do echo HOME ; done"), "HOME")
+        self.assertEqual(name("builtin getopts x OPTIND ; echo PATH"), "PATH")
+        self.assertIsNone(name("echo read RANDOM HOME"))
+        self.assertEqual(name("echo ${a[${b:HOME=1}]:1}"), "HOME")
+        self.assertEqual(name("echo ${a[${b:1}]:PATH}"), "PATH")
+        self.assertEqual(name("echo $[ x[0] + HOME ]"), "HOME")
+        self.assertEqual(name("echo ${a[ PATH"), "PATH")
+        self.assertIsNone(name("echo ${a[0]} HOME $[1] PATH [ HOME ]"))
         self.assertEqual(name("declare -i n=HOME=1"), "HOME")
         self.assertEqual(name("local -rn r=GIT_CONFIG_COUNT"), "GIT_CONFIG_COUNT")
         # The attribute is set in one command and used in a later one.

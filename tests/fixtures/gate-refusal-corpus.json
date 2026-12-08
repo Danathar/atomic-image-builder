@@ -1725,6 +1725,56 @@
       "why": "bash makes RANDOM an integer itself, so its value is arithmetic and assigns HOME"
     },
     {
+      "id": "home-builtin-integer-variable-read",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "read RANDOM <<< 'HOME = 1'; git log -p",
+      "why": "read writes the text to an integer variable, which evaluates it, so it assigns HOME"
+    },
+    {
+      "id": "home-substring-special-parameter",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo ${?:HOME=1}; git log -p",
+      "why": "a special parameter takes a substring too, and its offset is arithmetic, so it assigns HOME"
+    },
+    {
+      "id": "home-substring-in-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "b=x; a=(1); echo ${a[${b:HOME=1}]:1}; git log -p",
+      "why": "a substring inside a subscript is evaluated, so it assigns HOME"
+    },
+    {
+      "id": "home-bracket-arithmetic",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo $[HOME=1]; git log -p",
+      "why": "$[ ] is the older spelling of $(( )), so it assigns HOME"
+    },
+    {
+      "id": "home-expansion-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "a=(1); echo ${a[HOME=1]}; git log -p",
+      "why": "an indexed array's subscript is arithmetic, so it assigns HOME"
+    },
+    {
       "id": "allow-integer-attribute",
       "class": "configuration reach",
       "verdict": "allow",
