@@ -1086,11 +1086,13 @@ ASSIGNED_SUBSCRIPT = re.compile(r"(?<![^\s(`])\{?(?:[A-Za-z_][A-Za-z0-9_]*)?\[")
 # The builtins that evaluate the subscript of a variable named as an operand
 # (`unset 'a[HOME=1]'`, `read`, `printf -v`, `test -v`, `wait -p`). The name
 # starts the word, or follows its option (`-va[HOME=1]`).
+# This pattern and the two below are written to try each character a bounded
+# number of times: the deadline cannot interrupt a regex that is running.
 SUBSCRIPT_BUILTINS = frozenset({"read", "unset", "printf", "test", "[", "wait"})
-OPERAND_SUBSCRIPT = re.compile(r"^(?:-[A-Za-z]*)?[A-Za-z_][A-Za-z0-9_]*\[")
+OPERAND_SUBSCRIPT = re.compile(r"^-?[A-Za-z_][A-Za-z0-9_]*\[")
 # `let` and `[[ ]]` take whole expressions, so a subscript anywhere in one of
 # their words is read (`[[ 0 -lt '1+a[HOME=1]' ]]`).
-EXPRESSION_SUBSCRIPT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[")
+EXPRESSION_SUBSCRIPT = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*\[")
 # The older spelling of `$(( ... ))`.
 BRACKET_ARITHMETIC = re.compile(r"\$\[")
 # The variables bash itself makes integers in a script, so a value assigned
@@ -1104,7 +1106,7 @@ INTEGER_VARIABLE_ASSIGNMENT = re.compile(
 # assigns HOME), and with -n (nameref) assigning the variable assigns the
 # name it holds (`declare -n r=HOME; r=x`). See arithmetic_named_environment().
 ATTRIBUTE_DECLARERS = frozenset({"declare", "typeset", "local"})
-REACHING_ATTRIBUTE = re.compile(r"-[A-Za-z]*[in][A-Za-z]*")
+REACHING_ATTRIBUTE = re.compile(r"-[A-Za-hj-mo-z]*[in][A-Za-z]*")
 
 
 # Both of bash's assignment operators, longest first. `+=` appends, and
@@ -3376,16 +3378,21 @@ def expansion_arithmetic(tokens: list[str], masked: list[str]) -> list[str]:
             operands.update(positions)
     spans: list[tuple[int, int]] = []
     start = 0
-    expression = False  # from `[[` to `]]`, or from `let` to a `;` or newline
+    condition = False  # from `[[` to `]]`, over any newline between them
+    let = False  # from `let` to a `;` or newline
     for index, (token, twin) in enumerate(zip(tokens, masked, strict=True)):
         word = bare(token)
         offset = start + len(token) - len(word)
-        if twin in ("[[", "let"):
-            expression = True
-        elif twin == "]]" or (twin in (";", "\n") and expression):
-            expression = False
+        if twin == "[[":
+            condition = True
+        elif twin == "]]":
+            condition = False
+        elif twin == "let":
+            let = True
+        elif twin in (";", "\n"):
+            let = False
         named = []
-        if expression:
+        if condition or let:
             named.extend(EXPRESSION_SUBSCRIPT.finditer(word))
         elif index in operands:
             named.extend(OPERAND_SUBSCRIPT.finditer(word))

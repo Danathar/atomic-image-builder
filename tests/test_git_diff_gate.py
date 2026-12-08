@@ -36,6 +36,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -783,6 +784,7 @@ REACH_CORPUS = (
     ("environment", "sleep 0 & wait -n -p 'a[HOME=1]'; git log -p", REFUSED, "and wait -p"),
     ("environment", "[[ -n x && -v 'a[HOME=1]' ]]; git log -p", REFUSED, "and [[ -v after &&"),
     ("environment", "[[ 0 -lt '1+a[HOME=1]' ]]; git log -p", REFUSED, "a [[ ]] number comparison reads an expression"),
+    ("environment", "[[ -n x &&\n -v 'a[HOME=1]' ]]\ngit log -p", REFUSED, "a [[ ]] condition runs on over a newline"),
     ("environment", "command let 'a[HOME=1]'; git log -p", REFUSED, "and let"),
     ("environment", "x[0]=a; unset 'x[0]'; echo $HOME; git log -1", ALLOWED, "numeric subscripts, HOME only read"),
     ("environment", "grep 'seen[PATH]' notes; git log -1", ALLOWED, "a pattern for another program assigns nothing"),
@@ -3864,6 +3866,16 @@ class RefusalTests(unittest.TestCase):
         self.assertIsNone(name("declare -i n=1"))
         # -n after another program is git's own option, not an attribute.
         self.assertIsNone(name("git log -n 3 ; echo HOME"))
+
+    def test_arithmetic_patterns_read_a_long_word_in_linear_time(self) -> None:
+        # The deadline cannot interrupt a running regex. Read quadratically,
+        # each of these takes tens of seconds.
+        long = 200_000
+        started = time.monotonic()
+        self.assertEqual(list(gate.EXPRESSION_SUBSCRIPT.finditer("a" * long)), [])
+        self.assertEqual(list(gate.OPERAND_SUBSCRIPT.finditer("-" + "a" * long)), [])
+        self.assertIsNone(gate.REACHING_ATTRIBUTE.fullmatch("-" + "i" * long + "1"))
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_a_shellcheck_glob_is_judged_by_the_files_it_names(self) -> None:
         # The one expansion the scan performs instead of refusing, because

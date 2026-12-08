@@ -1835,6 +1835,16 @@
       "why": "test -v evaluates the subscript of the element it looks for"
     },
     {
+      "id": "home-multiline-test-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "[[ -n x &&\n -v 'a[HOME=1]' ]]; git log -p",
+      "why": "a [[ ]] condition runs on over a newline, and -v evaluates the subscript, which assigns HOME"
+    },
+    {
       "id": "allow-numeric-subscript",
       "class": "configuration reach",
       "verdict": "allow",
