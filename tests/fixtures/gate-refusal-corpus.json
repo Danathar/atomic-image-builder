@@ -1775,6 +1775,76 @@
       "why": "an indexed array's subscript is arithmetic, so it assigns HOME"
     },
     {
+      "id": "home-assigned-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x[HOME=1]=a; git log -p",
+      "why": "an assigned element's subscript is arithmetic, so it assigns HOME"
+    },
+    {
+      "id": "home-compound-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "a=([HOME=1]=x); git log -p",
+      "why": "a subscript in a compound assignment is arithmetic too"
+    },
+    {
+      "id": "home-unset-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "a=(1); unset 'a[HOME=1]'; git log -p",
+      "why": "unset evaluates the element's subscript, so it assigns HOME"
+    },
+    {
+      "id": "home-read-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "read 'a[HOME=1]' <<< x; git log -p",
+      "why": "read evaluates the subscript of the element it writes"
+    },
+    {
+      "id": "home-printf-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "printf -v 'a[HOME=1]' x; git log -p",
+      "why": "printf -v evaluates the subscript of the element it writes"
+    },
+    {
+      "id": "home-test-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "test -v 'a[HOME=1]'; git log -p",
+      "why": "test -v evaluates the subscript of the element it looks for"
+    },
+    {
+      "id": "allow-numeric-subscript",
+      "class": "configuration reach",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "a[0]=x; git log -p",
+      "why": "a numeric subscript names nothing git reads"
+    },
+    {
       "id": "allow-integer-attribute",
       "class": "configuration reach",
       "verdict": "allow",

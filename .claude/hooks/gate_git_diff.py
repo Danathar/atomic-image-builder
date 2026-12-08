@@ -1079,6 +1079,18 @@ WORD_ARITHMETIC = re.compile(r"\$\(\((.*)\)\)", re.DOTALL)
 # checks, not a substring. expansion_arithmetic() reads what follows, which
 # may nest braces or run over several words.
 PARAMETER_OPENER = re.compile(r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*?$#!-])")
+# A subscript on a word of its own, which bash reads as arithmetic when an
+# assignment follows it (`x[HOME=1]=a`, `a=([HOME=1]=x)`) or when it names
+# the descriptor of a redirection (`{a[HOME=1]}>f`).
+ASSIGNED_SUBSCRIPT = re.compile(r"(?<![^\s(`])\{?(?:[A-Za-z_][A-Za-z0-9_]*)?\[")
+# The builtins that evaluate the subscript of a variable named as an operand
+# (`unset 'a[HOME=1]'`, `read`, `printf -v`, `test -v`, `wait -p`). The name
+# starts the word, or follows its option (`-va[HOME=1]`).
+SUBSCRIPT_BUILTINS = frozenset({"read", "unset", "printf", "test", "[", "wait"})
+OPERAND_SUBSCRIPT = re.compile(r"^(?:-[A-Za-z]*)?[A-Za-z_][A-Za-z0-9_]*\[")
+# `let` and `[[ ]]` take whole expressions, so a subscript anywhere in one of
+# their words is read (`[[ 0 -lt '1+a[HOME=1]' ]]`).
+EXPRESSION_SUBSCRIPT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[")
 # The older spelling of `$(( ... ))`.
 BRACKET_ARITHMETIC = re.compile(r"\$\[")
 # The variables bash itself makes integers in a script, so a value assigned
@@ -3330,8 +3342,10 @@ def builtin_assigned_names(words: list[str]) -> list[str]:
 
 
 def expansion_arithmetic(tokens: list[str], masked: list[str]) -> list[str]:
-    """The text bash reads as arithmetic inside the line's expansions: a
-    substring's offset and length, a parameter's array subscript, and `$[ ]`.
+    """The text bash reads as arithmetic inside the line's expansions and
+    subscripts: a substring's offset and length, a parameter's array
+    subscript, `$[ ]`, and the subscript of an array element that is assigned
+    or named to a builtin.
 
     Unquoted, `${x: HOME = 1}` is several words to the lexer, and an offset
     may hold an expansion of its own (`${x:${#x}:HOME=1}`), so the words are
@@ -3354,9 +3368,38 @@ def expansion_arithmetic(tokens: list[str], masked: list[str]) -> list[str]:
             closes[braces.pop()] = at
         elif char == "]" and brackets:
             closes[brackets.pop()] = at
+    operands: set[int] = set()
+    for positions in segment_positions(tokens, masked):
+        segment = [tokens[k] for k in positions]
+        words = command_words(segment, [masked[k] for k in positions]).words
+        if words and bare(words[0]) in SUBSCRIPT_BUILTINS:
+            operands.update(positions)
     spans: list[tuple[int, int]] = []
     start = 0
-    for token, twin in zip(tokens, masked, strict=True):
+    expression = False  # from `[[` to `]]`, or from `let` to a `;` or newline
+    for index, (token, twin) in enumerate(zip(tokens, masked, strict=True)):
+        word = bare(token)
+        offset = start + len(token) - len(word)
+        if twin in ("[[", "let"):
+            expression = True
+        elif twin == "]]" or (twin in (";", "\n") and expression):
+            expression = False
+        named = []
+        if expression:
+            named.extend(EXPRESSION_SUBSCRIPT.finditer(word))
+        elif index in operands:
+            named.extend(OPERAND_SUBSCRIPT.finditer(word))
+        for opener in named:
+            at = offset + opener.end() - 1
+            spans.append((at + 1, closes.get(at, len(line))))
+        for opener in ASSIGNED_SUBSCRIPT.finditer(token):
+            at = start + opener.end() - 1
+            close = closes.get(at)
+            if close is None:
+                continue
+            after = ("=", "+=", "}") if opener.group().startswith("{") else ("=", "+=")
+            if line.startswith(after, close + 1):
+                spans.append((at + 1, close))
         if "$" in twin:
             for opener in BRACKET_ARITHMETIC.finditer(token):
                 at = start + opener.start() + 1
@@ -3396,8 +3439,9 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     expansion stays one word to the lexer and is read from the word.
 
     A substring expansion's offset and length (`${x:HOME=1}`), an array
-    subscript in a parameter expansion (`${a[HOME=1]}`) and `$[ ]` are
-    arithmetic too (expansion_arithmetic()). And once the line gives a variable the integer or
+    subscript in a parameter expansion (`${a[HOME=1]}`), in an assignment
+    (`x[HOME=1]=a`) or in a builtin's operand (`unset 'a[HOME=1]'`) and
+    `$[ ]` are arithmetic too (expansion_arithmetic()). And once the line gives a variable the integer or
     nameref attribute (`declare -i`, `local -n`, `typeset -in`), a value
     assigned to it anywhere later, by `=`, `read` or any other assigner, is
     arithmetic or names the variable it writes, so every whole name in
@@ -4325,16 +4369,19 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     if arithmetic is not None:
         name, reach = arithmetic
         return (
-            f"an arithmetic command or expansion names {name}, which {reach}. "
+            f"{name} stands where this scan reads arithmetic, and {name} {reach}. "
             f"`(( {name} = 1 ))` and `$(( {name} = 1 ))` assign it with no NAME=value "
             f"word, as do a substring offset (`${{x:{name}=1}}`), a subscript "
-            f"(`${{a[{name}=1]}}`), `$[{name}=1]`, a variable "
+            f"(`${{a[{name}=1]}}`, `x[{name}=1]=a`, `unset 'a[{name}=1]'`), `$[{name}=1]`, a variable "
             f"declared -i or -n (`declare -i n={name}=1`, `declare -n r={name}`) "
             f"and one bash makes an integer itself (`RANDOM={name}=1`, `read RANDOM`), "
             "and the new value reaches every later command the same way -- "
             "HOME, PATH and the GIT_CONFIG_* settings env are already exported -- so "
             "arithmetic naming these is refused wherever it is written; use another "
-            "variable name"
+            "variable name. On a line that declares a variable -i or -n, or has a "
+            "builtin assign RANDOM, SRANDOM, OPTIND or HISTCMD, any mention of "
+            f"{name} is refused, even one that only reads it, so the declaration or "
+            "assignment should not share the line"
         )
     # Nested scans must retain the outer shell's possible CDPATH setting.
     cdpath = cdpath or "CDPATH" in command or "CDPATH" in os.environ

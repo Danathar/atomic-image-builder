@@ -38,7 +38,9 @@ a variable declared `-i` reads every value as arithmetic (`declare -i
 n=HOME=1`), assigning a `-n` variable assigns the name it holds, and a
 substring's offset and length are arithmetic (`${x:HOME=1}`). bash also makes
 some variables integers itself (`RANDOM=HOME=1`, `read RANDOM`). `$[ ]` and an
-array subscript (`${a[HOME=1]}`) are arithmetic as well. See #977.
+array subscript (`${a[HOME=1]}`) are arithmetic as well. So is the subscript
+of an element that is assigned (`x[HOME=1]=a`) or named to a builtin (`unset`,
+`read`, `printf -v`, `test -v`): the `*-subscript` rows. See #977.
 
 ## A row
 

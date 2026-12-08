@@ -768,6 +768,25 @@ REACH_CORPUS = (
     ("environment", 'a=(1); echo "${#a[ HOME = 1 ]}"; git log -p', REFUSED, "a subscript in a length"),
     ("environment", "a=(1); echo ${a[0]} ${a[@]} ${#:-HOME} $[1+2]; git log -1", ALLOWED, "numeric subscripts, a default and numbers"),
     ("environment", "x=abc; echo ${x: -1} ${x:${#x}}; echo $HOME", ALLOWED, "a substring ends at its own brace"),
+    ("environment", "x[HOME=1]=a; git log -p", REFUSED, "an assigned element's subscript is arithmetic"),
+    ("environment", "x[ HOME = 1 ]+=a; git log -p", REFUSED, "spaced, with +="),
+    ("environment", "x[y[HOME=1]]=a; git log -p", REFUSED, "a subscript inside a subscript"),
+    ("environment", "a=([0]=1 [HOME=1]=2); git log -p", REFUSED, "an element of a compound assignment"),
+    ("environment", "declare -a 'a=([HOME=1]=x)'; git log -p", REFUSED, "a quoted compound assignment"),
+    ("environment", "exec {a[HOME=1]}>/dev/null; git log -p", REFUSED, "the variable a redirection's descriptor goes in"),
+    ("environment", "a=(1); unset a[HOME=1]; git log -p", REFUSED, "unset evaluates the subscript"),
+    ("environment", "read 'a[HOME=1]' <<< x; git log -p", REFUSED, "so does read"),
+    ("environment", "builtin printf -v 'a[HOME=1]' x; git log -p", REFUSED, "and printf -v"),
+    ("environment", "printf -va[HOME=1] x; git log -p", REFUSED, "with the name joined to -v"),
+    ("environment", "test -v 'a[HOME=1]'; git log -p", REFUSED, "and test -v"),
+    ("environment", "[ ! -v 'a[HOME=1]' ]; git log -p", REFUSED, "and [ -v"),
+    ("environment", "sleep 0 & wait -n -p 'a[HOME=1]'; git log -p", REFUSED, "and wait -p"),
+    ("environment", "[[ -n x && -v 'a[HOME=1]' ]]; git log -p", REFUSED, "and [[ -v after &&"),
+    ("environment", "[[ 0 -lt '1+a[HOME=1]' ]]; git log -p", REFUSED, "a [[ ]] number comparison reads an expression"),
+    ("environment", "command let 'a[HOME=1]'; git log -p", REFUSED, "and let"),
+    ("environment", "x[0]=a; unset 'x[0]'; echo $HOME; git log -1", ALLOWED, "numeric subscripts, HOME only read"),
+    ("environment", "grep 'seen[PATH]' notes; git log -1", ALLOWED, "a pattern for another program assigns nothing"),
+    ("environment", "[[ -f x ]]; [ -d \"$HOME\" ]; printf '%s\\n' \"$HOME\"; git log -1", ALLOWED, "tests and printf that name no element"),
     ("environment", "declare -i n=1; git log -p", ALLOWED, "an integer variable whose values name nothing git reads"),
     ("environment", "declare -a list=(a b); git log -n 3", ALLOWED, "a declaration without -i or -n, and git's own -n"),
     ("environment", "x=abc; echo ${x:1:1}; git log -1", ALLOWED, "a substring of numbers"),
@@ -3828,6 +3847,15 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(name("echo $[ x[0] + HOME ]"), "HOME")
         self.assertEqual(name("echo ${a[ PATH"), "PATH")
         self.assertIsNone(name("echo ${a[0]} HOME $[1] PATH [ HOME ]"))
+        self.assertEqual(name("x[ HOME ]=a"), "HOME")
+        self.assertIsNone(name("x[ HOME ] ; x[0]=HOMEDIR ; [ HOME ]"))
+        # A subscript that never closes is no assignment.
+        self.assertIsNone(name("x[ HOME"))
+        self.assertEqual(name("unset a[ PATH"), "PATH")
+        self.assertIsNone(name("echo a[PATH]"))
+        # `let` and `[[ ]]` stop reading where their command ends.
+        self.assertIsNone(name("let x=1 ; echo a[PATH]"))
+        self.assertIsNone(name("[[ -n x ]] ; echo a[PATH]"))
         self.assertEqual(name("declare -i n=HOME=1"), "HOME")
         self.assertEqual(name("local -rn r=GIT_CONFIG_COUNT"), "GIT_CONFIG_COUNT")
         # The attribute is set in one command and used in a later one.
