@@ -1695,6 +1695,36 @@
       "why": "a substring length is arithmetic, so it assigns XDG_CONFIG_HOME and git reads 1/git/config"
     },
     {
+      "id": "home-substring-offset-spaced",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=abc; echo ${x: HOME = 1}; git log -p",
+      "why": "an unquoted offset written with spaces is still arithmetic, so it assigns HOME"
+    },
+    {
+      "id": "home-substring-nested-offset",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=abc; echo ${x:${#x}:HOME=1}; git log -p",
+      "why": "an expansion inside the offset does not end the substring, so the length assigns HOME"
+    },
+    {
+      "id": "home-builtin-integer-variable",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "RANDOM=HOME=1; git log -p",
+      "why": "bash makes RANDOM an integer itself, so its value is arithmetic and assigns HOME"
+    },
+    {
       "id": "allow-integer-attribute",
       "class": "configuration reach",
       "verdict": "allow",

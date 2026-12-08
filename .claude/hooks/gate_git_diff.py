@@ -1075,8 +1075,13 @@ WORD_ARITHMETIC = re.compile(r"\$\(\((.*)\)\)", re.DOTALL)
 # A substring expansion, `${x:offset}` or `${x:offset:length}`: bash reads
 # both as arithmetic, so `${x:HOME=1}` assigns HOME. `:-`, `:=`, `:+` and
 # `:?` are defaults and checks, not a substring, and are not read here.
-WORD_SUBSTRING = re.compile(
-    r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(?:\[[^\]]*\])?:(?![-=+?])([^}]*)\}"
+# This matches up to the parameter's name; substring_operands() reads the
+# rest, which may nest braces or run over several words.
+SUBSTRING_OPENER = re.compile(r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])")
+# The variables bash itself makes integers in a script, so a value assigned
+# to one is arithmetic with no `declare -i` (`RANDOM=HOME=1` assigns HOME).
+INTEGER_VARIABLE_ASSIGNMENT = re.compile(
+    r"(?:RANDOM|SRANDOM|OPTIND|HISTCMD)(?:\[.*?\])?\+?=(.*)", re.DOTALL
 )
 # The builtins that give a variable an attribute. With -i (integer) every
 # value later assigned to the variable is arithmetic (`declare -i n=HOME=1`
@@ -3311,6 +3316,46 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
     return None
 
 
+def substring_operands(tokens: list[str], masked: list[str]) -> list[str]:
+    """The text of every substring offset and length on the line.
+
+    Unquoted, `${x: HOME = 1}` is several words to the lexer, and an offset
+    may hold an expansion of its own (`${x:${#x}:HOME=1}`), so the words are
+    joined and each `${` is read to the `}` that closes it by depth. One that
+    never closes is read to the end of the line, which only over-refuses.
+    The line is walked once, however deep the nesting.
+    """
+    line = " ".join(tokens)
+    closes: dict[int, int] = {}
+    braces: list[int] = []
+    brackets: list[int] = []
+    for at, char in enumerate(line):
+        if char == "{":
+            braces.append(at)
+        elif char == "[":
+            brackets.append(at)
+        elif char == "}" and braces:
+            closes[braces.pop()] = at
+        elif char == "]" and brackets:
+            closes[brackets.pop()] = at
+    operands: list[str] = []
+    start = read_to = 0
+    for token, twin in zip(tokens, masked, strict=True):
+        if "$" in twin:
+            for opener in SUBSTRING_OPENER.finditer(token):
+                at = start + opener.end()
+                if line.startswith("[", at):
+                    at = closes.get(at, len(line)) + 1
+                if not line.startswith(":", at) or line.startswith((":-", ":=", ":+", ":?"), at):
+                    continue
+                end = closes.get(start + opener.start() + 1, len(line))
+                # A nested substring is already inside the outer one's text.
+                operands.append(line[max(at + 1, read_to) : end])
+                read_to = max(read_to, end)
+        start += len(token) + 1
+    return operands
+
+
 def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[str, str] | None:
     """The REFUSED_ENVIRONMENT name an arithmetic command `(( ... ))` or an
     arithmetic expansion `$(( ... ))` names, as (name, reach), or None.
@@ -3331,7 +3376,10 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     nameref attribute (`declare -i`, `local -n`, `typeset -in`), a value
     assigned to it anywhere later, by `=`, `read` or any other assigner, is
     arithmetic or names the variable it writes, so every whole name in
-    every word of the line is tested, as for `(( ))`.
+    every word of the line is tested, as for `(( ))`. RANDOM, SRANDOM,
+    OPTIND and HISTCMD are integers without being declared, so the names in
+    a value assigned to one are tested too; the rest of the line is not,
+    since `OPTIND=1` is ordinary.
     """
     names: list[str] = []
     for positions in segment_positions(tokens, masked):
@@ -3362,9 +3410,13 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
         if "$" in masked[index]:
             for body in WORD_ARITHMETIC.findall(tokens[index]):
                 names.extend(ARITHMETIC_NAME.findall(body))
-            for body in WORD_SUBSTRING.findall(tokens[index]):
-                names.extend(ARITHMETIC_NAME.findall(body))
         index += 1
+    for body in substring_operands(tokens, masked):
+        names.extend(ARITHMETIC_NAME.findall(body))
+    for token in tokens:
+        integer = INTEGER_VARIABLE_ASSIGNMENT.match(token)
+        if integer is not None:
+            names.extend(ARITHMETIC_NAME.findall(integer.group(1)))
     for name in names:
         for pattern, reach in REFUSED_ENVIRONMENT:
             if fnmatch.fnmatchcase(name, pattern):
@@ -4246,8 +4298,9 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         return (
             f"an arithmetic command or expansion names {name}, which {reach}. "
             f"`(( {name} = 1 ))` and `$(( {name} = 1 ))` assign it with no NAME=value "
-            f"word, as do a substring offset (`${{x:{name}=1}}`) and a variable "
-            f"declared -i or -n (`declare -i n={name}=1`, `declare -n r={name}`), "
+            f"word, as do a substring offset (`${{x:{name}=1}}`), a variable "
+            f"declared -i or -n (`declare -i n={name}=1`, `declare -n r={name}`) "
+            f"and one bash makes an integer itself (`RANDOM={name}=1`), "
             "and the new value reaches every later command the same way -- "
             "HOME, PATH and the GIT_CONFIG_* settings env are already exported -- so "
             "arithmetic naming these is refused wherever it is written; use another "

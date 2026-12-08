@@ -745,6 +745,13 @@ REACH_CORPUS = (
     ("environment", "declare -n r=HOME; r=/tmp; git log -p", REFUSED, "assigning a nameref assigns the name it holds"),
     ("environment", 'x=abc; y="${x:HOME=1}"; git log -p', REFUSED, "a substring offset is arithmetic"),
     ("environment", "x=abc; echo ${x:0:XDG_CONFIG_HOME=1}; git log -p", REFUSED, "a substring length is arithmetic"),
+    ("environment", "x=abc; echo ${x: HOME = 1}; git log -p", REFUSED, "an unquoted offset with spaces is several words"),
+    ("environment", "x=abc; echo ${x:${#x}:HOME=1}; git log -p", REFUSED, "an expansion in the offset does not end the substring"),
+    ("environment", 'x=abc; echo "${x:${y:-0}:HOME=1}"; git log -p', REFUSED, "a quoted nested default, then the length"),
+    ("environment", "RANDOM=HOME=1; git log -p", REFUSED, "RANDOM is an integer without declare"),
+    ("environment", "OPTIND=HOME=1; git log -p", REFUSED, "so is OPTIND"),
+    ("environment", "OPTIND=1; echo $HOME $RANDOM; git log -1", ALLOWED, "a number assigned to OPTIND, and RANDOM only read"),
+    ("environment", "x=abc; echo ${x: -1} ${x:${#x}}; echo $HOME", ALLOWED, "a substring ends at its own brace"),
     ("environment", "declare -i n=1; git log -p", ALLOWED, "an integer variable whose values name nothing git reads"),
     ("environment", "declare -a list=(a b); git log -n 3", ALLOWED, "a declaration without -i or -n, and git's own -n"),
     ("environment", "x=abc; echo ${x:1:1}; git log -1", ALLOWED, "a substring of numbers"),
@@ -3785,6 +3792,18 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(name("echo ${x:HOME=1}"), "HOME")
         self.assertEqual(name("echo ${x[@]:0:PATH}"), "PATH")
         self.assertIsNone(name("echo ${x:-HOME} ${x:=PATH} ${x:+HOME} ${x:?PATH}"))
+        self.assertEqual(name("echo ${x: HOME = 1}"), "HOME")
+        self.assertEqual(name("echo ${x:${#x}:HOME=1}"), "HOME")
+        self.assertEqual(name("echo ${x[ 0 ]: PATH}"), "PATH")
+        self.assertEqual(name("echo ${x[b[0]]:PATH}"), "PATH")
+        self.assertEqual(name("echo ${x: ${y: 1} + HOME}"), "HOME")
+        # An unclosed substring is read to the end of the line.
+        self.assertEqual(name("echo ${x: 1 ; echo HOME"), "HOME")
+        self.assertIsNone(name("echo ${x: 1 } HOME ${y:- ${z} HOME }"))
+        self.assertEqual(name("RANDOM+=HOME=1"), "HOME")
+        self.assertEqual(name("export SRANDOM=PATH=1"), "PATH")
+        self.assertEqual(name("HISTCMD[0]=HOME=1"), "HOME")
+        self.assertIsNone(name("OPTIND=1 ; MYRANDOM=HOME ; echo $RANDOM $HOME"))
         self.assertEqual(name("declare -i n=HOME=1"), "HOME")
         self.assertEqual(name("local -rn r=GIT_CONFIG_COUNT"), "GIT_CONFIG_COUNT")
         # The attribute is set in one command and used in a later one.
