@@ -368,7 +368,19 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   no `NAME=value` word are read for every name of the family: `read`,
   `mapfile` and `readarray`, `printf -v`, the name of a `for` or `select`
   loop, `getopts`, and an arithmetic command or expansion such as
-  `(( PATH = 1 ))`, which is refused whenever it names one.
+  `(( PATH = 1 ))`, which is refused whenever it names one. The other
+  places bash reads arithmetic are refused the same way
+  ([#977](https://github.com/Danathar/atomic-image-builder/issues/977)):
+  `$[ ]`, a substring's offset and length (`${x:PATH=1}`), an array
+  subscript that is read, assigned or named to a builtin
+  (`x[PATH=1]=a`, `unset 'a[PATH=1]'`), the words of `let` and of a
+  `[[ ]]` number comparison (`let x=PATH=1`), and a value assigned to
+  `RANDOM`, `SRANDOM`, `OPTIND` or `HISTCMD`, which bash makes integers.
+  A command that sets `-i` or `-n` with `declare`, `typeset` or `local`,
+  or has a builtin assign one of those four, is refused when any word of
+  it names one of the family, even a word that only reads it
+  (`declare -i n=1; echo $HOME`, on one line or several); make the two
+  separate Bash calls.
   Every command of the string is checked, not only the first:
   `git status && git diff /dev/null ./.env` is refused for its second
   command, and a newline separates commands as `;` does. A shell keyword

@@ -1086,26 +1086,39 @@ ASSIGNED_SUBSCRIPT = re.compile(r"(?<![^\s(`])\{?(?:[A-Za-z_][A-Za-z0-9_]*)?\[")
 # The builtins that evaluate the subscript of a variable named as an operand
 # (`unset 'a[HOME=1]'`, `read`, `printf -v`, `test -v`, `wait -p`). The name
 # starts the word, or follows its option (`-va[HOME=1]`).
-# This pattern and the two below are written to try each character a bounded
-# number of times: the deadline cannot interrupt a regex that is running.
+# OPERAND_SUBSCRIPT, EXPRESSION_SUBSCRIPT and REACHING_ATTRIBUTE are written
+# to try each character a bounded number of times: the deadline cannot
+# interrupt a regex that is running.
 SUBSCRIPT_BUILTINS = frozenset({"read", "unset", "printf", "test", "[", "wait"})
 OPERAND_SUBSCRIPT = re.compile(r"^-?[A-Za-z_][A-Za-z0-9_]*\[")
-# `let` and `[[ ]]` take whole expressions, so a subscript anywhere in one of
-# their words is read (`[[ 0 -lt '1+a[HOME=1]' ]]`).
+# `[[ ]]` takes whole expressions, so a subscript anywhere in one of its words
+# is read (`[[ -v 'a[HOME=1]' ]]`).
 EXPRESSION_SUBSCRIPT = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*\[")
 # The older spelling of `$(( ... ))`.
 BRACKET_ARITHMETIC = re.compile(r"\$\[")
+# The `[[ ]]` operators that read both of their sides as arithmetic, so
+# `[[ x=HOME=1 -eq 1 ]]` assigns HOME. See expression_operands().
+NUMBER_COMPARISONS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+# The longest shellcheck or just operand expanded as a glob. A longer one is
+# refused: glob translates it as MAX_SPELLED_PATTERN describes.
+MAX_GLOBBED_OPERAND = 1024
+LONG_GLOB_REFUSAL = (
+    f"a wildcard operand longer than {MAX_GLOBBED_OPERAND} characters cannot be "
+    "expanded and checked before the hook times out; name the files with a "
+    "shorter pattern"
+)
 # The variables bash itself makes integers in a script, so a value assigned
 # to one is arithmetic with no `declare -i` (`RANDOM=HOME=1` assigns HOME).
 INTEGER_VARIABLES = ("RANDOM", "SRANDOM", "OPTIND", "HISTCMD")
 INTEGER_VARIABLE_ASSIGNMENT = re.compile(
-    rf"(?:{'|'.join(INTEGER_VARIABLES)})(?:\[.*?\])?\+?=(.*)", re.DOTALL
+    rf"(?:{'|'.join(INTEGER_VARIABLES)})(?:\[.*?\])?\+?=", re.DOTALL
 )
 # The builtins that give a variable an attribute. With -i (integer) every
 # value later assigned to the variable is arithmetic (`declare -i n=HOME=1`
 # assigns HOME), and with -n (nameref) assigning the variable assigns the
 # name it holds (`declare -n r=HOME; r=x`). See arithmetic_named_environment().
 ATTRIBUTE_DECLARERS = frozenset({"declare", "typeset", "local"})
+# Linear on a long word, as OPERAND_SUBSCRIPT's comment requires.
 REACHING_ATTRIBUTE = re.compile(r"-[A-Za-hj-mo-z]*[in][A-Za-z]*")
 
 
@@ -3343,6 +3356,72 @@ def builtin_assigned_names(words: list[str]) -> list[str]:
     return names
 
 
+def builtin_run(
+    segment: list[str], twins: list[str], builtins: frozenset[str]
+) -> list[str] | None:
+    """The command's words from the one of `builtins` it runs, or None.
+
+    The builtin has to be the command being run: `grep local -n f` and
+    `echo declare -i` give `local` and `declare` to another program. Behind a
+    wrapper (`builtin`, `command -p`) every word is tried, as
+    name_positions() does, and so it is after `eval`, `function f {` and an
+    array element assignment, each of which command_words() reads as the name.
+    """
+    invocation = command_words(segment, twins)
+    words = [bare(word) for word in invocation.words]
+    anywhere = (
+        invocation.wrapped
+        or words[:1] in (["eval"], ["function"])
+        or ARRAY_ELEMENT_ASSIGNMENT.match(invocation.name)
+    )
+    for position, word in enumerate(words if anywhere else words[:1]):
+        if word in builtins:
+            return words[position:]
+    return None
+
+
+def expression_operands(tokens: list[str], masked: list[str]) -> list[str]:
+    """The words bash evaluates as whole arithmetic expressions: those of a
+    `let` command, and both sides of a `[[ ]]` number comparison.
+
+    A `let` command is read to the operator that ends it outside any paren,
+    since `let a=(HOME=1)` and `let x=$(a; b) y=HOME=1` go on past one. A
+    `[[ ]]` condition is cut at each `&&`, `||` and newline outside any paren,
+    and only a part holding a number comparison is read, so
+    `[[ -d $HOME && $n -eq 1 ]]` assigns nothing and passes.
+    """
+    lets: set[int] = set()
+    for positions in segment_positions(tokens, masked):
+        segment = [tokens[k] for k in positions]
+        if builtin_run(segment, [masked[k] for k in positions], frozenset({"let"})):
+            lets.update(k for k in positions if bare(tokens[k]) == "let")
+    found: list[str] = []
+    reading = False  # inside a `let` command
+    for index, token in enumerate(tokens):
+        twin = masked[index]
+        if index in lets:
+            reading, depth = True, 0
+        elif reading:
+            depth += (twin == "(") - (twin == ")")
+            if depth < 0 or (depth == 0 and twin != ")" and is_operator(twin)):
+                reading = False
+        if reading:
+            found.append(token)
+    part: list[int] | None = None  # where the part of a `[[ ]]` being read stands
+    for index, twin in enumerate(masked):
+        if bare(twin) == "[[":
+            part, depth = [], 0
+        elif part is not None:
+            depth += (twin == "(") - (twin == ")")
+            if twin == "]]" or (depth <= 0 and twin in ("&&", "||", "\n")):
+                if any(masked[k] in NUMBER_COMPARISONS for k in part):
+                    found.extend(tokens[k] for k in part)
+                part = None if twin == "]]" else []
+            else:
+                part.append(index)
+    return found
+
+
 def expansion_arithmetic(tokens: list[str], masked: list[str]) -> list[str]:
     """The text bash reads as arithmetic inside the line's expansions and
     subscripts: a substring's offset and length, a parameter's array
@@ -3379,26 +3458,22 @@ def expansion_arithmetic(tokens: list[str], masked: list[str]) -> list[str]:
     spans: list[tuple[int, int]] = []
     start = 0
     condition = False  # from `[[` to `]]`, over any newline between them
-    let = False  # from `let` to a `;` or newline
-    for index, (token, twin) in enumerate(zip(tokens, masked, strict=True)):
+    for index, token in enumerate(tokens):
+        twin = masked[index]
         word = bare(token)
         offset = start + len(token) - len(word)
         if twin == "[[":
             condition = True
         elif twin == "]]":
             condition = False
-        elif twin == "let":
-            let = True
-        elif twin in (";", "\n"):
-            let = False
         named = []
-        if condition or let:
+        if condition:
             named.extend(EXPRESSION_SUBSCRIPT.finditer(word))
         elif index in operands:
             named.extend(OPERAND_SUBSCRIPT.finditer(word))
         for opener in named:
             at = offset + opener.end() - 1
-            spans.append((at + 1, closes.get(at, len(line))))
+            spans.append((at, closes.get(at, len(line))))
         for opener in ASSIGNED_SUBSCRIPT.finditer(token):
             at = start + opener.end() - 1
             close = closes.get(at)
@@ -3406,27 +3481,26 @@ def expansion_arithmetic(tokens: list[str], masked: list[str]) -> list[str]:
                 continue
             after = ("=", "+=", "}") if opener.group().startswith("{") else ("=", "+=")
             if line.startswith(after, close + 1):
-                spans.append((at + 1, close))
+                spans.append((at, close))
         if "$" in twin:
             for opener in BRACKET_ARITHMETIC.finditer(token):
-                at = start + opener.start() + 1
-                spans.append((at + 1, closes.get(at, len(line))))
+                at = start + opener.end() - 1
+                spans.append((at, closes.get(at, len(line))))
             for opener in PARAMETER_OPENER.finditer(token):
                 at = start + opener.end()
                 if line.startswith("[", at):
                     close = closes.get(at, len(line))
-                    spans.append((at + 1, close))
+                    spans.append((at, close))
                     at = close + 1
                 if not line.startswith(":", at) or line.startswith((":-", ":=", ":+", ":?"), at):
                     continue
-                spans.append((at + 1, closes.get(start + opener.start() + 1, len(line))))
+                spans.append((at, closes.get(start + opener.start() + 1, len(line))))
         start += len(token) + 1
     found: list[str] = []
     read_to = 0
     for begin, end in sorted(spans):
-        if end > max(begin, read_to):
-            found.append(line[max(begin, read_to) : end])
-            read_to = end
+        found.append(line[max(begin, read_to) : end])  # empty when already read
+        read_to = max(read_to, end)
     return found
 
 
@@ -3448,11 +3522,13 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     A substring expansion's offset and length (`${x:HOME=1}`), an array
     subscript in a parameter expansion (`${a[HOME=1]}`), in an assignment
     (`x[HOME=1]=a`) or in a builtin's operand (`unset 'a[HOME=1]'`) and
-    `$[ ]` are arithmetic too (expansion_arithmetic()). And once the line gives a variable the integer or
+    `$[ ]` are arithmetic too (expansion_arithmetic()), and so are the words of
+    a `let` command and of a `[[ ]]` number comparison, quoted or not
+    (`let x=HOME=1`, expression_operands()). And once the command gives a variable the integer or
     nameref attribute (`declare -i`, `local -n`, `typeset -in`), a value
     assigned to it anywhere later, by `=`, `read` or any other assigner, is
     arithmetic or names the variable it writes, so every whole name in
-    every word of the line is tested, as for `(( ))`. RANDOM, SRANDOM,
+    every word of the whole command is tested, as for `(( ))`. RANDOM, SRANDOM,
     OPTIND and HISTCMD are integers without being declared, so the names in
     a value assigned to one are tested too; the rest of the line is not,
     since `OPTIND=1` is ordinary. When a builtin names one of them to assign
@@ -3460,19 +3536,17 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     elsewhere on the line, so the whole line is tested.
     """
     names: list[str] = []
-    for segment, twins in segments(tokens, masked):
-        words = [bare(word) for word in segment]
-        declarer = next(
-            (k for k, word in enumerate(words) if word in ATTRIBUTE_DECLARERS), None
-        )
-        declares = declarer is not None and any(
-            REACHING_ATTRIBUTE.fullmatch(word) for word in words[declarer + 1 :]
-        )
+
+    def reaches_every_word(segment: list[str], twins: list[str]) -> bool:
+        declared = builtin_run(segment, twins, ATTRIBUTE_DECLARERS) or []
         assigns = builtin_assigned_names(command_words(segment, twins).words)
-        if declares or any(name in INTEGER_VARIABLES for name in assigns):
-            for token in tokens:
-                names.extend(ARITHMETIC_NAME.findall(token))
-            break
+        return any(REACHING_ATTRIBUTE.fullmatch(word) for word in declared) or any(
+            name in INTEGER_VARIABLES for name in assigns
+        )
+
+    if any(reaches_every_word(*command) for command in segments(tokens, masked)):
+        for token in tokens:
+            names.extend(ARITHMETIC_NAME.findall(token))
     index = 0
     while index < len(tokens):
         if masked[index] == "(" and index + 1 < len(tokens) and masked[index + 1] == "(":
@@ -3491,12 +3565,11 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
             for body in WORD_ARITHMETIC.findall(tokens[index]):
                 names.extend(ARITHMETIC_NAME.findall(body))
         index += 1
-    for body in expansion_arithmetic(tokens, masked):
+    for body in expansion_arithmetic(tokens, masked) + expression_operands(tokens, masked):
         names.extend(ARITHMETIC_NAME.findall(body))
     for token in tokens:
-        integer = INTEGER_VARIABLE_ASSIGNMENT.match(token)
-        if integer is not None:
-            names.extend(ARITHMETIC_NAME.findall(integer.group(1)))
+        if INTEGER_VARIABLE_ASSIGNMENT.match(token):
+            names.extend(ARITHMETIC_NAME.findall(token))
     for name in names:
         for pattern, reach in REFUSED_ENVIRONMENT:
             if fnmatch.fnmatchcase(name, pattern):
@@ -3683,6 +3756,8 @@ def shellcheck_refusal(
             # Matching nothing leaves the pattern as the word bash passes on,
             # which shellcheck then fails to open; that is the literal, and it
             # is checked as one.
+            if len(token) > MAX_GLOBBED_OPERAND:
+                return LONG_GLOB_REFUSAL
             candidates = sorted(glob.glob(token)) or [token]
         for candidate in candidates:
             if unsafe_operand(candidate) or denied_read_shape(candidate):
@@ -3848,6 +3923,8 @@ def just_refusal(
             )
         candidates = [token]
         if any(char in twin for char in GLOB) and not unsafe_operand(token):
+            if len(token) > MAX_GLOBBED_OPERAND:
+                return LONG_GLOB_REFUSAL
             candidates = sorted(glob.glob(token)) or [token]
         for candidate in candidates:
             if (
@@ -3939,6 +4016,10 @@ ANSI_C_HEX = {"x": 2, "u": 4, "U": 8}
 # The most words one brace-expanded name is read as; a word that expands to
 # more is read as every gated name at once (see spelled_names()).
 MAX_SPELLED_WORDS = 32
+# The longest wildcard name matched as a pattern. Python's translation of a
+# pattern is quadratic on many unclosed `[`, and the deadline cannot interrupt
+# it, so a longer one is read as every gated name at once.
+MAX_SPELLED_PATTERN = 128
 
 
 def ansi_c_body(text: str, start: int) -> tuple[str, int]:
@@ -4056,7 +4137,7 @@ def spelled_names(raw: str) -> frozenset[str]:
     with GATED_NAMES; a wildcard is matched against them as the pattern it
     is, so a bare `*` names every one. A word that expands to more than
     MAX_SPELLED_WORDS words is read as every gated name, which can only
-    over-refuse. A word whose shlex reading already ends in the name is left
+    over-refuse, and so is a wildcard name longer than MAX_SPELLED_PATTERN. A word whose shlex reading already ends in the name is left
     to the rest of the scan, which reads it as typed.
     """
     if not any(char in raw for char in "{*?[$\\'\""):
@@ -4072,6 +4153,8 @@ def spelled_names(raw: str) -> frozenset[str]:
         cut = max((index for index, (char, _) in enumerate(word) if char == "/"), default=-1)
         last = word[cut + 1 :]
         if any(char in GLOB and not quoted for char, quoted in last):
+            if len(last) > MAX_SPELLED_PATTERN:
+                return GATED_NAMES
             pattern = "".join(char if not quoted else glob.escape(char) for char, quoted in last)
             names.update(name for name in GATED_NAMES if fnmatch.fnmatchcase(name, pattern))
         else:
@@ -4379,16 +4462,18 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             f"{name} stands where this scan reads arithmetic, and {name} {reach}. "
             f"`(( {name} = 1 ))` and `$(( {name} = 1 ))` assign it with no NAME=value "
             f"word, as do a substring offset (`${{x:{name}=1}}`), a subscript "
-            f"(`${{a[{name}=1]}}`, `x[{name}=1]=a`, `unset 'a[{name}=1]'`), `$[{name}=1]`, a variable "
+            f"(`${{a[{name}=1]}}`, `x[{name}=1]=a`, `unset 'a[{name}=1]'`), `$[{name}=1]`, "
+            f"`let x={name}=1`, `[[ x={name}=1 -eq 1 ]]`, a variable "
             f"declared -i or -n (`declare -i n={name}=1`, `declare -n r={name}`) "
             f"and one bash makes an integer itself (`RANDOM={name}=1`, `read RANDOM`), "
             "and the new value reaches every later command the same way -- "
             "HOME, PATH and the GIT_CONFIG_* settings env are already exported -- so "
             "arithmetic naming these is refused wherever it is written; use another "
-            "variable name. On a line that declares a variable -i or -n, or has a "
+            "variable name. In a command that declares a variable -i or -n, or has a "
             "builtin assign RANDOM, SRANDOM, OPTIND or HISTCMD, any mention of "
-            f"{name} is refused, even one that only reads it, so the declaration or "
-            "assignment should not share the line"
+            f"{name} is refused, on any line of it and even one that only reads it, so "
+            "run the declaration or assignment as a separate Bash call from the one "
+            f"that names {name}"
         )
     # Nested scans must retain the outer shell's possible CDPATH setting.
     cdpath = cdpath or "CDPATH" in command or "CDPATH" in os.environ

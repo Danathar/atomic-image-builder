@@ -43,6 +43,24 @@
       "operator": "core/NumberReplacer",
       "line": "words = invocation.words[1:] if invocation.words[:1] == [\"builtin\"] else invocation.words",
       "reason": "In typed_refusal() the invocation comes from command_words(), which lists builtin among the wrappers it strips, so invocation.words never starts with builtin there (`builtin cd x`, `builtin builtin cd x` and `command builtin cd x` all read as `cd x`). The condition is always false and words is always invocation.words, so changing either slice bound cannot change which commands set changed."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "read_to = 0",
+      "reason": "In expansion_arithmetic() every span starts at a [ or : that follows at least a $ or a name, so begin is 1 or more and max(begin, read_to) is begin for the first span whether read_to starts at -1, 0 or 1."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "MAX_SPELLED_PATTERN = 128",
+      "reason": "A bound on how long a wildcard name is matched as a pattern. 127 or 129 changes only whether a name of exactly that length is read as every gated name, which can only add a refusal; any bound of this size keeps the translation fast. The tests pin both sides of the bound through the constant."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "MAX_GLOBBED_OPERAND = 1024",
+      "reason": "A bound on how long a shellcheck or just operand is expanded as a glob. 1023 or 1025 moves the refusal by one character at a length no real path pattern has; any bound of this size keeps the translation fast. The tests pin both sides of the bound through the constant."
     }
   ]
 }

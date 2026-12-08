@@ -1675,6 +1675,36 @@
       "why": "assigning a nameref assigns the variable it names, so HOME becomes /tmp and git reads /tmp/.gitconfig"
     },
     {
+      "id": "config-count-local-nameref",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "f() { local -n r=GIT_CONFIG_COUNT; r=0; git log -p; }; f",
+      "why": "a nameref local to a function assigns the variable it names too, so the settings env is switched off"
+    },
+    {
+      "id": "home-let-chained",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "let x=HOME=1; git log -p",
+      "why": "let reads its words as arithmetic, so the second = assigns HOME with no NAME=value word of its own"
+    },
+    {
+      "id": "home-condition-chained",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "[[ x=HOME=1 -eq 1 ]]; git log -p",
+      "why": "a [[ ]] number comparison reads both sides as arithmetic, so it assigns HOME"
+    },
+    {
       "id": "home-substring-offset",
       "class": "configuration reach",
       "verdict": "refuse",

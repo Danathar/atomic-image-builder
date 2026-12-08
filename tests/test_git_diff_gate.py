@@ -789,6 +789,31 @@ REACH_CORPUS = (
     ("environment", "x[0]=a; unset 'x[0]'; echo $HOME; git log -1", ALLOWED, "numeric subscripts, HOME only read"),
     ("environment", "grep 'seen[PATH]' notes; git log -1", ALLOWED, "a pattern for another program assigns nothing"),
     ("environment", "[[ -f x ]]; [ -d \"$HOME\" ]; printf '%s\\n' \"$HOME\"; git log -1", ALLOWED, "tests and printf that name no element"),
+    ("environment", "let x=HOME=1; git log -p", REFUSED, "let reads a chained assignment"),
+    ("environment", "let n=1 m=HOME=1; git log -p", REFUSED, "in any of its words"),
+    ("environment", "let 'HOME = 1'; git log -p", REFUSED, "or quoted and spaced"),
+    ("environment", "let a=(HOME=1); git log -p", REFUSED, "or past a paren"),
+    ("environment", "let x=$(echo 1; echo) y=HOME=1; git log -p", REFUSED, "or past a substitution"),
+    ("environment", "builtin let x=HOME=1; git log -p", REFUSED, "behind builtin"),
+    ("environment", "eval let x=HOME=1; git log -p", REFUSED, "behind eval"),
+    ("environment", "function f { let x=HOME=1; }; f; git log -p", REFUSED, "in a function body"),
+    ("environment", "[[ x=HOME=1 -eq 1 ]]; git log -p", REFUSED, "a [[ ]] comparison reads a chained assignment"),
+    ("environment", "[[ 'HOME = 1' -eq 0 ]]; git log -p", REFUSED, "or quoted and spaced"),
+    ("environment", "[[ -n x &&\n 1 -ne x=PATH=1 ]]\ngit log -p", REFUSED, "on the right side, on a later line"),
+    ("environment", "[[ a=1&&HOME=1 -gt 0 ]]; git log -p", REFUSED, "after an unspaced &&"),
+    ("environment", "[[ x=HOME=1+$(true && echo 0) -le 1 ]]; git log -p", REFUSED, "an && inside a substitution cuts nothing"),
+    ("environment", "let n++; echo $HOME; git log -1", ALLOWED, "let ends at its own command"),
+    ("environment", "(let n++) && echo $HOME; git log -1", ALLOWED, "and at the paren around it"),
+    ("environment", "[[ -d $HOME && $n -eq 1 ]]; git log -1", ALLOWED, "only the comparison's own part is arithmetic"),
+    ("environment", "[[ ( $n -lt 2 ) || -n $PATH ]]; git log -1", ALLOWED, "a grouped comparison ends at its paren"),
+    ("environment", "[[ $HOME == /root ]]; echo let HOME; git log -1", ALLOWED, "a string comparison, and let as an argument"),
+    ("environment", "grep local -n /dev/null; echo \"$HOME\"; git log -p", ALLOWED, "local as another program's argument declares nothing"),
+    ("environment", "echo declare -i; echo \"$HOME\"; git log -p", ALLOWED, "so is declare"),
+    ("environment", "command -p declare -i n; n=HOME=1; git log -p", REFUSED, "declare behind a wrapper's option"),
+    ("environment", "eval declare -i n=HOME=1; git log -p", REFUSED, "declare behind eval"),
+    ("environment", "function f { local -i n=HOME=1; git log -p; }; f", REFUSED, "local in a function keyword body"),
+    ("environment", "x[0]=1 declare -i n=HOME=1; git log -p", REFUSED, "declare after an element assignment"),
+    ("environment", "case x in x) declare -i n=HOME=1;; esac; git log -p", REFUSED, "declare in a case arm"),
     ("environment", "declare -i n=1; git log -p", ALLOWED, "an integer variable whose values name nothing git reads"),
     ("environment", "declare -a list=(a b); git log -n 3", ALLOWED, "a declaration without -i or -n, and git's own -n"),
     ("environment", "x=abc; echo ${x:1:1}; git log -1", ALLOWED, "a substring of numbers"),
@@ -3866,6 +3891,52 @@ class RefusalTests(unittest.TestCase):
         self.assertIsNone(name("declare -i n=1"))
         # -n after another program is git's own option, not an attribute.
         self.assertIsNone(name("git log -n 3 ; echo HOME"))
+        # The second opener of a word is read when the first one is not.
+        self.assertEqual(name("echo ${a}${x:HOME=1}"), "HOME")
+        self.assertEqual(
+            gate.arithmetic_named_environment(["x[ y[PATH]=1"], ["x[ y[PATH]=1"])[0], "PATH"
+        )
+        # An expansion with text before it still ends at its own close.
+        self.assertIsNone(name("echo pre${x:1} HOME"))
+        self.assertIsNone(name("echo pre$[1] HOME"))
+
+    def test_expression_operands_are_the_words_bash_evaluates(self) -> None:
+        def operands(text: str) -> list[str]:
+            tokens = text.split()
+            return gate.expression_operands(tokens, tokens)
+
+        # Read from the `let` itself, not from the wrapper words before it.
+        self.assertEqual(operands("command echo HOME let n ; echo x"), ["let", "n"])
+        # An `&&` inside parens cuts nothing; one outside them does.
+        self.assertEqual(
+            operands("[[ x=$ ( a && b ) -eq 1 && -d y ]]"),
+            ["x=$", "(", "a", "&&", "b", ")", "-eq", "1"],
+        )
+
+    def test_a_builtin_assigned_name_is_reported_with_its_builtin(self) -> None:
+        found = gate.builtin_assigned_environment(["read", "-r", "HOME"])
+        self.assertEqual(found[:2], ("read", "HOME"))
+
+    def test_a_long_wildcard_word_is_not_translated_as_a_pattern(self) -> None:
+        longest = "g*" + "t" * (gate.MAX_SPELLED_PATTERN - 2)
+        self.assertEqual(gate.spelled_names(longest), frozenset())
+        self.assertEqual(gate.spelled_names(longest + "t"), gate.GATED_NAMES)
+        # Only the name bash would run is measured, not its folders.
+        self.assertEqual(gate.spelled_names("d" * 200 + "/g?t"), frozenset({"git"}))
+        started = time.monotonic()
+        for command in ("[[ ", "echo "):
+            gate.budgeted_refusal(command + "a[" * 50_000 + " ]]; git log -p")
+        self.assertLess(time.monotonic() - started, gate.REFUSAL_BUDGET_SECONDS)
+
+    def test_an_overlong_glob_operand_is_refused_unexpanded(self) -> None:
+        for command in ("shellcheck ", "just --fmt --check --justfile "):
+            with self.subTest(command=command):
+                reason = gate.budgeted_refusal(command + "a[" * 50_000)
+                self.assertEqual(reason, gate.LONG_GLOB_REFUSAL)
+                longest = "*" * gate.MAX_GLOBBED_OPERAND
+                self.assertNotEqual(
+                    gate.budgeted_refusal(command + longest), gate.LONG_GLOB_REFUSAL
+                )
 
     def test_arithmetic_patterns_read_a_long_word_in_linear_time(self) -> None:
         # The deadline cannot interrupt a running regex. Read quadratically,
