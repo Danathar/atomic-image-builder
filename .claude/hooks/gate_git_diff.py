@@ -3570,7 +3570,10 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     for token in tokens:
         if INTEGER_VARIABLE_ASSIGNMENT.match(token):
             names.extend(ARITHMETIC_NAME.findall(token))
-    for name in names:
+    # A long expression repeats its names (`a[a[a[...`): test each once, in
+    # the order first read, so the answer is the same and the cost is not
+    # one fnmatch per pattern per repetition.
+    for name in dict.fromkeys(names):
         for pattern, reach in REFUSED_ENVIRONMENT:
             if fnmatch.fnmatchcase(name, pattern):
                 return name, reach
