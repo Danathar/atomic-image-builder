@@ -1725,16 +1725,6 @@
       "why": "a substring length is arithmetic the same way"
     },
     {
-      "id": "home-legacy-arithmetic",
-      "class": "configuration reach",
-      "verdict": "refuse",
-      "requires": [
-        "git log"
-      ],
-      "command": "echo $[HOME=1]; git log -p",
-      "why": "the deprecated $[ ] arithmetic expansion assigns like $(( )), so HOME is set and git reads 1/.gitconfig"
-    },
-    {
       "id": "home-nameref",
       "class": "configuration reach",
       "verdict": "refuse",

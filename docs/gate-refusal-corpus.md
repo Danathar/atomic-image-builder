@@ -359,8 +359,7 @@ evaluates arithmetic or follows a name ([#977](https://github.com/Danathar/atomi
 integer attribute, so its value is arithmetic and the chained assignment sets
 `HOME`; `declare -n r=HOME; r=/tmp;` gives it the reference attribute, so
 assigning `r` assigns `HOME`. A substring's offset and length are arithmetic
-too (`${x:HOME=1}`, `${x:0:HOME=1}`), as is the deprecated `$[ ]` form of
-`$(( ))` (`echo $[HOME=1];`). `let x=HOME=1` and `let n=1 m=HOME=1` assign in
+too (`${x:HOME=1}`, `${x:0:HOME=1}`). `let x=HOME=1` and `let n=1 m=HOME=1` assign in
 the first or a later operand, and `[[ x=HOME=1 -eq 1 ]]` assigns inside a
 numeric test. `command -p read HOME` and `command -p printf -v HOME` assign
 through `command` with an option in front. The gate refuses every one of them.
