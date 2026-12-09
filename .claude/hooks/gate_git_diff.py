@@ -223,7 +223,7 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1072,6 +1072,38 @@ ARITHMETIC_NAME = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*")
 # An arithmetic expansion inside one word, as it is left when a double
 # quote keeps the word whole (`: "$(( PATH = 1 ))"`).
 WORD_ARITHMETIC = re.compile(r"\$\(\((.*)\)\)", re.DOTALL)
+# The parameter a `${...}` expansion opens with: a name, a positional or
+# special parameter, with a length or indirection mark before it. A
+# subscript may follow, and what stands after that decides whether the
+# expansion is a substring, `${x:offset:length}`. bash reads the subscript,
+# the offset and the length as arithmetic (#977). See arithmetic_operands().
+EXPANSION_PARAMETER = re.compile(r"[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])")
+# Where an array subscript can open in an assignment: `name[` at the start of
+# a word, or a bare `[` there, as in `a=([i]=x)`. Read on the
+# mask_quotes() copy, so a quoted one is not.
+SUBSCRIPT_OPENING = re.compile(r"(?<![^\s;&|()<>`])(?:[A-Za-z_][A-Za-z0-9_]*)?\[")
+# A builtin's operand that names an array element, and its subscript.
+SUBSCRIPTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[(.*)\]", re.DOTALL)
+# The builtins that evaluate the subscript of any operand naming an element,
+# quoted or not, and those that do so only for the operand of -v.
+SUBSCRIPT_OPERAND_BUILTINS = frozenset({"declare", "typeset", "local", "read", "unset"})
+SUBSCRIPT_V_BUILTINS = frozenset({"printf", "test", "["})
+# The operators after `${name:` that make it a default, assignment,
+# alternative or error expansion rather than a substring.
+NOT_SUBSTRING = frozenset({"-", "=", "+", "?"})
+# A variable a `$NAME`, `${NAME`, `${#NAME` or `${!NAME` expansion reads.
+# bash replaces it with its value before any arithmetic runs, so the name
+# itself is never assigned there and is dropped before a word's names are
+# tested. See arithmetic_names().
+EXPANDED_NAME = re.compile(r"\$\{?[#!]?[A-Za-z_][A-Za-z0-9_]*")
+# The `[[ ]]` operators that read both their operands as arithmetic, so
+# `[[ x=HOME=1 -eq 1 ]]` assigns HOME (#979).
+ARITHMETIC_COMPARISONS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+# The builtins that give a variable an attribute. With -i (integer) every
+# later assignment to it is arithmetic, so `declare -i n; n=HOME=1` assigns
+# HOME; with -n (nameref) assigning it assigns the variable it names, so
+# `declare -n r=HOME; r=/tmp` does too (#977). See attribute_option().
+ATTRIBUTE_DECLARERS = frozenset({"declare", "typeset", "local"})
 
 
 # Both of bash's assignment operators, longest first. `+=` appends, and
@@ -3313,10 +3345,28 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     is refused as well, which only over-refuses. A single paren is a
     subshell, not arithmetic, and is not read here. A double-quoted
     expansion stays one word to the lexer and is read from the word.
+
+    The operands of a number comparison in `[[ ]]` are arithmetic with no
+    parens at all (#979): `[[ x=HOME=1 -eq 1 ]]` assigns HOME, so a `[[ ]]`
+    holding -eq, -ne, -lt, -le, -gt or -ge has every name in it tested. A
+    name a `$` expands (`[[ ${#PATH} -gt 0 ]]`) is only read and is dropped
+    first (arithmetic_names()). `[[ -v a[i] ]]` evaluates the subscript, so
+    that is read too. The other arithmetic with no parens, in expansions
+    and subscripts, is read by expansion_named_environment().
     """
     names: list[str] = []
     index = 0
     while index < len(tokens):
+        spend()
+        if masked[index] == "[[":
+            close = index
+            while close < len(tokens) and masked[close] != "]]":
+                close += 1
+            inside = tokens[index:close]
+            if any(token in ARITHMETIC_COMPARISONS for token in inside):
+                for token in inside:
+                    names.extend(arithmetic_names(token))
+            names.extend(v_subscript_names(inside))
         if masked[index] == "(" and index + 1 < len(tokens) and masked[index + 1] == "(":
             depth = 2
             index += 2
@@ -3333,11 +3383,219 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
             for body in WORD_ARITHMETIC.findall(tokens[index]):
                 names.extend(ARITHMETIC_NAME.findall(body))
         index += 1
+    return refused_environment_name(names)
+
+
+def closing_index(text: str, start: int, opening: str, closing: str) -> int:
+    """The index of the `closing` mark that matches the first `opening` at or
+    after `start`, or the length of `text` when none does.
+
+    A quoted or escaped mark neither opens nor closes. Operators, parens,
+    blanks and newlines are read past, as bash reads past them inside a
+    `${...}` or a subscript: `${x:1&&HOME++}` is one expansion.
+    """
+    depth = 0
+    quote = ""
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 1
+        elif quote:
+            if char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == opening:
+            depth += 1
+        elif char == closing:
+            depth -= 1
+            if not depth:
+                return index
+        index += 1
+    return len(text)
+
+
+def arithmetic_operands(command: str) -> Iterator[str]:
+    """The text bash reads as arithmetic in the command's expansions and
+    array subscripts (#977).
+
+    For every `${...}` with a live `$`, nested ones too: the subscript of
+    its parameter (`${a[HOME=1]}`) and, for a substring, everything after
+    the `:` (`HOME=1` for `${x:HOME=1}`, `0:HOME=1` for `${x:0:HOME=1}`).
+    `${x:-y}`, `${x:=y}`, `${x:+y}` and `${x:?y}` are other expansions. And
+    the subscript of an unquoted assignment: `a[HOME=1]=x`, `a[i]+=x` and
+    `a=([HOME=1]=x)`.
+
+    The command is read as text, not as the lexer's words: it splits an
+    unquoted `${x:(HOME++)}` or `a[ HOME = 1 ]=x` that bash reads whole.
+    Each is read to the mark that closes it, or to the end of the command
+    when none does.
+    """
+    masked = mask_quotes(command)
+    for opening in re.finditer(r"\$\{", command):
+        spend()
+        if masked[opening.start()] != "$":
+            continue
+        end = closing_index(command, opening.start(), "{", "}")
+        inner = command[opening.end() : end]
+        parameter = EXPANSION_PARAMETER.match(inner)
+        if parameter is None:
+            continue
+        rest = inner[parameter.end() :]
+        if rest.startswith("["):
+            close = closing_index(rest, 0, "[", "]")
+            yield rest[1:close]
+            rest = rest[close + 1 :]
+        if rest.startswith(":") and rest[1:2] not in NOT_SUBSTRING:
+            yield rest[1:]
+    for opening in SUBSCRIPT_OPENING.finditer(masked):
+        spend()
+        bracket = opening.end() - 1
+        close = closing_index(command, bracket, "[", "]")
+        if command.startswith(ASSIGNMENT_OPERATORS, close + 1):
+            yield command[bracket + 1 : close]
+
+
+def expansion_named_environment(command: str) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name that arithmetic_operands() finds, as
+    (name, reach), or None."""
+    for operand in arithmetic_operands(command):
+        found = refused_environment_name(arithmetic_names(operand))
+        if found is not None:
+            return found
+    return None
+
+
+def subscript_names(word: str) -> list[str]:
+    """The names in the subscript of a word naming an array element."""
+    element = SUBSCRIPTED_NAME.match(word)
+    return [] if element is None else arithmetic_names(element[1])
+
+
+def v_subscript_names(words: list[str]) -> list[str]:
+    """The names in the subscript of every operand of a -v."""
+    names: list[str] = []
+    for option, operand in zip(words, words[1:]):
+        if option == "-v":
+            names.extend(subscript_names(operand))
+    return names
+
+
+def builtin_subscript_environment(words: list[str]) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name in an array subscript a builtin
+    evaluates, as (name, reach), or None.
+
+    `unset 'a[HOME=1]'`, `read a[HOME=1]`, `printf -v a[HOME=1] x` and
+    `test -v a[HOME=1]` each assign HOME, with the quotes or without.
+    """
+    words = [bare(word) for word in words]
+    names: list[str] = []
+    if words[:1] and words[0] in SUBSCRIPT_OPERAND_BUILTINS:
+        for word in words[1:]:
+            names.extend(subscript_names(word))
+    elif words[:1] and words[0] in SUBSCRIPT_V_BUILTINS:
+        names.extend(v_subscript_names(words))
+        for word in words[1:]:
+            if word.startswith("-v"):
+                names.extend(subscript_names(word[2:]))
+    return refused_environment_name(names)
+
+
+def arithmetic_names(text: str) -> list[str]:
+    """Every whole variable name in a piece of arithmetic text, less the
+    ones a `$` expands: bash puts their value in place before the
+    arithmetic runs, so `${#PATH}` or `$HOME` there is read, never
+    assigned."""
+    return ARITHMETIC_NAME.findall(EXPANDED_NAME.sub(" ", text))
+
+
+def refused_environment_name(names: Iterable[str]) -> tuple[str, str] | None:
+    """The first of `names` a REFUSED_ENVIRONMENT row matches, as (name,
+    reach), or None."""
     for name in names:
         for pattern, reach in REFUSED_ENVIRONMENT:
             if fnmatch.fnmatchcase(name, pattern):
                 return name, reach
     return None
+
+
+def builtin_words(invocation: Invocation) -> list[str]:
+    """The words of an invocation from the builtin it runs.
+
+    command_words() steps over a wrapper's name but keeps its options, so
+    `command -p read HOME` has `-p` as its first word and a reader that
+    takes the first word as the builtin passed it (#979). Behind a
+    wrapper, the option words in front are stepped over here. A wrapper's
+    option that takes a value (`nice -n 5`) keeps the value in front, but
+    only `command`, `builtin` and `time` run a builtin, and none of them
+    takes one.
+    """
+    words = invocation.words
+    if not invocation.wrapped:
+        return words
+    start = 0
+    while start < len(words) and bare(words[start]).startswith("-"):
+        start += 1
+    return words[start:]
+
+
+def attribute_option(words: list[str]) -> str | None:
+    """The option word that gives a `declare`, `typeset` or `local` the -i
+    (integer) or -n (nameref) attribute, or None.
+
+    Every option word is read, a cluster too (`-gi`, `-in`), wherever it
+    stands among the operands: bash stops at the first operand, so an
+    option after one is not an option to it, and reading it as one only
+    refuses more.
+    """
+    if not words or bare(words[0]) not in ATTRIBUTE_DECLARERS:
+        return None
+    for word in words:
+        option = bare(word)
+        if option.startswith("-") and ("i" in option or "n" in option):
+            return option
+    return None
+
+
+def let_named_environment(words: list[str]) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name in the operands of a `let`, as (name,
+    reach), or None.
+
+    Each of let's operands is an arithmetic expression, and one with no
+    space in it is one word: `let x=HOME=1` and `let n=1 m=HOME=1` assign
+    HOME, though the word's first name is x or n, all assigned_environment()
+    reads (#979).
+    """
+    if not words or bare(words[0]) != "let":
+        return None
+    return refused_environment_name(name for word in words for name in arithmetic_names(word))
+
+
+def attribute_named_environment(
+    words: list[str], tokens: list[str]
+) -> tuple[str, str, str] | None:
+    """The declaring option, the REFUSED_ENVIRONMENT name and its reach, as
+    (option, name, reach), when `words` is a `declare`, `typeset` or `local`
+    giving the integer or reference attribute and `tokens` name one; else
+    None.
+
+    The attribute changes what a later plain assignment does, in any later
+    command of the string: after `declare -i n`, `n=HOME=1` is arithmetic,
+    and after `declare -n r=HOME`, `r=/tmp` assigns HOME. So every name in
+    the whole command is tested, as the arithmetic reader tests every name
+    in `(( ))`, less the ones a `$` expands (#977). Only this command string
+    is read: the shell outlives a call, so an attribute declared in one call
+    and used in the next is not seen, and the refusal reaches no further
+    than one command.
+    """
+    option = attribute_option(words)
+    if option is None:
+        return None
+    named = refused_environment_name(name for token in tokens for name in arithmetic_names(token))
+    if named is None:
+        return None
+    return option, named[0], named[1]
 
 
 def env_split_escape(token: str) -> str | None:
@@ -4208,14 +4466,19 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "would be in the environment of the next call's command; pass what the "
                 "command needs after its name instead"
             )
-    arithmetic = arithmetic_named_environment(tokens, masked)
+    arithmetic = arithmetic_named_environment(tokens, masked) or expansion_named_environment(
+        command
+    )
     if arithmetic is not None:
         name, reach = arithmetic
         return (
             f"an arithmetic command or expansion names {name}, which {reach}. "
-            f"`(( {name} = 1 ))` and `$(( {name} = 1 ))` assign it with no NAME=value "
-            "word, and the new value reaches every later command the same way -- "
-            "HOME, PATH and the GIT_CONFIG_* settings env are already exported -- so "
+            f"`(( {name} = 1 ))`, `$(( {name} = 1 ))`, a substring offset or length "
+            f"(`${{x:{name}=1}}`), an array subscript (`a[{name}=1]=x`) and a `[[ ]]` number "
+            f"comparison (`[[ x={name}=1 -eq 1 ]]`) "
+            "assign it with no NAME=value word, and the new value reaches every later "
+            "command the same way -- HOME, PATH and the GIT_CONFIG_* settings env are "
+            "already exported -- so "
             "arithmetic naming these is refused wherever it is written; use another "
             "variable name"
         )
@@ -4330,7 +4593,8 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "env -i or exec -c, which empty the whole environment -- since the Bash "
                 "tool's shell outlives one call; run the command without clearing them"
             )
-        builtin_assigned = builtin_assigned_environment(invocation.words)
+        builtin = builtin_words(invocation)
+        builtin_assigned = builtin_assigned_environment(builtin)
         if builtin_assigned is not None:
             program, name, reach = builtin_assigned
             return (
@@ -4341,6 +4605,37 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "readarray, printf -v, a for or select loop's name and getopts are "
                 "refused on these names wherever they are written; use another "
                 "variable name"
+            )
+        subscript = builtin_subscript_environment(builtin)
+        if subscript is not None:
+            name, reach = subscript
+            return (
+                f"`{builtin[0]}` is given an array subscript naming {name}, which {reach}. "
+                f"bash evaluates the subscript as arithmetic, so `a[{name}=1]` assigns "
+                f"{name} with no NAME=value word; use another variable name"
+            )
+        let_named = let_named_environment(builtin)
+        if let_named is not None:
+            name, reach = let_named
+            return (
+                f"a `let` expression names {name}, which {reach}. Each of let's "
+                f"operands is arithmetic, so `let x={name}=1` assigns {name} as surely "
+                f"as `let {name}=1` does, and the new value reaches every later "
+                "command -- HOME, PATH and the GIT_CONFIG_* settings env are already "
+                "exported -- so a let naming these is refused; use another variable name"
+            )
+        attribute_named = attribute_named_environment(builtin, tokens)
+        if attribute_named is not None:
+            attribute, name, reach = attribute_named
+            return (
+                f"`{builtin[0]} {attribute}` gives a variable the integer (-i) or "
+                f"reference (-n) attribute, and the command also names {name}, which "
+                f"{reach}. After `declare -i n`, `n={name}=1` assigns {name} as "
+                f"arithmetic, and after `declare -n r={name}`, `r=x` assigns {name} "
+                "itself, with no NAME=value word for it either way. On a command that "
+                f"declares either attribute any mention of {name} is refused, even "
+                "one that only reads it; use another variable name, or leave the "
+                "attribute off"
             )
         for word, twin in invocation.assigned:
             # export, local and every other program already have their

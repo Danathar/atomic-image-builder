@@ -352,6 +352,27 @@ ordinary name (`(( i = 1 ));`) and a subshell that only prints the word `PATH`
 (`( echo PATH );`) open, so a gate that refuses every arithmetic command or
 every subshell naming `PATH` fails too.
 
+More `configuration reach` rows reach the same names through other places bash
+evaluates arithmetic or follows a name ([#977](https://github.com/Danathar/atomic-image-builder/issues/977),
+[#979](https://github.com/Danathar/atomic-image-builder/issues/979)).
+`declare -i n=HOME=1;` and `declare -i n; n=HOME=5;` give a variable the
+integer attribute, so its value is arithmetic and the chained assignment sets
+`HOME`; `declare -n r=HOME; r=/tmp;` gives it the reference attribute, so
+assigning `r` assigns `HOME`. A substring's offset and length are arithmetic
+too (`${x:HOME=1}`, `${x:0:HOME=1}`). `let x=HOME=1` and `let n=1 m=HOME=1` assign in
+the first or a later operand, and `[[ x=HOME=1 -eq 1 ]]` assigns inside a
+numeric test. `command -p read HOME` and `command -p printf -v HOME` assign
+through `command` with an option in front. The gate refuses every one of them.
+A `declare`, `typeset` or `local` with `-i` or `-n` is refused when the command
+names a refused variable anywhere, even one that only reads it: the attribute
+changes what a later plain assignment does, and a declaration and the
+assignment it changes can sit in one command (`declare -i n; n=HOME=5`), so
+the gate refuses more within that command rather than miss the assignment.
+The refusal reaches no further than one command: an attribute declared in an
+earlier call is not seen (a known gap, see `docs/SECURITY-AI.md`). One allow row, `declare -i n=1; git log -p`,
+keeps an integer variable that names nothing git reads open, so a gate that
+refuses every `declare -i` fails too.
+
 The `*-arithmetic-after-*` rows write the assignment on a line after a comment
 with an apostrophe, an unquoted here-document body with one, or a here-string.
 Bash carries no open quote and no pending body out of any of them. A gate that

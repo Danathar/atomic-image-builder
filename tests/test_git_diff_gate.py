@@ -740,6 +740,56 @@ REACH_CORPUS = (
     ("environment", "(( i = 1 )); git log -1", ALLOWED, "arithmetic on a name git takes nothing from"),
     ("environment", "( echo PATH ); git log -1", ALLOWED, "a single paren is a subshell, and printing the word PATH assigns nothing"),
     ("environment", "echo $(( 1 + 2 )); git log -1", ALLOWED, "an expansion that names no variable"),
+    ("environment", "declare -i n=HOME=1; git log -p", REFUSED, "an integer variable's value is arithmetic, so the chained assignment sets HOME (#977)"),
+    ("environment", "f() { local -i n=GIT_CONFIG_COUNT=0; }; f; git log -p", REFUSED, "local -i in a function, the same for the settings count"),
+    ("environment", "declare -i n; n=HOME=5; git log -p", REFUSED, "a later plain assignment to an integer variable is arithmetic too"),
+    ("environment", "typeset -gi n; n=PATH=1; git log -1", REFUSED, "typeset with i inside an option cluster"),
+    ("environment", "declare -n r=HOME; r=/tmp; git log -p", REFUSED, "assigning a nameref assigns the variable it names"),
+    ("environment", "f() { local -n r=GIT_CONFIG_COUNT; r=0; }; f; git log -p", REFUSED, "local -n in a function, the same for the settings count"),
+    ("environment", "declare -i n=1; git log -p", ALLOWED, "an integer variable that names nothing git reads"),
+    ("environment", "declare -n r=line; r=x; git log -1", ALLOWED, "a nameref to a name git takes nothing from"),
+    ("environment", 'declare -i n=1; echo "$HOME"; git log -1', ALLOWED, "a name a $ expands is read, not assigned"),
+    ("environment", "declare -r v=HOME; git log -1", ALLOWED, "a readonly attribute changes nothing a later assignment does"),
+    ("environment", 'x=abc; y="${x:HOME=1}"; git log -p', REFUSED, "a substring offset is arithmetic (#977)"),
+    ("environment", "x=abc; echo ${x:0:HOME=1}; git log -p", REFUSED, "a substring length is arithmetic"),
+    ("environment", "x=abc; echo ${x: HOME = 1}; git log -p", REFUSED, "an unquoted offset written with spaces, which the lexer splits"),
+    ("environment", 'x=abc; echo "${x:${#y}:PATH=1}"; git log -1', REFUSED, "a length after a nested expansion"),
+    ("environment", 'x=abc; echo "${x: -1}"; git log -1', ALLOWED, "a negative offset names nothing"),
+    ("environment", 'echo "${x:-HOME}"; git log -1', ALLOWED, "a default value is not a substring"),
+    ("environment", 'echo "${HOME:0:1}"; git log -1', ALLOWED, "taking part of HOME reads it"),
+    ("environment", "echo '${x:HOME=1}'; git log -1", ALLOWED, "single quotes keep the expansion literal"),
+    ("environment", ": ${x:(y=HOME=9)}; git log -p", REFUSED, "an unquoted offset in parens"),
+    ("environment", ": ${x:(HOME++)}; git log -p", REFUSED, "an increment in parens writes no NAME=value word"),
+    ("environment", ": ${x:1&&HOME++}; git log -p", REFUSED, "an operator inside the braces separates no command"),
+    ("environment", ": ${x:0|HOME++}; git log -p", REFUSED, "a | inside the braces is arithmetic, not a pipe"),
+    ("environment", ": ${x:1\n+HOME++}; git log -p", REFUSED, "a newline inside the braces ends no command"),
+    ("environment", ": }${x: HOME++ }; git log -p", REFUSED, "a } earlier in the word closes nothing"),
+    ("environment", ": ${a[b[0]]:HOME++}; git log -p", REFUSED, "an offset after a nested subscript"),
+    ("environment", "echo ${x:0:1} && echo HOME; git log -1", ALLOWED, "the reading stops at the closing brace"),
+    ("environment", "a[x=HOME=9]=1; git log -p", REFUSED, "an assignment's subscript is arithmetic"),
+    ("environment", "a[ HOME++ ]+=1; git log -p", REFUSED, "a subscript with spaces, appended to"),
+    ("environment", "a=([x=HOME=9]=1); git log -p", REFUSED, "a subscript in a compound assignment"),
+    ("environment", ": ${a[x=HOME=9]}; git log -p", REFUSED, "an expansion's subscript is arithmetic"),
+    ("environment", ': "${#a[x=HOME=9]}"; git log -p', REFUSED, "the same in a quoted length"),
+    ("environment", "unset 'a[x=HOME=9]'; git log -p", REFUSED, "unset evaluates a quoted subscript"),
+    ("environment", "read a[x=HOME=9] <<<1; git log -p", REFUSED, "read evaluates its operand's subscript"),
+    ("environment", "printf -v 'a[x=HOME=9]' 1; git log -p", REFUSED, "printf -v the same"),
+    ("environment", "test -v 'a[x=HOME=9]'; git log -p", REFUSED, "test -v the same"),
+    ("environment", "[[ -v a[x=HOME=9] ]]; git log -p", REFUSED, "[[ -v ]] the same"),
+    ("environment", "a[0]=HOME; echo ${a[0]} ${a[$HOME]}; git log -1", ALLOWED, "a value, and a name a $ expands, are not assigned"),
+    ("environment", "grep -v 'a[HOME]' f; git log -1", ALLOWED, "grep's -v takes no variable name"),
+    ("environment", "[ -f HOME ] && git log -1", ALLOWED, "the test command's bracket is no subscript"),
+    ("environment", "let x=HOME=1; git log -p", REFUSED, "a let operand is arithmetic, so the chained assignment sets HOME (#979)"),
+    ("environment", "let n=1 m=HOME=1; git log -p", REFUSED, "any let operand, not only the first"),
+    ("environment", "let 'HOME = 1'; git log -p", REFUSED, "a quoted let operand with spaces"),
+    ("environment", "let n=${#HOME}; git log -1", ALLOWED, "a name a $ expands in let is read, not assigned"),
+    ("environment", "[[ x=HOME=1 -eq 1 ]]; git log -p", REFUSED, "a [[ ]] number comparison is arithmetic (#979)"),
+    ("environment", "[[ 1 -lt 2 && x=PATH=1 -ge 0 ]]; git log -1", REFUSED, "a comparison after && inside the same [[ ]]"),
+    ("environment", "[[ ${#PATH} -gt 0 ]]; git log -1", ALLOWED, "the length of PATH is read before the comparison"),
+    ("environment", "[[ HOME == x ]]; git log -1", ALLOWED, "a string comparison is not arithmetic"),
+    ("environment", "command -p read HOME <<< 1; git log -p", REFUSED, "read behind the wrapper's own option (#979)"),
+    ("environment", "command -p printf -v HOME 1; git log -p", REFUSED, "printf -v behind the wrapper's own option"),
+    ("environment", "command -p read line <<< 1; git log -1", ALLOWED, "read into a name git takes nothing from"),
     ("environment", "GIT_CONFIG_VALUE_0=all; git log -p", REFUSED, "the settings env is exported, so a stand-alone assignment changes the value git reads"),
     ("environment", 'echo "$HOME" && git status', ALLOWED, "reading HOME is not assigning it"),
     ("environment", "LD_PRELOAD=/tmp/evil.so git diff HEAD", REFUSED, "loads code into any of these commands, git included"),
@@ -3764,6 +3814,202 @@ class RefusalTests(unittest.TestCase):
         # whole command run.
         self.assertIsNone(name("("))
         self.assertIsNone(name("( ( 1"))
+
+    def test_a_number_comparison_in_double_brackets_is_read_as_arithmetic(self) -> None:
+        # #979: `[[ x=HOME=1 -eq 1 ]]` assigns HOME.
+        def name(text: str) -> str | None:
+            tokens = text.split()
+            found = gate.arithmetic_named_environment(tokens, tokens)
+            return None if found is None else found[0]
+
+        for operator in ("-eq", "-ne", "-lt", "-le", "-gt", "-ge"):
+            with self.subTest(operator=operator):
+                self.assertEqual(name(f"[[ x=HOME=1 {operator} 1 ]]"), "HOME")
+                self.assertEqual(name(f"[[ 1 {operator} x=HOME=1 ]]"), "HOME")
+        # A string test is not arithmetic, and words after the close are
+        # not inside it.
+        self.assertIsNone(name("[[ HOME == x ]]"))
+        self.assertIsNone(name("[[ -n HOME ]]"))
+        self.assertIsNone(name("[[ 1 -eq 1 ]] HOME"))
+        self.assertIsNone(name("[[ 1 -eq 1 ]] && [[ HOME == x ]]"))
+        # The close is found at any distance from the open.
+        self.assertIsNone(name("[[ ! 1 -eq 1 ]] HOME"))
+        # A name a `$` expands is read before the comparison runs.
+        self.assertIsNone(name("[[ ${#PATH} -gt 0 ]]"))
+        self.assertIsNone(name("[[ $HOME -eq 0 ]]"))
+        # No close: read to the end, without raising.
+        self.assertEqual(name("[[ 1 -eq PATH"), "PATH")
+        self.assertIsNone(name("[["))
+
+    def test_arithmetic_operands_are_the_substrings_and_subscripts(self) -> None:
+        # #977: `${x:HOME=1}`, `${x:0:HOME=1}` and `a[HOME=1]=x` assign HOME.
+        def operands(command: str) -> list[str]:
+            return list(gate.arithmetic_operands(command))
+
+        self.assertEqual(operands("${x:HOME=1}"), ["HOME=1"])
+        self.assertEqual(operands("${x:0:HOME=1}"), ["0:HOME=1"])
+        self.assertEqual(operands("a${x:1}b${y:2}c"), ["1", "2"])
+        self.assertEqual(operands("${x: -1} HOME"), [" -1"])
+        self.assertEqual(operands("${x:}"), [""])
+        # Read to the closing brace, past what the lexer splits on.
+        self.assertEqual(operands("${x: 1 && (y)\n| z; w}"), [" 1 && (y)\n| z; w"])
+        # A quoted or escaped brace closes nothing.
+        self.assertEqual(operands("""${x:'}'+"}"+\\}+y}"""), ["""'}'+"}"+\\}+y"""])
+        # Every parameter shape, and a subscript before the colon.
+        self.assertEqual(operands("${1:HOME}"), ["HOME"])
+        self.assertEqual(operands("${@:HOME}"), ["HOME"])
+        self.assertEqual(operands("${!x:HOME}"), ["HOME"])
+        self.assertEqual(operands("${a[b[0]]:HOME}"), ["b[0]", "HOME"])
+        self.assertEqual(operands("${#a[i]}"), ["i"])
+        # The other `:` expansions are not substrings.
+        for operator in "-=+?":
+            with self.subTest(operator=operator):
+                self.assertEqual(operands("${x:" + operator + "HOME}"), [])
+        self.assertEqual(operands("${x}"), [])
+        self.assertEqual(operands("${x/a:b/c}"), [])
+        self.assertEqual(operands("${}"), [])
+        # A nested expansion neither closes the outer one nor is skipped.
+        self.assertEqual(operands("${x:${y:HOME}}"), ["${y:HOME}", "HOME"])
+        # An unclosed one is read to the end.
+        self.assertEqual(operands("${x:HOME"), ["HOME"])
+        self.assertEqual(operands("${a[HOME"), ["HOME"])
+        # Only a live `$` opens an expansion.
+        self.assertEqual(operands("'${x:HOME}' \\${x:HOME}"), [])
+        self.assertEqual(operands('"${x:HOME}"'), ["HOME"])
+        # A subscript is read where it is assigned, and only unquoted.
+        self.assertEqual(operands("a[i]=1; b[ j ]+=2"), ["i", " j "])
+        self.assertEqual(operands("a=([k]=1 [l]=2)"), ["k", "l"])
+        self.assertEqual(operands("ls a[i] x=y[0] [ -n z ]"), [])
+        self.assertEqual(operands("echo 'a[i]=1'"), [])
+        self.assertEqual(operands("a[i"), [])
+
+    def test_a_builtin_evaluates_the_subscript_of_a_name_it_takes(self) -> None:
+        def name(*words: str) -> str | None:
+            found = gate.builtin_subscript_environment(list(words))
+            return None if found is None else found[0]
+
+        for builtin in ("declare", "typeset", "local", "read", "unset"):
+            with self.subTest(builtin=builtin):
+                self.assertEqual(name(builtin, "a[x=HOME=1]"), "HOME")
+        for builtin in ("printf", "test", "["):
+            with self.subTest(builtin=builtin):
+                self.assertEqual(name(builtin, "-v", "a[HOME=1]"), "HOME")
+                self.assertIsNone(name(builtin, "a[HOME=1]"))
+        self.assertEqual(name("printf", "-va[PATH=1]", "x"), "PATH")
+        self.assertIsNone(name("grep", "-v", "a[HOME]"))
+        self.assertIsNone(name("read", "line"))
+        self.assertIsNone(name())
+        self.assertIn(
+            "array subscript", gate.refusal("unset 'a[HOME=1]'; git log -p")
+        )
+
+    def test_let_names_a_refused_variable_in_any_operand(self) -> None:
+        def name(*words: str) -> str | None:
+            found = gate.let_named_environment(list(words))
+            return None if found is None else found[0]
+
+        self.assertEqual(name("let", "x=HOME=1"), "HOME")
+        self.assertEqual(name("let", "n=1", "m=PATH=1"), "PATH")
+        self.assertEqual(name("let", "HOME = 1"), "HOME")
+        # The name is read bare, as attribute_option() and the subscript reader do.
+        self.assertEqual(name("$(let", "x=HOME=1"), "HOME")
+        self.assertIsNone(name("let", "n=${#HOME}"))
+        self.assertIsNone(name("let", "n=1"))
+        self.assertIsNone(name("echo", "x=HOME=1"))
+        self.assertIsNone(name())
+
+    def test_attribute_named_environment_reads_the_whole_command(self) -> None:
+        found = gate.attribute_named_environment(
+            ["declare", "-i", "n"], ["declare", "-i", "n;", "n=HOME=5"]
+        )
+        self.assertEqual(found[:2] if found else None, ("-i", "HOME"))
+        self.assertIsNone(
+            gate.attribute_named_environment(["declare", "-i", "n=1"], ["declare", "-i", "n=1"])
+        )
+        self.assertIsNone(
+            gate.attribute_named_environment(["declare", "-r", "v"], ["declare", "-r", "HOME"])
+        )
+        self.assertIsNone(gate.attribute_named_environment([], ["HOME"]))
+
+    def test_arithmetic_names_drop_the_names_a_dollar_expands(self) -> None:
+        names = gate.arithmetic_names
+        self.assertEqual(names("x=HOME=1"), ["x", "HOME"])
+        self.assertEqual(names("${#PATH} + $HOME + ${HOME} + ${!r}"), [])
+        self.assertEqual(names("$x+HOME"), ["HOME"])
+        self.assertEqual(names("}:PATH=1"), ["PATH"])
+
+    def test_refused_environment_name_is_the_first_listed_name(self) -> None:
+        found = gate.refused_environment_name(["x", "MYPATH", "GIT_CONFIG_COUNT", "HOME"])
+        self.assertIsNotNone(found)
+        self.assertEqual(found[0], "GIT_CONFIG_COUNT")
+        self.assertIsNone(gate.refused_environment_name(["x", "MYPATH", "home"]))
+        self.assertIsNone(gate.refused_environment_name([]))
+
+    def test_builtin_words_step_over_a_wrappers_options(self) -> None:
+        # #979: `command -p read HOME` reached the operand reader with `-p`
+        # as its first word.
+        def words(text: str) -> list[str]:
+            return gate.builtin_words(gate.command_words(text.split()))
+
+        self.assertEqual(words("command -p read HOME"), ["read", "HOME"])
+        self.assertEqual(words("command -p -- printf -v HOME 1"), ["printf", "-v", "HOME", "1"])
+        self.assertEqual(words("builtin read HOME"), ["read", "HOME"])
+        # Without a wrapper an option word is the builtin's own.
+        self.assertEqual(words("read -r HOME"), ["read", "-r", "HOME"])
+        self.assertEqual(words("command -p"), [])
+        found = gate.builtin_assigned_environment(words("command -p read HOME"))
+        self.assertEqual(found[:2], ("read", "HOME"))
+
+    def test_attribute_option_finds_integer_and_reference_declarations(self) -> None:
+        # #977: -i makes a later assignment arithmetic, -n makes it assign
+        # the variable named.
+        option = gate.attribute_option
+        self.assertEqual(option(["declare", "-i", "n=1"]), "-i")
+        self.assertEqual(option(["local", "-n", "r=x"]), "-n")
+        self.assertEqual(option(["typeset", "-gi", "n"]), "-gi")
+        self.assertEqual(option(["declare", "-r", "-n", "r"]), "-n")
+        self.assertEqual(option(["declare", "n=1", "-i"]), "-i")
+        self.assertIsNone(option(["declare", "-a", "list"]))
+        self.assertIsNone(option(["declare", "+i", "n"]))
+        self.assertIsNone(option(["declare", "in=1"]))
+        self.assertIsNone(option(["export", "-n", "x"]))
+        self.assertIsNone(option(["readonly", "-i"]))
+        self.assertIsNone(option([]))
+
+    def test_an_attribute_declaration_refuses_a_named_variable_anywhere_in_the_command(self) -> None:
+        # The declaration and the assignment it changes need not share a
+        # command: `declare -i n; n=HOME=1` and a nameref used after it.
+        for command in (
+            "declare -i n; n=HOME=5; git log -p",
+            "declare -n r\nr=HOME\nr=/tmp\ngit log -p",
+            "command declare -i n=HOME=1; git log -p",
+            "if declare -i n=PATH=1; then git log -1; fi",
+        ):
+            with self.subTest(command=command):
+                reason = gate.refusal(command)
+                self.assertIsNotNone(reason)
+                self.assertIn("leave the attribute off", reason)
+                self.assertNotIn("separate Bash call", reason)
+        # The reason quotes the builtin and the option that gave the attribute.
+        self.assertIn("`declare -i` gives", gate.refusal("declare -i n=HOME=1; git log -p"))
+        self.assertIsNone(gate.refusal("declare -i n=1; git log -1"))
+        self.assertIsNone(gate.refusal("echo declare -i n=HOME=1; git log -1"))
+
+    def test_a_let_operand_is_read_whole(self) -> None:
+        # #979: let reads each operand as an expression, so a chained
+        # assignment's second name is assigned too.
+        for command in (
+            "let x=HOME=1; git log -p",
+            "let n=1 m=HOME=1; git log -p",
+            "command -p let x=PATH=1; git log -1",
+            "let 'HOME = 1'; git log -p",
+        ):
+            with self.subTest(command=command):
+                reason = gate.refusal(command)
+                self.assertIsNotNone(reason)
+        self.assertIn("`let` expression", gate.refusal("let x=HOME=1; git log -p"))
+        self.assertIsNone(gate.refusal("let i=1 j=i+1; git log -1"))
+        self.assertIsNone(gate.refusal("echo let x=HOME=1; git log -1"))
 
     def test_a_shellcheck_glob_is_judged_by_the_files_it_names(self) -> None:
         # The one expansion the scan performs instead of refusing, because
