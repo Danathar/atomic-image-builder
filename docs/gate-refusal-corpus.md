@@ -31,6 +31,10 @@ before a `cd` follows it, which a gate reading the disk before the line runs
 cannot see. They cover `git diff`, `git log` and `git show` after the link,
 and the link followed inside a double-quoted substitution. See #945 and #972.
 
+The `dir-change-replaced-by-*` rows cover a checkout folder that an earlier
+command on the line swaps for a link that already exists: `mv` or `cp -P` puts
+the link in the folder's place before `cd` or `git -C` uses the name. See #980.
+
 ## A row
 
 ```json
