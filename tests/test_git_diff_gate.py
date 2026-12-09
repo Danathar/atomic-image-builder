@@ -766,6 +766,10 @@ REACH_CORPUS = (
     ("environment", ": }${x: HOME++ }; git log -p", REFUSED, "a } earlier in the word closes nothing"),
     ("environment", ": ${a[b[0]]:HOME++}; git log -p", REFUSED, "an offset after a nested subscript"),
     ("environment", "echo ${x:0:1} && echo HOME; git log -1", ALLOWED, "the reading stops at the closing brace"),
+    ("environment", "echo $[HOME=7]; git log -p", REFUSED, "the legacy $[ ] expansion is arithmetic (#984)"),
+    ("environment", 'echo "$[ PATH = 1 ]"; git log -1', REFUSED, "the same quoted, with spaces"),
+    ("environment", "echo $[i=1+2]; git log -1", ALLOWED, "legacy arithmetic on a name git takes nothing from"),
+    ("environment", "echo '$[HOME=7]'; git log -1", ALLOWED, "single quotes keep the legacy expansion literal"),
     ("environment", "a[x=HOME=9]=1; git log -p", REFUSED, "an assignment's subscript is arithmetic"),
     ("environment", "a[ HOME++ ]+=1; git log -p", REFUSED, "a subscript with spaces, appended to"),
     ("environment", "a=([x=HOME=9]=1); git log -p", REFUSED, "a subscript in a compound assignment"),
@@ -3882,6 +3886,12 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(operands("ls a[i] x=y[0] [ -n z ]"), [])
         self.assertEqual(operands("echo 'a[i]=1'"), [])
         self.assertEqual(operands("a[i"), [])
+        # #984: the legacy `$[ ... ]` expansion, read to its closing bracket.
+        self.assertEqual(operands("echo $[HOME=7]"), ["HOME=7"])
+        self.assertEqual(operands("$[ a[i] + 1 ]x"), [" a[i] + 1 "])
+        self.assertEqual(operands('"$[HOME]"'), ["HOME"])
+        self.assertEqual(operands("'$[HOME]' \\$[HOME]"), [])
+        self.assertEqual(operands("$[HOME"), ["HOME"])
 
     def test_a_builtin_evaluates_the_subscript_of_a_name_it_takes(self) -> None:
         def name(*words: str) -> str | None:

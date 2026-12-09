@@ -1665,6 +1665,16 @@
       "why": "a here-string has no body, so the next line is a command and not here-document text"
     },
     {
+      "id": "home-legacy-arithmetic-expansion",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo $[HOME=7]; git log -p",
+      "why": "the legacy $[ ] spelling of an arithmetic expansion assigns as $(( )) does, so git reads 7/.gitconfig and runs the textconv it names"
+    },
+    {
       "id": "config-reach-allow-arithmetic-counter",
       "class": "configuration reach",
       "verdict": "allow",

@@ -3351,8 +3351,9 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     holding -eq, -ne, -lt, -le, -gt or -ge has every name in it tested. A
     name a `$` expands (`[[ ${#PATH} -gt 0 ]]`) is only read and is dropped
     first (arithmetic_names()). `[[ -v a[i] ]]` evaluates the subscript, so
-    that is read too. The other arithmetic with no parens, in expansions
-    and subscripts, is read by expansion_named_environment().
+    that is read too. The other arithmetic with no parens, in expansions,
+    subscripts and the legacy `$[ ... ]` expansion, is read by
+    expansion_named_environment().
     """
     names: list[str] = []
     index = 0
@@ -3418,14 +3419,16 @@ def closing_index(text: str, start: int, opening: str, closing: str) -> int:
 
 def arithmetic_operands(command: str) -> Iterator[str]:
     """The text bash reads as arithmetic in the command's expansions and
-    array subscripts (#977).
+    array subscripts (#977), and in the legacy `$[ ... ]` expansion (#984).
 
     For every `${...}` with a live `$`, nested ones too: the subscript of
     its parameter (`${a[HOME=1]}`) and, for a substring, everything after
     the `:` (`HOME=1` for `${x:HOME=1}`, `0:HOME=1` for `${x:0:HOME=1}`).
     `${x:-y}`, `${x:=y}`, `${x:+y}` and `${x:?y}` are other expansions. And
     the subscript of an unquoted assignment: `a[HOME=1]=x`, `a[i]+=x` and
-    `a=([HOME=1]=x)`.
+    `a=([HOME=1]=x)`. And the body of every `$[ ... ]` with a live `$`:
+    bash still reads that older spelling of `$(( ... ))`, so `echo
+    $[HOME=7]` assigns HOME as `$(( HOME = 7 ))` does.
 
     The command is read as text, not as the lexer's words: it splits an
     unquoted `${x:(HOME++)}` or `a[ HOME = 1 ]=x` that bash reads whole.
@@ -3449,6 +3452,12 @@ def arithmetic_operands(command: str) -> Iterator[str]:
             rest = rest[close + 1 :]
         if rest.startswith(":") and rest[1:2] not in NOT_SUBSTRING:
             yield rest[1:]
+    for opening in re.finditer(r"\$\[", command):
+        spend()
+        if masked[opening.start()] != "$":
+            continue
+        end = closing_index(command, opening.start(), "[", "]")
+        yield command[opening.end() : end]
     for opening in SUBSCRIPT_OPENING.finditer(masked):
         spend()
         bracket = opening.end() - 1
@@ -4473,7 +4482,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         name, reach = arithmetic
         return (
             f"an arithmetic command or expansion names {name}, which {reach}. "
-            f"`(( {name} = 1 ))`, `$(( {name} = 1 ))`, a substring offset or length "
+            f"`(( {name} = 1 ))`, `$(( {name} = 1 ))`, `$[{name}=1]`, a substring offset or length "
             f"(`${{x:{name}=1}}`), an array subscript (`a[{name}=1]=x`) and a `[[ ]]` number "
             f"comparison (`[[ x={name}=1 -eq 1 ]]`) "
             "assign it with no NAME=value word, and the new value reaches every later "
