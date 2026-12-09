@@ -344,7 +344,9 @@ bash look git up in a folder named `1`, and `let GIT_CONFIG_COUNT=0;` drops
 open.
 Arithmetic assigns the same way with no `NAME=value` word once the operator
 has spaces round it: `(( PATH = 1 ));`, `(( HOME = 1 ));` and `: $((
-XDG_CONFIG_HOME = 1 ));` each change an exported variable the next git reads.
+XDG_CONFIG_HOME = 1 ));` each change an exported variable the next git reads,
+and so does bash's legacy spelling of the expansion, `echo $[HOME=7];`
+([#984](https://github.com/Danathar/atomic-image-builder/issues/984)).
 This repository's gate refuses an arithmetic command or expansion whose
 expression names `HOME`, `XDG_CONFIG_HOME`, `PATH` or another name it refuses
 as an assignment, wherever it is written. Two allow rows keep arithmetic on an
