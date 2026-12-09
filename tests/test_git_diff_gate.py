@@ -3811,6 +3811,8 @@ class RefusalTests(unittest.TestCase):
         self.assertIsNone(name("[[ -n HOME ]]"))
         self.assertIsNone(name("[[ 1 -eq 1 ]] HOME"))
         self.assertIsNone(name("[[ 1 -eq 1 ]] && [[ HOME == x ]]"))
+        # The close is found at any distance from the open.
+        self.assertIsNone(name("[[ ! 1 -eq 1 ]] HOME"))
         # A name a `$` expands is read before the comparison runs.
         self.assertIsNone(name("[[ ${#PATH} -gt 0 ]]"))
         self.assertIsNone(name("[[ $HOME -eq 0 ]]"))
@@ -3834,6 +3836,13 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(name("${x: 0 : HOME = 1 }"), "HOME")
         self.assertIsNone(name("${x: ; HOME = 1"))
         self.assertIsNone(name("${x: -1} HOME"))
+        # Every split word is joined back, none skipped, and an unclosed
+        # expansion in the last word is read without running past it.
+        self.assertEqual(name("${x: 0+ HOME }"), "HOME")
+        self.assertEqual(name("${x:HOME"), "HOME")
+        # A closed expansion takes no following word into it: the quoted
+        # one here stays literal.
+        self.assertIsNone(gate.arithmetic_named_environment(["${x}", "${y:HOME}"], ["${x}", "QQQQQQQQQ"]))
         # Only a word with a live `$` is read.
         self.assertIsNone(gate.arithmetic_named_environment(["${x:HOME=1}"], ["QQQQQQQQQQQ"]))
 
@@ -3923,6 +3932,8 @@ class RefusalTests(unittest.TestCase):
                 reason = gate.refusal(command)
                 self.assertIsNotNone(reason)
                 self.assertIn("separate Bash call", reason)
+        # The reason quotes the builtin and the option that gave the attribute.
+        self.assertIn("`declare -i` gives", gate.refusal("declare -i n=HOME=1; git log -p"))
         self.assertIsNone(gate.refusal("declare -i n=1; git log -1"))
         self.assertIsNone(gate.refusal("echo declare -i n=HOME=1; git log -1"))
 

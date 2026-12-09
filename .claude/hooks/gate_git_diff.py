@@ -3352,11 +3352,12 @@ def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[
     while index < len(tokens):
         spend()
         if masked[index] == "[[":
-            close = index + 1
+            close = index
             while close < len(tokens) and masked[close] != "]]":
                 close += 1
-            if any(token in ARITHMETIC_COMPARISONS for token in tokens[index + 1 : close]):
-                for token in tokens[index + 1 : close]:
+            inside = tokens[index:close]
+            if any(token in ARITHMETIC_COMPARISONS for token in inside):
+                for token in inside:
                     names.extend(arithmetic_names(token))
         if masked[index] == "(" and index + 1 < len(tokens) and masked[index + 1] == "(":
             depth = 2
@@ -3400,28 +3401,24 @@ def substring_operands(word: str) -> list[str]:
     the end of the word when none does.
     """
     operands: list[str] = []
-    start = word.find("${")
-    while start >= 0:
+    for opening in re.finditer(r"\$\{", word):
         spend()
         depth = 0
-        end = start
+        end = opening.start()
         while end < len(word):
             if word.startswith("${", end):
                 depth += 1
-                end += 2
-                continue
-            if word[end] == "}":
+            elif word[end] == "}":
                 depth -= 1
                 if not depth:
                     break
             end += 1
-        inner = word[start + 2 : end]
+        inner = word[opening.end() : end]
         parameter = EXPANSION_PARAMETER.match(inner)
         if parameter is not None:
             rest = inner[parameter.end() :]
             if rest.startswith(":") and rest[1:2] not in NOT_SUBSTRING:
                 operands.append(rest[1:])
-        start = word.find("${", start + 2)
     return operands
 
 
@@ -3474,7 +3471,7 @@ def attribute_option(words: list[str]) -> str | None:
     """
     if not words or bare(words[0]) not in ATTRIBUTE_DECLARERS:
         return None
-    for word in words[1:]:
+    for word in words:
         option = bare(word)
         if option.startswith("-") and ("i" in option or "n" in option):
             return option
@@ -4492,7 +4489,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             # m=HOME=1` assign HOME, though the word's first name is x or
             # n, all assigned_environment() reads (#979).
             let_named = refused_environment_name(
-                name for word in builtin[1:] for name in arithmetic_names(word)
+                name for word in builtin for name in arithmetic_names(word)
             )
             if let_named is not None:
                 name, reach = let_named
