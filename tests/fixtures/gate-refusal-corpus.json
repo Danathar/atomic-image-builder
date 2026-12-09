@@ -2346,6 +2346,46 @@
       "why": "the same link followed inside a double-quoted substitution before git log, which reads the folder's repository and configuration"
     },
     {
+      "id": "dir-change-replaced-by-mv",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "mv tests t2 && mv out tests && cd tests && git diff -- .profile .bashrc",
+      "why": "tests is a folder inside the checkout when the string is read, but mv has put a link made by an earlier call (out) in its place by the time cd runs, so git starts outside any repository, falls back to --no-index and prints both files"
+    },
+    {
+      "id": "dir-change-replaced-by-mv-log",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "mv tests t2; mv out tests; cd tests; git log -p",
+      "why": "the same folder replaced by a link before cd, ended by ;, so git log reads the repository and configuration of the folder the link points to"
+    },
+    {
+      "id": "dir-change-replaced-by-cp",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "rm -rf tests && cp -P out tests && cd tests && git diff -- .profile .bashrc",
+      "why": "cp -P copies the link itself, so after rm the folder name is a link out of the checkout by the time cd runs"
+    },
+    {
+      "id": "dir-change-replaced-by-mv-git-c",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "mv tests t2 && mv out tests && git -C tests diff -- .profile .bashrc",
+      "why": "git -C follows the link mv put in place of the folder, so git starts outside any repository and prints both files"
+    },
+    {
       "id": "wrapper-unshare-w",
       "class": "directory change",
       "verdict": "refuse",
