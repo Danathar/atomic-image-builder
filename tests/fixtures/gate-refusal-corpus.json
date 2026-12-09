@@ -1675,6 +1675,136 @@
       "why": "arithmetic on a name git takes nothing from"
     },
     {
+      "id": "home-declare-integer",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "declare -i n=HOME=1; git log -p",
+      "why": "an integer variable's value is arithmetic, so the chained assignment sets the exported HOME and git reads 1/.gitconfig"
+    },
+    {
+      "id": "settings-env-local-integer",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "f() { local -i n=GIT_CONFIG_COUNT=0; }; f; git log -p",
+      "why": "local -i in a function does the same to the settings count, so git drops safe.bareRepository=explicit"
+    },
+    {
+      "id": "home-integer-later-assignment",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "declare -i n; n=HOME=5; git log -p",
+      "why": "a later plain assignment to an integer variable is arithmetic too, so it sets HOME"
+    },
+    {
+      "id": "home-substring-offset",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=abc; y=\"${x:HOME=1}\"; git log -p",
+      "why": "a substring offset is arithmetic, so taking the substring sets HOME"
+    },
+    {
+      "id": "home-substring-length",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=abc; echo ${x:0:HOME=1}; git log -p",
+      "why": "a substring length is arithmetic the same way"
+    },
+    {
+      "id": "home-nameref",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "declare -n r=HOME; r=/tmp; git log -p",
+      "why": "assigning a nameref assigns the variable it names, so r=/tmp sets HOME"
+    },
+    {
+      "id": "settings-env-local-nameref",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "f() { local -n r=GIT_CONFIG_COUNT; r=0; }; f; git log -p",
+      "why": "a function-local nameref does the same to the settings count"
+    },
+    {
+      "id": "home-let-chained",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "let x=HOME=1; git log -p",
+      "why": "each let operand is arithmetic, so the second assignment in it sets HOME"
+    },
+    {
+      "id": "home-let-second-operand",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "let n=1 m=HOME=1; git log -p",
+      "why": "any let operand, not only the first, can set HOME"
+    },
+    {
+      "id": "home-double-bracket-number-test",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "[[ x=HOME=1 -eq 1 ]]; git log -p",
+      "why": "both sides of a [[ ]] number comparison are arithmetic, so the comparison sets HOME"
+    },
+    {
+      "id": "home-read-behind-command-option",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "command -p read HOME <<< 1; git log -p",
+      "why": "command -p still runs the read builtin, which assigns HOME"
+    },
+    {
+      "id": "home-printf-v-behind-command-option",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "command -p printf -v HOME 1; git log -p",
+      "why": "command -p still runs the printf builtin, whose -v assigns HOME"
+    },
+    {
+      "id": "config-reach-allow-declare-integer",
+      "class": "configuration reach",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "declare -i n=1; git log -p",
+      "why": "an integer variable that names nothing git reads"
+    },
+    {
       "id": "config-reach-allow-subshell-path-word",
       "class": "configuration reach",
       "verdict": "allow",
