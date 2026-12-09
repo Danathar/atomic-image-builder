@@ -371,14 +371,18 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `(( PATH = 1 ))`, which is refused whenever it names one. The other
   places bash reads arithmetic are read the same way: the operands of
   `let` (`let x=HOME=1`), the offset and length of a substring
-  (`${x:HOME=1}`), and a `[[ ]]` number comparison
+  (`${x:HOME=1}`), an array subscript in an expansion, an assignment or a
+  builtin's operand (`a[HOME=1]=x`, `${a[HOME=1]}`, `unset 'a[HOME=1]'`),
+  and a `[[ ]]` number comparison
   (`[[ x=HOME=1 -eq 1 ]]`); a name a `$` expands there is only read and
   is not refused. A `declare`, `typeset` or `local` with `-i` or `-n`
   makes a later plain assignment arithmetic (`n=HOME=1`) or an assignment
   to the variable it names (`r=/tmp` after `declare -n r=HOME`), so on a
   command that declares either attribute any mention of one of these
-  names is refused, even one that only reads it; run the declaration as a
-  separate Bash call. A `read` or `printf -v` behind a wrapper's option
+  names is refused, even one that only reads it. That check reads one
+  command string, and the shell outlives a call: `declare -i n` in one Bash
+  call followed by `n=HOME=1` in the next is a known gap and is not
+  refused. A `read` or `printf -v` behind a wrapper's option
   (`command -p read HOME`) is read as the builtin it runs.
   Every command of the string is checked, not only the first:
   `git status && git diff /dev/null ./.env` is refused for its second

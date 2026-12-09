@@ -758,6 +758,27 @@ REACH_CORPUS = (
     ("environment", 'echo "${x:-HOME}"; git log -1', ALLOWED, "a default value is not a substring"),
     ("environment", 'echo "${HOME:0:1}"; git log -1', ALLOWED, "taking part of HOME reads it"),
     ("environment", "echo '${x:HOME=1}'; git log -1", ALLOWED, "single quotes keep the expansion literal"),
+    ("environment", ": ${x:(y=HOME=9)}; git log -p", REFUSED, "an unquoted offset in parens"),
+    ("environment", ": ${x:(HOME++)}; git log -p", REFUSED, "an increment in parens writes no NAME=value word"),
+    ("environment", ": ${x:1&&HOME++}; git log -p", REFUSED, "an operator inside the braces separates no command"),
+    ("environment", ": ${x:0|HOME++}; git log -p", REFUSED, "a | inside the braces is arithmetic, not a pipe"),
+    ("environment", ": ${x:1\n+HOME++}; git log -p", REFUSED, "a newline inside the braces ends no command"),
+    ("environment", ": }${x: HOME++ }; git log -p", REFUSED, "a } earlier in the word closes nothing"),
+    ("environment", ": ${a[b[0]]:HOME++}; git log -p", REFUSED, "an offset after a nested subscript"),
+    ("environment", "echo ${x:0:1} && echo HOME; git log -1", ALLOWED, "the reading stops at the closing brace"),
+    ("environment", "a[x=HOME=9]=1; git log -p", REFUSED, "an assignment's subscript is arithmetic"),
+    ("environment", "a[ HOME++ ]+=1; git log -p", REFUSED, "a subscript with spaces, appended to"),
+    ("environment", "a=([x=HOME=9]=1); git log -p", REFUSED, "a subscript in a compound assignment"),
+    ("environment", ": ${a[x=HOME=9]}; git log -p", REFUSED, "an expansion's subscript is arithmetic"),
+    ("environment", ': "${#a[x=HOME=9]}"; git log -p', REFUSED, "the same in a quoted length"),
+    ("environment", "unset 'a[x=HOME=9]'; git log -p", REFUSED, "unset evaluates a quoted subscript"),
+    ("environment", "read a[x=HOME=9] <<<1; git log -p", REFUSED, "read evaluates its operand's subscript"),
+    ("environment", "printf -v 'a[x=HOME=9]' 1; git log -p", REFUSED, "printf -v the same"),
+    ("environment", "test -v 'a[x=HOME=9]'; git log -p", REFUSED, "test -v the same"),
+    ("environment", "[[ -v a[x=HOME=9] ]]; git log -p", REFUSED, "[[ -v ]] the same"),
+    ("environment", "a[0]=HOME; echo ${a[0]} ${a[$HOME]}; git log -1", ALLOWED, "a value, and a name a $ expands, are not assigned"),
+    ("environment", "grep -v 'a[HOME]' f; git log -1", ALLOWED, "grep's -v takes no variable name"),
+    ("environment", "[ -f HOME ] && git log -1", ALLOWED, "the test command's bracket is no subscript"),
     ("environment", "let x=HOME=1; git log -p", REFUSED, "a let operand is arithmetic, so the chained assignment sets HOME (#979)"),
     ("environment", "let n=1 m=HOME=1; git log -p", REFUSED, "any let operand, not only the first"),
     ("environment", "let 'HOME = 1'; git log -p", REFUSED, "a quoted let operand with spaces"),
@@ -3820,59 +3841,67 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(name("[[ 1 -eq PATH"), "PATH")
         self.assertIsNone(name("[["))
 
-    def test_a_substring_offset_and_length_are_read_as_arithmetic(self) -> None:
-        # #977: `${x:HOME=1}` and `${x:0:HOME=1}` assign HOME.
-        def name(text: str) -> str | None:
-            tokens = text.split()
-            found = gate.arithmetic_named_environment(tokens, tokens)
-            return None if found is None else found[0]
+    def test_arithmetic_operands_are_the_substrings_and_subscripts(self) -> None:
+        # #977: `${x:HOME=1}`, `${x:0:HOME=1}` and `a[HOME=1]=x` assign HOME.
+        def operands(command: str) -> list[str]:
+            return list(gate.arithmetic_operands(command))
 
-        self.assertEqual(name("${x:HOME=1}"), "HOME")
-        self.assertEqual(name("${x:0:HOME=1}"), "HOME")
-        self.assertEqual(name("y=${x:PATH}"), "PATH")
-        # Written with spaces, the lexer splits it; the words up to the
-        # close are read into it, and no further than a separator.
-        self.assertEqual(name("${x: HOME = 1}"), "HOME")
-        self.assertEqual(name("${x: 0 : HOME = 1 }"), "HOME")
-        self.assertIsNone(name("${x: ; HOME = 1"))
-        self.assertIsNone(name("${x: -1} HOME"))
-        # Every split word is joined back, none skipped, and an unclosed
-        # expansion in the last word is read without running past it.
-        self.assertEqual(name("${x: 0+ HOME }"), "HOME")
-        self.assertEqual(name("${x:HOME"), "HOME")
-        # A closed expansion takes no following word into it: the quoted
-        # one here stays literal.
-        self.assertIsNone(gate.arithmetic_named_environment(["${x}", "${y:HOME}"], ["${x}", "QQQQQQQQQ"]))
-        # Only a word with a live `$` is read.
-        self.assertIsNone(gate.arithmetic_named_environment(["${x:HOME=1}"], ["QQQQQQQQQQQ"]))
-
-    def test_substring_operands_are_the_text_after_the_colon(self) -> None:
-        operands = gate.substring_operands
         self.assertEqual(operands("${x:HOME=1}"), ["HOME=1"])
         self.assertEqual(operands("${x:0:HOME=1}"), ["0:HOME=1"])
         self.assertEqual(operands("a${x:1}b${y:2}c"), ["1", "2"])
-        self.assertEqual(operands("${x: -1}"), [" -1"])
+        self.assertEqual(operands("${x: -1} HOME"), [" -1"])
         self.assertEqual(operands("${x:}"), [""])
-        # Every parameter shape: positional, special, length, indirection,
-        # subscript.
+        # Read to the closing brace, past what the lexer splits on.
+        self.assertEqual(operands("${x: 1 && (y)\n| z; w}"), [" 1 && (y)\n| z; w"])
+        # A quoted or escaped brace closes nothing.
+        self.assertEqual(operands("""${x:'}'+"}"+\\}+y}"""), ["""'}'+"}"+\\}+y"""])
+        # Every parameter shape, and a subscript before the colon.
         self.assertEqual(operands("${1:HOME}"), ["HOME"])
         self.assertEqual(operands("${@:HOME}"), ["HOME"])
         self.assertEqual(operands("${!x:HOME}"), ["HOME"])
-        self.assertEqual(operands("${a[0]:HOME}"), ["HOME"])
+        self.assertEqual(operands("${a[b[0]]:HOME}"), ["b[0]", "HOME"])
+        self.assertEqual(operands("${#a[i]}"), ["i"])
         # The other `:` expansions are not substrings.
         for operator in "-=+?":
             with self.subTest(operator=operator):
                 self.assertEqual(operands("${x:" + operator + "HOME}"), [])
-        # No colon, or a colon that is not right after the parameter.
         self.assertEqual(operands("${x}"), [])
         self.assertEqual(operands("${x/a:b/c}"), [])
-        self.assertEqual(operands("${#x}"), [])
+        self.assertEqual(operands("${}"), [])
         # A nested expansion neither closes the outer one nor is skipped.
-        self.assertEqual(operands("${x:${#y}:HOME}"), ["${#y}:HOME"])
         self.assertEqual(operands("${x:${y:HOME}}"), ["${y:HOME}", "HOME"])
-        # An unclosed one is read to the end of the word.
+        # An unclosed one is read to the end.
         self.assertEqual(operands("${x:HOME"), ["HOME"])
-        self.assertEqual(operands("plain"), [])
+        self.assertEqual(operands("${a[HOME"), ["HOME"])
+        # Only a live `$` opens an expansion.
+        self.assertEqual(operands("'${x:HOME}' \\${x:HOME}"), [])
+        self.assertEqual(operands('"${x:HOME}"'), ["HOME"])
+        # A subscript is read where it is assigned, and only unquoted.
+        self.assertEqual(operands("a[i]=1; b[ j ]+=2"), ["i", " j "])
+        self.assertEqual(operands("a=([k]=1 [l]=2)"), ["k", "l"])
+        self.assertEqual(operands("ls a[i] x=y[0] [ -n z ]"), [])
+        self.assertEqual(operands("echo 'a[i]=1'"), [])
+        self.assertEqual(operands("a[i"), [])
+
+    def test_a_builtin_evaluates_the_subscript_of_a_name_it_takes(self) -> None:
+        def name(*words: str) -> str | None:
+            found = gate.builtin_subscript_environment(list(words))
+            return None if found is None else found[0]
+
+        for builtin in ("declare", "typeset", "local", "read", "unset"):
+            with self.subTest(builtin=builtin):
+                self.assertEqual(name(builtin, "a[x=HOME=1]"), "HOME")
+        for builtin in ("printf", "test", "["):
+            with self.subTest(builtin=builtin):
+                self.assertEqual(name(builtin, "-v", "a[HOME=1]"), "HOME")
+                self.assertIsNone(name(builtin, "a[HOME=1]"))
+        self.assertEqual(name("printf", "-va[PATH=1]", "x"), "PATH")
+        self.assertIsNone(name("grep", "-v", "a[HOME]"))
+        self.assertIsNone(name("read", "line"))
+        self.assertIsNone(name())
+        self.assertIn(
+            "array subscript", gate.refusal("unset 'a[HOME=1]'; git log -p")
+        )
 
     def test_arithmetic_names_drop_the_names_a_dollar_expands(self) -> None:
         names = gate.arithmetic_names
@@ -3931,7 +3960,8 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(command=command):
                 reason = gate.refusal(command)
                 self.assertIsNotNone(reason)
-                self.assertIn("separate Bash call", reason)
+                self.assertIn("leave the attribute off", reason)
+                self.assertNotIn("separate Bash call", reason)
         # The reason quotes the builtin and the option that gave the attribute.
         self.assertIn("`declare -i` gives", gate.refusal("declare -i n=HOME=1; git log -p"))
         self.assertIsNone(gate.refusal("declare -i n=1; git log -1"))
