@@ -373,7 +373,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `let` (`let x=HOME=1`), the offset and length of a substring
   (`${x:HOME=1}`), an array subscript in an expansion, an assignment or a
   builtin's operand (`a[HOME=1]=x`, `${a[HOME=1]}`, `unset 'a[HOME=1]'`),
-  and a `[[ ]]` number comparison
+  the legacy `$[ ... ]` arithmetic expansion (`echo $[HOME=7]`), and a
+  `[[ ]]` number comparison
   (`[[ x=HOME=1 -eq 1 ]]`); a name a `$` expands there is only read and
   is not refused. A `declare`, `typeset` or `local` with `-i` or `-n`
   makes a later plain assignment arithmetic (`n=HOME=1`) or an assignment
