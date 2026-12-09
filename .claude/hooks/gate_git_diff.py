@@ -3425,7 +3425,8 @@ def arithmetic_operands(command: str) -> Iterator[str]:
     the `:` (`HOME=1` for `${x:HOME=1}`, `0:HOME=1` for `${x:0:HOME=1}`).
     `${x:-y}`, `${x:=y}`, `${x:+y}` and `${x:?y}` are other expansions. And
     the subscript of an unquoted assignment: `a[HOME=1]=x`, `a[i]+=x` and
-    `a=([HOME=1]=x)`.
+    `a=([HOME=1]=x)`. And the body of the deprecated `$[HOME=1]` arithmetic
+    expansion, which bash still reads.
 
     The command is read as text, not as the lexer's words: it splits an
     unquoted `${x:(HOME++)}` or `a[ HOME = 1 ]=x` that bash reads whole.
@@ -3449,6 +3450,12 @@ def arithmetic_operands(command: str) -> Iterator[str]:
             rest = rest[close + 1 :]
         if rest.startswith(":") and rest[1:2] not in NOT_SUBSTRING:
             yield rest[1:]
+    for opening in re.finditer(r"\$\[", command):
+        spend()
+        if masked[opening.start()] != "$":
+            continue
+        end = closing_index(command, opening.start(), "[", "]")
+        yield command[opening.end() : end]
     for opening in SUBSCRIPT_OPENING.finditer(masked):
         spend()
         bracket = opening.end() - 1

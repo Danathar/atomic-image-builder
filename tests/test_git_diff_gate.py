@@ -3882,6 +3882,13 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(operands("ls a[i] x=y[0] [ -n z ]"), [])
         self.assertEqual(operands("echo 'a[i]=1'"), [])
         self.assertEqual(operands("a[i"), [])
+        # The deprecated `$[ ]` arithmetic expansion, live `$` only.
+        self.assertEqual(operands("echo $[HOME=1]"), ["HOME=1"])
+        self.assertEqual(operands('echo "$[ PATH = 1 ]"'), [" PATH = 1 "])
+        # A nested subscript does not close it early.
+        self.assertEqual(operands("echo $[a[HOME=1]+1]"), ["a[HOME=1]+1"])
+        self.assertEqual(operands("echo '$[HOME=1]' \\$[HOME=1]"), [])
+        self.assertEqual(operands("echo $[HOME"), ["HOME"])
 
     def test_a_builtin_evaluates_the_subscript_of_a_name_it_takes(self) -> None:
         def name(*words: str) -> str | None:
