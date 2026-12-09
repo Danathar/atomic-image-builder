@@ -3903,6 +3903,34 @@ class RefusalTests(unittest.TestCase):
             "array subscript", gate.refusal("unset 'a[HOME=1]'; git log -p")
         )
 
+    def test_let_names_a_refused_variable_in_any_operand(self) -> None:
+        def name(*words: str) -> str | None:
+            found = gate.let_named_environment(list(words))
+            return None if found is None else found[0]
+
+        self.assertEqual(name("let", "x=HOME=1"), "HOME")
+        self.assertEqual(name("let", "n=1", "m=PATH=1"), "PATH")
+        self.assertEqual(name("let", "HOME = 1"), "HOME")
+        # The name is read bare, as attribute_option() and the subscript reader do.
+        self.assertEqual(name("$(let", "x=HOME=1"), "HOME")
+        self.assertIsNone(name("let", "n=${#HOME}"))
+        self.assertIsNone(name("let", "n=1"))
+        self.assertIsNone(name("echo", "x=HOME=1"))
+        self.assertIsNone(name())
+
+    def test_attribute_named_environment_reads_the_whole_command(self) -> None:
+        found = gate.attribute_named_environment(
+            ["declare", "-i", "n"], ["declare", "-i", "n;", "n=HOME=5"]
+        )
+        self.assertEqual(found[:2] if found else None, ("-i", "HOME"))
+        self.assertIsNone(
+            gate.attribute_named_environment(["declare", "-i", "n=1"], ["declare", "-i", "n=1"])
+        )
+        self.assertIsNone(
+            gate.attribute_named_environment(["declare", "-r", "v"], ["declare", "-r", "HOME"])
+        )
+        self.assertIsNone(gate.attribute_named_environment([], ["HOME"]))
+
     def test_arithmetic_names_drop_the_names_a_dollar_expands(self) -> None:
         names = gate.arithmetic_names
         self.assertEqual(names("x=HOME=1"), ["x", "HOME"])

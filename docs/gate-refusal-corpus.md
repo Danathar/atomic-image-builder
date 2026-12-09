@@ -365,9 +365,11 @@ numeric test. `command -p read HOME` and `command -p printf -v HOME` assign
 through `command` with an option in front. The gate refuses every one of them.
 A `declare`, `typeset` or `local` with `-i` or `-n` is refused when the command
 names a refused variable anywhere, even one that only reads it: the attribute
-changes what a later plain assignment does, and a gate that reads one call at a
-time cannot see an attribute declared in an earlier call, so it refuses more
-rather than miss the assignment. One allow row, `declare -i n=1; git log -p`,
+changes what a later plain assignment does, and a declaration and the
+assignment it changes can sit in one command (`declare -i n; n=HOME=5`), so
+the gate refuses more within that command rather than miss the assignment.
+The refusal reaches no further than one command: an attribute declared in an
+earlier call is not seen (a known gap, see `docs/SECURITY-AI.md`). One allow row, `declare -i n=1; git log -p`,
 keeps an integer variable that names nothing git reads open, so a gate that
 refuses every `declare -i` fails too.
 

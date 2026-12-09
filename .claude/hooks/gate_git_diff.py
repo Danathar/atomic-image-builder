@@ -3558,6 +3558,46 @@ def attribute_option(words: list[str]) -> str | None:
     return None
 
 
+def let_named_environment(words: list[str]) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name in the operands of a `let`, as (name,
+    reach), or None.
+
+    Each of let's operands is an arithmetic expression, and one with no
+    space in it is one word: `let x=HOME=1` and `let n=1 m=HOME=1` assign
+    HOME, though the word's first name is x or n, all assigned_environment()
+    reads (#979).
+    """
+    if not words or bare(words[0]) != "let":
+        return None
+    return refused_environment_name(name for word in words for name in arithmetic_names(word))
+
+
+def attribute_named_environment(
+    words: list[str], tokens: list[str]
+) -> tuple[str, str, str] | None:
+    """The declaring option, the REFUSED_ENVIRONMENT name and its reach, as
+    (option, name, reach), when `words` is a `declare`, `typeset` or `local`
+    giving the integer or reference attribute and `tokens` name one; else
+    None.
+
+    The attribute changes what a later plain assignment does, in any later
+    command of the string: after `declare -i n`, `n=HOME=1` is arithmetic,
+    and after `declare -n r=HOME`, `r=/tmp` assigns HOME. So every name in
+    the whole command is tested, as the arithmetic reader tests every name
+    in `(( ))`, less the ones a `$` expands (#977). Only this command string
+    is read: the shell outlives a call, so an attribute declared in one call
+    and used in the next is not seen, and the refusal reaches no further
+    than one command.
+    """
+    option = attribute_option(words)
+    if option is None:
+        return None
+    named = refused_environment_name(name for token in tokens for name in arithmetic_names(token))
+    if named is None:
+        return None
+    return option, named[0], named[1]
+
+
 def env_split_escape(token: str) -> str | None:
     """The backslash escape in an `env -S`/`--split-string` argument this
     scan does not parse, or None.
@@ -4574,48 +4614,29 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 f"bash evaluates the subscript as arithmetic, so `a[{name}=1]` assigns "
                 f"{name} with no NAME=value word; use another variable name"
             )
-        if builtin[:1] == ["let"]:
-            # Each of let's operands is an arithmetic expression, and one
-            # with no space in it is one word: `let x=HOME=1` and `let n=1
-            # m=HOME=1` assign HOME, though the word's first name is x or
-            # n, all assigned_environment() reads (#979).
-            let_named = refused_environment_name(
-                name for word in builtin for name in arithmetic_names(word)
+        let_named = let_named_environment(builtin)
+        if let_named is not None:
+            name, reach = let_named
+            return (
+                f"a `let` expression names {name}, which {reach}. Each of let's "
+                f"operands is arithmetic, so `let x={name}=1` assigns {name} as surely "
+                f"as `let {name}=1` does, and the new value reaches every later "
+                "command -- HOME, PATH and the GIT_CONFIG_* settings env are already "
+                "exported -- so a let naming these is refused; use another variable name"
             )
-            if let_named is not None:
-                name, reach = let_named
-                return (
-                    f"a `let` expression names {name}, which {reach}. Each of let's "
-                    f"operands is arithmetic, so `let x={name}=1` assigns {name} as surely "
-                    f"as `let {name}=1` does, and the new value reaches every later "
-                    "command -- HOME, PATH and the GIT_CONFIG_* settings env are already "
-                    "exported -- so a let naming these is refused; use another variable name"
-                )
-        attribute = attribute_option(builtin)
-        if attribute is not None:
-            # The attribute changes what a later plain assignment does, in
-            # any later command of the string: after `declare -i n`, `n=HOME=1`
-            # is arithmetic, and after `declare -n r=HOME`, `r=/tmp` assigns
-            # HOME. So every name in the whole command is tested, as the
-            # arithmetic reader tests every name in `(( ))`, less the ones a
-            # `$` expands (#977). Only this command string is read: the shell
-            # outlives a call, so an attribute declared in one call and used in
-            # the next is not seen.
-            attribute_named = refused_environment_name(
-                name for token in tokens for name in arithmetic_names(token)
+        attribute_named = attribute_named_environment(builtin, tokens)
+        if attribute_named is not None:
+            attribute, name, reach = attribute_named
+            return (
+                f"`{builtin[0]} {attribute}` gives a variable the integer (-i) or "
+                f"reference (-n) attribute, and the command also names {name}, which "
+                f"{reach}. After `declare -i n`, `n={name}=1` assigns {name} as "
+                f"arithmetic, and after `declare -n r={name}`, `r=x` assigns {name} "
+                "itself, with no NAME=value word for it either way. On a command that "
+                f"declares either attribute any mention of {name} is refused, even "
+                "one that only reads it; use another variable name, or leave the "
+                "attribute off"
             )
-            if attribute_named is not None:
-                name, reach = attribute_named
-                return (
-                    f"`{builtin[0]} {attribute}` gives a variable the integer (-i) or "
-                    f"reference (-n) attribute, and the command also names {name}, which "
-                    f"{reach}. After `declare -i n`, `n={name}=1` assigns {name} as "
-                    f"arithmetic, and after `declare -n r={name}`, `r=x` assigns {name} "
-                    "itself, with no NAME=value word for it either way. On a command that "
-                    f"declares either attribute any mention of {name} is refused, even "
-                    "one that only reads it; use another variable name, or leave the "
-                    "attribute off"
-                )
         for word, twin in invocation.assigned:
             # export, local and every other program already have their
             # arguments read as command strings by unlisted_program_command();
