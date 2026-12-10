@@ -770,6 +770,17 @@ REACH_CORPUS = (
     ("environment", 'echo "$[ PATH = 1 ]"; git log -1', REFUSED, "the same quoted, with spaces"),
     ("environment", "echo $[i=1+2]; git log -1", ALLOWED, "legacy arithmetic on a name git takes nothing from"),
     ("environment", "echo '$[HOME=7]'; git log -1", ALLOWED, "single quotes keep the legacy expansion literal"),
+    ("environment", "exec {HOME}>/dev/null; git log -p", REFUSED, "a {name}> redirection assigns the descriptor's number to HOME (#990)"),
+    ("environment", ": {PATH}<<<x; git log -1", REFUSED, "the same behind another command and operator"),
+    ("environment", "exec {fd}>/dev/null; git log -1", ALLOWED, "a descriptor variable git takes nothing from"),
+    ("environment", "echo '{HOME}'>/dev/null; git log -1", ALLOWED, "a quoted {HOME} is a plain word to bash"),
+    ("environment", "exec {PATH[0]}>/dev/null; git log -1", REFUSED, "an array element as the descriptor variable"),
+    ("environment", "exec {a[HOME=7]}>/dev/null; git log -p", REFUSED, "its subscript is arithmetic"),
+    ("environment", 'exec {a["HOME=7"]}>/dev/null; git log -p', REFUSED, "the same with the subscript quoted"),
+    ("environment", "exec {fds[0]}>/dev/null; git log -1", ALLOWED, "an element of an array git takes nothing from"),
+    ("environment", "PATH[0]=10; git log -1", REFUSED, "an element assignment assigns its array"),
+    ("environment", "HOME[0]+=x; git log -p", REFUSED, "the same appended to"),
+    ("environment", "a[0]=1; git log -1", ALLOWED, "an element of an array git takes nothing from"),
     ("environment", "a[x=HOME=9]=1; git log -p", REFUSED, "an assignment's subscript is arithmetic"),
     ("environment", "a[ HOME++ ]+=1; git log -p", REFUSED, "a subscript with spaces, appended to"),
     ("environment", "a=([x=HOME=9]=1); git log -p", REFUSED, "a subscript in a compound assignment"),
@@ -3904,6 +3915,40 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(operands("${x:\\}} HOME"), ["\\}"])
         self.assertEqual(operands("${x:'a}'} HOME"), ["'a}'"])
         self.assertEqual(operands('${x:"a}"} HOME'), ['"a}"'])
+
+    def test_a_descriptor_variable_redirection_assigns_its_name(self) -> None:
+        # #990: bash assigns the new descriptor's number to the name, so the
+        # premise is run rather than assumed.
+        bash = shutil.which("bash")
+        if bash is not None:
+            result = subprocess.run(
+                [bash, "-c", 'exec {HOME}>/dev/null; printf %s "$HOME"'],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertTrue(result.stdout.isdigit(), result.stdout)
+        name = gate.descriptor_named_environment
+        for operator in (">", ">>", "<", "<>", ">|", ">&", "<<", "<<<"):
+            with self.subTest(operator=operator):
+                self.assertEqual(name(f"exec {{HOME}}{operator}x")[0], "HOME")
+        self.assertEqual(name(": {PATH}>/dev/null")[0], "PATH")
+        self.assertEqual(name("x;{XDG_CONFIG_HOME}>f")[0], "XDG_CONFIG_HOME")
+        self.assertEqual(name("(exec {GIT_DIR}<f)")[0], "GIT_DIR")
+        self.assertIsNone(name("exec {fd}>/dev/null"))
+        self.assertIsNone(name("echo '{HOME}'>f \\{HOME}>g"))
+        self.assertIsNone(name('echo "{HOME}">f'))
+        self.assertIsNone(name("echo x{HOME}>f ${HOME}>g"))
+        self.assertIsNone(name("echo {HOME} >f"))
+        self.assertIsNone(name("{ echo HOME; }>f"))
+        self.assertEqual(name("exec {PATH[0]}>f")[0], "PATH")
+        self.assertEqual(name("exec {a[HOME=7]}>f")[0], "HOME")
+        self.assertEqual(name("exec {a['HOME=7']}<f")[0], "HOME")
+        self.assertEqual(name("exec {a[b[0]=HOME=7]}>f")[0], "HOME")
+        self.assertIsNone(name("exec {fds[$HOME]}>f"))
+        self.assertIsNone(name("echo {a[HOME=7]} >f"))
+        self.assertIsNone(name("echo '{a[HOME=7]}>f'"))
+        self.assertIsNone(name("echo {a[HOME=7"))
 
     def test_a_builtin_evaluates_the_subscript_of_a_name_it_takes(self) -> None:
         def name(*words: str) -> str | None:

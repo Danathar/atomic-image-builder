@@ -362,6 +362,16 @@ as an assignment, wherever it is written. Two allow rows keep arithmetic on an
 ordinary name (`(( i = 1 ));`) and a subshell that only prints the word `PATH`
 (`( echo PATH );`) open, so a gate that refuses every arithmetic command or
 every subshell naming `PATH` fails too.
+A descriptor-variable redirection assigns too: `exec {HOME}>/dev/null;` opens
+the file and puts the new descriptor's number in `HOME`, so the next git reads
+`10/.gitconfig` from the checkout, and `: {PATH}<<<x;` makes bash look git up
+in a folder named after a number
+([#990](https://github.com/Danathar/atomic-image-builder/issues/990)). This
+repository's gate refuses a `{name}` word before a redirection operator when it
+names one of the refused names; one allow row keeps an ordinary descriptor
+variable (`exec {fd}>/dev/null;`) open. An array element counts there as in an
+assignment: `exec {PATH[0]}>/dev/null;` and `PATH[0]=10;` both set `PATH`, and
+the subscript in `exec {a[HOME=7]}>/dev/null;` is arithmetic that sets `HOME`.
 
 More `configuration reach` rows reach the same names through other places bash
 evaluates arithmetic or follows a name ([#977](https://github.com/Danathar/atomic-image-builder/issues/977),
