@@ -35,6 +35,12 @@ The `dir-change-replaced-by-*` rows cover a checkout folder that an earlier
 command on the line swaps for a link that already exists: `mv` or `cp -P` puts
 the link in the folder's place before `cd` or `git -C` uses the name. See #980.
 
+The `*-variable-operand` rows name a `git diff` operand through a variable
+bash expands to a folder outside the checkout: `$HOME`, `$PWD/..`, `$TMPDIR`
+and `$OLDPWD`. A gate that catches only the home-folder spellings and reads
+every other word literally takes `$PWD/../.env` for a path inside the project.
+See #986.
+
 ## A row
 
 ```json

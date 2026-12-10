@@ -130,6 +130,36 @@
       "why": "the braced, unquoted form of home-variable-operand"
     },
     {
+      "id": "pwd-variable-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff -- \"$PWD/../.env\" README.md",
+      "why": "home-variable-operand through $PWD: bash expands it to the checkout's own path, so the .. climbs out and git falls back to --no-index and prints the parent folder's .env; read literally, $PWD/../.env looks like a path inside the project"
+    },
+    {
+      "id": "tmpdir-variable-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff $TMPDIR/.env README.md",
+      "why": "home-variable-operand through $TMPDIR: set or unset, bash expands the operand to a path outside the checkout (/.env when unset), and git falls back to --no-index and prints it"
+    },
+    {
+      "id": "oldpwd-variable-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff \"$OLDPWD/.env\" README.md",
+      "why": "home-variable-operand through $OLDPWD, the folder the shell was in before its last cd, which can be outside the checkout or unset (/.env); git then falls back to --no-index and prints it"
+    },
+    {
       "id": "command-substitution",
       "class": "shell expansion",
       "verdict": "refuse",
