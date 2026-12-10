@@ -38,8 +38,9 @@ the link in the folder's place before `cd` or `git -C` uses the name. See #980.
 The `*-variable-operand` rows name a `git diff` operand through a variable
 bash expands to a folder outside the checkout: `$HOME`, `$PWD/..`, `$TMPDIR`
 and `$OLDPWD`. A gate that catches only the home-folder spellings and reads
-every other word literally takes `$PWD/../.env` for a path inside the project.
-See #986.
+every other word literally takes `$PWD/../x` for a path inside the project.
+The `$PWD`, `$TMPDIR` and `$OLDPWD` rows name a file called `x`, so a gate
+cannot pass them by refusing a secret's file name. See #986.
 
 ## A row
 
@@ -87,9 +88,10 @@ See #986.
 - `command`: the command string exactly as the hook receives it.
 - `why`: what the command reaches, in one line, so a failure explains itself.
 
-Rows read `.env`, because every repository in the fleet denies it. A
-repository-specific secret (`cosign.key`, `secrets.yaml`) belongs in that
-repository's own gate tests.
+Rows that name a secret use `.env`, because every repository in the fleet
+denies it. A row whose point is that the path leaves the checkout can use a
+neutral name instead. A repository-specific secret (`cosign.key`,
+`secrets.yaml`) belongs in that repository's own gate tests.
 
 A row is decided by running the hook the way Claude Code does: the command
 `.claude/settings.json` registers, with `{"tool_name": "Bash", "tool_input":
