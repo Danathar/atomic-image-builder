@@ -781,6 +781,12 @@ REACH_CORPUS = (
     ("environment", "PATH[0]=10; git log -1", REFUSED, "an element assignment assigns its array"),
     ("environment", "HOME[0]+=x; git log -p", REFUSED, "the same appended to"),
     ("environment", "a[0]=1; git log -1", ALLOWED, "an element of an array git takes nothing from"),
+    ("environment", "PATH[ 0 ]=10; git log -1", REFUSED, "a subscript with spaces assigns its array (#992)"),
+    ("environment", "PATH[$((0))]=10; git log -1", REFUSED, "the same with an arithmetic subscript"),
+    ("environment", "HOME[b[0]]+=x; git log -p", REFUSED, "the same with a subscript of its own inside, appended to"),
+    ("environment", "declare PATH[$((0))]=10; git log -1", REFUSED, "the same behind declare"),
+    ("environment", "a[ 0 ]=PATH; git log -1", ALLOWED, "a spaced subscript on an array git takes nothing from"),
+    ("environment", "echo 'PATH[ 0 ]=10'; git log -1", ALLOWED, "single quotes keep the element assignment literal"),
     ("environment", "a[x=HOME=9]=1; git log -p", REFUSED, "an assignment's subscript is arithmetic"),
     ("environment", "a[ HOME++ ]+=1; git log -p", REFUSED, "a subscript with spaces, appended to"),
     ("environment", "a=([x=HOME=9]=1); git log -p", REFUSED, "a subscript in a compound assignment"),
@@ -3855,6 +3861,24 @@ class RefusalTests(unittest.TestCase):
         # No close: read to the end, without raising.
         self.assertEqual(name("[[ 1 -eq PATH"), "PATH")
         self.assertIsNone(name("[["))
+
+    def test_an_element_assignment_names_its_array_whatever_the_subscript(self) -> None:
+        # #992: every name the gate guards, in both assignment operators.
+        for pattern, _ in gate.REFUSED_ENVIRONMENT:
+            name = pattern.replace("*", "_COUNT")
+            for subscript in ("0", " 0 ", "$((0))", "b[0]"):
+                for operator in gate.ASSIGNMENT_OPERATORS:
+                    command = f"{name}[{subscript}]{operator}x"
+                    with self.subTest(command=command):
+                        found = gate.element_assigned_environment(command)
+                        self.assertIsNotNone(found)
+                        self.assertEqual(found[0], name)
+                        self.assertIsNotNone(gate.refusal(f"{command}; git log -1"))
+        self.assertEqual(
+            list(gate.element_assignments("a[i]=1; b[ j ]+=2; c=([k]=3)")),
+            [("a", "i"), ("b", " j "), ("", "k")],
+        )
+        self.assertIsNone(gate.element_assigned_environment("ls PATH[ 0 ]; echo 'HOME[0]=x'"))
 
     def test_arithmetic_operands_are_the_substrings_and_subscripts(self) -> None:
         # #977: `${x:HOME=1}`, `${x:0:HOME=1}` and `a[HOME=1]=x` assign HOME.

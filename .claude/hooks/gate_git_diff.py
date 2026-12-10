@@ -3431,6 +3431,32 @@ def closing_index(text: str, start: int, opening: str, closing: str) -> int:
     return len(text)
 
 
+def element_assignments(command: str) -> Iterator[tuple[str, str]]:
+    """(name, subscript) for every unquoted subscripted assignment, `=` or
+    `+=`; the name is empty for the `[i]=x` of `a=([i]=x)`.
+
+    The subscript is read to the bracket that closes it, so `a[ 0 ]=x`,
+    `a[$((0))]=x` and `a[b[0]]=x`, which bash assigns, are found.
+    """
+    for opening in SUBSCRIPT_OPENING.finditer(mask_quotes(command)):
+        spend()
+        bracket = opening.end() - 1
+        close = closing_index(command, bracket, "[", "]")
+        if command.startswith(ASSIGNMENT_OPERATORS, close + 1):
+            yield command[opening.start() : bracket], command[bracket + 1 : close]
+
+
+def element_assigned_environment(command: str) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name an array element assignment assigns, as
+    (name, reach), or None.
+
+    assigned_environment() reads one word, and a subscript with spaces,
+    parens or brackets of its own (`PATH[ 0 ]=x`, `PATH[$((0))]=x`) leaves
+    no word it can read the name from, so the command is read as text.
+    """
+    return refused_environment_name(name for name, _ in element_assignments(command))
+
+
 def arithmetic_operands(command: str) -> Iterator[str]:
     """The text bash reads as arithmetic in the command's expansions and
     array subscripts (#977), and in the legacy `$[ ... ]` expansion (#984).
@@ -3472,12 +3498,8 @@ def arithmetic_operands(command: str) -> Iterator[str]:
             continue
         end = closing_index(command, opening.start(), "[", "]")
         yield command[opening.end() : end]
-    for opening in SUBSCRIPT_OPENING.finditer(masked):
-        spend()
-        bracket = opening.end() - 1
-        close = closing_index(command, bracket, "[", "]")
-        if command.startswith(ASSIGNMENT_OPERATORS, close + 1):
-            yield command[bracket + 1 : close]
+    for _, subscript in element_assignments(command):
+        yield subscript
 
 
 def expansion_named_environment(command: str) -> tuple[str, str] | None:
@@ -4475,6 +4497,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         # The masked copy split differently, so which tokens are separators
         # cannot be told; refused rather than guessed at.
         return "the command's quoting cannot be matched to its words, so its git arguments cannot be checked"
+    element = element_assigned_environment(command)
     for token, twin in zip(tokens, masked, strict=True):
         # Read before the segments are walked, because the word need not be
         # in a segment that names a gated command at all: an `export` in an
@@ -4507,7 +4530,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "word.split() does not split there. Write the assignment and the command "
                 "as separate words instead of inside a split string with an escape in it"
             )
-        assigned = assigned_environment(token)
+        assigned = assigned_environment(token) or element
         if assigned is not None:
             name, reach = assigned
             return (
