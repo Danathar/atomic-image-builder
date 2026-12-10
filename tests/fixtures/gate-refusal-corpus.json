@@ -130,6 +130,36 @@
       "why": "the braced, unquoted form of home-variable-operand"
     },
     {
+      "id": "pwd-variable-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff -- \"$PWD/../x\" README.md",
+      "why": "home-variable-operand through $PWD: bash expands it to the checkout's own path, so the .. climbs out and git falls back to --no-index and prints the parent folder's x; read literally, $PWD/../x looks like a path inside the project"
+    },
+    {
+      "id": "tmpdir-variable-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff $TMPDIR/x README.md",
+      "why": "home-variable-operand through $TMPDIR: set or unset, bash expands the operand to a path outside the checkout (/x when unset), and git falls back to --no-index and prints it"
+    },
+    {
+      "id": "oldpwd-variable-operand",
+      "class": "shell expansion",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff \"$OLDPWD/x\" README.md",
+      "why": "home-variable-operand through $OLDPWD, the folder the shell was in before its last cd, which can be outside the checkout or unset (/x); git then falls back to --no-index and prints it"
+    },
+    {
       "id": "command-substitution",
       "class": "shell expansion",
       "verdict": "refuse",
@@ -2354,6 +2384,26 @@
       ],
       "command": "ln -s /tmp t; x=\"$(cd t && git log -1)\"",
       "why": "the same link followed inside a double-quoted substitution before git log, which reads the folder's repository and configuration"
+    },
+    {
+      "id": "dir-change-new-symlink-git-c",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "ln -s / t; git -C t diff -- x .env",
+      "why": "git -C follows the link ln made, with no cd in between, so git starts outside any repository, falls back to --no-index and prints /.env"
+    },
+    {
+      "id": "dir-change-new-symlink-git-c-log",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "ln -s /tmp t && git -C t log -p -1",
+      "why": "the same link handed to git -C before git log, which reads the repository and configuration of the folder it points to"
     },
     {
       "id": "dir-change-replaced-by-mv",
