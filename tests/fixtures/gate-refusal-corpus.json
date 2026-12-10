@@ -1665,6 +1665,26 @@
       "why": "an arithmetic expansion assigns as the command does, so git reads 1/git/config and runs the textconv it names"
     },
     {
+      "id": "home-quoted-arithmetic-expansion",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "x=\"$((HOME=1))\"; git log -p",
+      "why": "an arithmetic expansion inside double quotes still assigns, so git reads 1/.gitconfig and runs the textconv it names"
+    },
+    {
+      "id": "home-function-local",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "f() { local HOME=/tmp; git log -p; }; f",
+      "why": "a local HOME in a function stays exported to the git that function runs, so git reads /tmp/.gitconfig"
+    },
+    {
       "id": "path-arithmetic-after-comment-apostrophe",
       "class": "configuration reach",
       "verdict": "refuse",
