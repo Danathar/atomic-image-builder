@@ -29,7 +29,8 @@ when the search path is unset. See #969.
 The `dir-change-new-symlink*` rows cover a link the same command line makes
 before a `cd` follows it, which a gate reading the disk before the line runs
 cannot see. They cover `git diff`, `git log` and `git show` after the link,
-and the link followed inside a double-quoted substitution. See #945 and #972.
+the link followed inside a double-quoted substitution, and the link handed
+straight to `git -C` with no `cd`. See #945, #972 and #989.
 
 The `dir-change-replaced-by-*` rows cover a checkout folder that an earlier
 command on the line swaps for a link that already exists: `mv` or `cp -P` puts

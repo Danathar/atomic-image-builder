@@ -2386,6 +2386,26 @@
       "why": "the same link followed inside a double-quoted substitution before git log, which reads the folder's repository and configuration"
     },
     {
+      "id": "dir-change-new-symlink-git-c",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "ln -s / t; git -C t diff -- x .env",
+      "why": "git -C follows the link ln made, with no cd in between, so git starts outside any repository, falls back to --no-index and prints /.env"
+    },
+    {
+      "id": "dir-change-new-symlink-git-c-log",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "ln -s /tmp t && git -C t log -p -1",
+      "why": "the same link handed to git -C before git log, which reads the repository and configuration of the folder it points to"
+    },
+    {
       "id": "dir-change-replaced-by-mv",
       "class": "directory change",
       "verdict": "refuse",
