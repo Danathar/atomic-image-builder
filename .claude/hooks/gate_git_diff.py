@@ -1084,6 +1084,9 @@ EXPANSION_PARAMETER = re.compile(r"[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!
 SUBSCRIPT_OPENING = re.compile(r"(?<![^\s;&|()<>`])(?:[A-Za-z_][A-Za-z0-9_]*)?\[")
 # A builtin's operand that names an array element, and its subscript.
 SUBSCRIPTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[(.*)\]", re.DOTALL)
+# A declare's operand that assigns an array element, and the array's name,
+# once the quotes and backslashes are gone.
+DECLARED_ELEMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\[.*\]\+?=", re.DOTALL)
 # The builtins that evaluate the subscript of any operand naming an element,
 # quoted or not, and those that do so only for the operand of -v.
 SUBSCRIPT_OPERAND_BUILTINS = frozenset({"declare", "typeset", "local", "read", "unset"})
@@ -3580,6 +3583,22 @@ def builtin_subscript_environment(words: list[str]) -> tuple[str, str] | None:
     return refused_environment_name(names)
 
 
+def declared_element_environment(words: list[str]) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name a `declare`, `typeset` or `local` assigns
+    an element of, as (name, reach), or None.
+
+    These read an operand as an assignment after its quotes are gone, so
+    `declare 'PATH[ 0 ]=x'` and `typeset PATH\\[b[0]]=x` assign PATH.
+    element_assignments() skips quoted text and assigned_environment() splits
+    the word at its spaces, so the whole dequoted operand is matched here.
+    """
+    words = [bare(word) for word in words]
+    if not words or words[0] not in ATTRIBUTE_DECLARERS:
+        return None
+    elements = (DECLARED_ELEMENT.match(word) for word in words[1:])
+    return refused_environment_name(element[1] for element in elements if element)
+
+
 def arithmetic_names(text: str) -> list[str]:
     """Every whole variable name in a piece of arithmetic text, less the
     ones a `$` expands: bash puts their value in place before the
@@ -4697,6 +4716,14 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "readarray, printf -v, a for or select loop's name and getopts are "
                 "refused on these names wherever they are written; use another "
                 "variable name"
+            )
+        declared = declared_element_environment(builtin)
+        if declared is not None:
+            name, reach = declared
+            return (
+                f"`{builtin[0]}` assigns an element of {name}, which {reach}. It reads "
+                "its operand as an assignment after the quotes are gone, so "
+                f"`{builtin[0]} '{name}[ 0 ]=x'` assigns {name}; use another variable name"
             )
         subscript = builtin_subscript_environment(builtin)
         if subscript is not None:
