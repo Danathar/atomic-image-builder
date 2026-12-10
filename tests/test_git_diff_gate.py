@@ -3892,6 +3892,18 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(operands('"$[HOME]"'), ["HOME"])
         self.assertEqual(operands("'$[HOME]' \\$[HOME]"), [])
         self.assertEqual(operands("$[HOME"), ["HOME"])
+        # The reader keeps going past a dead or malformed opening: a quoted
+        # `${`, an empty `${}` or a quoted `$[` earlier in the command does
+        # not hide a live one after it.
+        self.assertEqual(operands("'${x:1}' ${y:HOME}"), ["HOME"])
+        self.assertEqual(operands("${} ${x:HOME}"), ["HOME"])
+        self.assertEqual(operands("'$[1]' $[HOME]"), ["HOME"])
+        # An escape steps over one character only, so the brace after an
+        # escaped one still closes, and a quote holds every character up
+        # to its own closing mark, not only the first.
+        self.assertEqual(operands("${x:\\}} HOME"), ["\\}"])
+        self.assertEqual(operands("${x:'a}'} HOME"), ["'a}'"])
+        self.assertEqual(operands('${x:"a}"} HOME'), ['"a}"'])
 
     def test_a_builtin_evaluates_the_subscript_of_a_name_it_takes(self) -> None:
         def name(*words: str) -> str | None:
@@ -3912,6 +3924,15 @@ class RefusalTests(unittest.TestCase):
         self.assertIn(
             "array subscript", gate.refusal("unset 'a[HOME=1]'; git log -p")
         )
+        # The reason names the builtin, not one of its operands.
+        self.assertIn(
+            "`unset` is given an array subscript",
+            gate.refusal("unset 'a[HOME=1]' b; git log -p"),
+        )
+        # Only the subscript is read, not the array's own name.
+        self.assertEqual(gate.subscript_names("HOME[i]"), ["i"])
+        self.assertEqual(gate.subscript_names("a[x=HOME=1]"), ["x", "HOME"])
+        self.assertEqual(gate.subscript_names("HOME"), [])
 
     def test_let_names_a_refused_variable_in_any_operand(self) -> None:
         def name(*words: str) -> str | None:
@@ -3933,6 +3954,9 @@ class RefusalTests(unittest.TestCase):
             ["declare", "-i", "n"], ["declare", "-i", "n;", "n=HOME=5"]
         )
         self.assertEqual(found[:2] if found else None, ("-i", "HOME"))
+        # The third item is the reach of the name found, for the reason text.
+        self.assertEqual(found, ("-i", "HOME", gate.refused_environment_name(["HOME"])[1]))
+        self.assertNotEqual(found[2], "HOME")
         self.assertIsNone(
             gate.attribute_named_environment(["declare", "-i", "n=1"], ["declare", "-i", "n=1"])
         )

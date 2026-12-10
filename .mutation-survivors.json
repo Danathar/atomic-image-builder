@@ -43,6 +43,24 @@
       "operator": "core/NumberReplacer",
       "line": "words = invocation.words[1:] if invocation.words[:1] == [\"builtin\"] else invocation.words",
       "reason": "In typed_refusal() the invocation comes from command_words(), which lists builtin among the wrappers it strips, so invocation.words never starts with builtin there (`builtin cd x`, `builtin builtin cd x` and `command builtin cd x` all read as `cd x`). The condition is always false and words is always invocation.words, so changing either slice bound cannot change which commands set changed."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "if words[:1] and words[0] in SUBSCRIPT_OPERAND_BUILTINS:",
+      "reason": "In builtin_subscript_environment() the surviving variant is words[:2]. words[:1] and words[:2] are both empty exactly when words is empty, so the guard is true for the same lists; words[:0], which is always empty, and the words[0] variants are killed."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "elif words[:1] and words[0] in SUBSCRIPT_V_BUILTINS:",
+      "reason": "In builtin_subscript_environment() the surviving variant is words[:2]. words[:1] and words[:2] are both empty exactly when words is empty, so the guard is true for the same lists; words[:0] and the words[0] variants are killed."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "names.extend(subscript_names(word[2:]))",
+      "reason": "In builtin_subscript_environment() the surviving variant is word[1:], which reads `-va[x]` as `va[x]`. The subscript is the same either way, and the leading v only makes an element name out of a word that was not one, such as `-v[x]` or `-v1[x]`, so the variant can refuse more but never less; word[3:], which cuts into the name, is killed."
     }
   ]
 }
