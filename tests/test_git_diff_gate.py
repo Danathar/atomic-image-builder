@@ -842,6 +842,18 @@ REACH_CORPUS = (
     ("environment", "eval ': & wait -n -p HOME'; git log -p", REFUSED, 'eval runs a wait -p'),
     ("environment", """eval -- "eval 'command read -r HOME <<< .'"; git log -p""", REFUSED, 'a read behind two evals and a wrapper'),
     ("environment", "eval 'read -r line <<< .'; git log -1", ALLOWED, 'eval of a read naming nothing git takes'),
+    ("environment", """eval '# "\nPATH[ 0 ]=.'; git log -1""", REFUSED, 'a quote in a comment of eval text opens nothing'),
+    ("environment", "eval 'PA\\\nTH[ 0 ]=.'; git log -1", REFUSED, 'eval joins a name split over two lines'),
+    ("environment", "eval ': # PATH[ 0 ]=.'; git log -1", ALLOWED, 'a comment in eval text assigns nothing'),
+    ("environment", "declare a=(1) 'PATH[ 0 ]=.'; git log -1", REFUSED, 'a quoted element after a compound value'),
+    ("environment", "export a=() b+=($(echo 1) 2) 'PATH[ 0 ]=.'; git log -1", REFUSED, 'the same after nested parens'),
+    ("environment", "command declare a=(<(:)) 'PATH[ 0 ]=.'; git log -1", REFUSED, 'the same after a process substitution, behind a wrapper'),
+    ("environment", """eval "declare a=(1) 'PATH[ 0 ]=.'"; git log -1""", REFUSED, 'the same inside eval'),
+    ("environment", "(declare a=(1) 'PATH[ 0 ]=.'; git log -1)", REFUSED, 'the same in a subshell'),
+    ("environment", "a=($(declare 'PATH[ 0 ]=.'; git log -1))", REFUSED, 'a declare inside a compound value'),
+    ("environment", """eval 'a=($(declare {PATH,yy}=.))'; git log -1""", REFUSED, 'the same inside eval'),
+    ("environment", "declare a=(1) 'b[ 0 ]=.'; git log -1", ALLOWED, 'a compound value before an array git takes nothing from'),
+    ("environment", "declare a=(1); echo 'PATH[ 0 ]=.'; git log -1", ALLOWED, 'a compound value does not join the next command'),
     ("environment", ': & wait -n HOME; git log -p', ALLOWED, 'wait without -p assigns nothing'),
     ("environment", ': & wait -n -p HOME; git log -p', REFUSED, 'wait -p assigns the name a process number'),
     ("environment", ': & wait -fnpPATH; git log -1', REFUSED, 'the same attached to a cluster of options'),
@@ -3944,6 +3956,10 @@ class RefusalTests(unittest.TestCase):
         reason = gate.declared_refusal(["declare", "-x", "{PATH,y}=."], ["declare", "-x", "{PATH,y}=."])
         self.assertIsNotNone(reason)
         self.assertTrue(reason.startswith("`declare` assigns PATH,"), reason)
+
+    def test_a_word_that_expands_at_run_time_is_not_spelled_out(self) -> None:
+        self.assertIsNone(gate.shell_word("$x"))
+        self.assertIsNone(gate.shell_word('"$x"'))
 
     def test_eval_text_whose_words_cannot_be_matched_is_not_read_for_declarations(self) -> None:
         words = ["eval", "declare {PATH,y}=."]

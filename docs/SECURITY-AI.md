@@ -398,7 +398,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   can be found after it (`PATH[$(: ])0]=x`). The operands of `declare`,
   `typeset`, `local`, `export` and `readonly` are also read with their comma
   braces expanded (`declare {PATH,x}=y`), and are refused where the braces make
-  more than 32 words or hold a `{x..y}` range before the `=`. The same reading
+  more than 32 words or hold a `{x..y}` range before the `=`. Operands after a
+  compound value are read too (`declare a=(1) 'PATH[ 0 ]=x'`). The same reading
   applies to those builtins inside the text `eval` runs
   (`eval 'declare {PATH,x}=y'`). `wait -p NAME` is refused as an assignment to
   the name. Inside `eval` text, `read`, `mapfile`, `readarray`, `printf -v`,

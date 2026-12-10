@@ -3661,6 +3661,37 @@ def declared_refusal(words: list[str], raws: list[str]) -> str | None:
     return None
 
 
+def compound_declared_refusal(tokens: list[str], masked: list[str], raws: list[str]) -> str | None:
+    """declared_refusal() for each command read with its compound values,
+    `name=( ... )`, left out, or None.
+
+    segment_positions() splits at the parens, which parts the operands after
+    one from their builtin: `declare a=(1) 'PATH[ 0 ]=y'` assigns PATH. The
+    words inside the parens are read by the walk that keeps them.
+    """
+    outside: list[int] = []
+    depth = 0
+    previous = ""
+    for index, twin in enumerate(masked):
+        if depth:
+            depth += twin.endswith("(") - (twin == ")")
+        elif twin == "(" and previous.endswith("="):
+            depth = 1
+        else:
+            outside.append(index)
+        previous = twin
+    for positions in segment_positions([tokens[i] for i in outside], [masked[i] for i in outside]):
+        kept = [outside[position] for position in positions]
+        invocation = command_words(
+            [tokens[i] for i in kept], [masked[i] for i in kept], [raws[i] for i in kept]
+        )
+        builtin = builtin_words(invocation)
+        reason = declared_refusal(builtin, invocation.raws[len(invocation.words) - len(builtin) :])
+        if reason is not None:
+            return reason
+    return None
+
+
 def builtin_assignment_reason(assigned: tuple[str, str, str]) -> str:
     """The refusal for what builtin_assigned_environment() found."""
     program, name, reach = assigned
@@ -3697,6 +3728,9 @@ def evaluated_refusal(words: list[str]) -> str | None:
     while pending:
         spend()
         text = pending.pop()
+        # Read as bash reads it: a quote in a comment or a name split over two
+        # lines would hide the assignment.
+        text = join_continuations(strip_comments(text))
         found = element_assigned_environment(text)
         if found is not None:
             name, reach = found
@@ -3706,7 +3740,6 @@ def evaluated_refusal(words: list[str]) -> str | None:
                 "another variable name"
             )
         try:
-            text = join_continuations(strip_comments(text))
             tokens = tokenize(text)
             masked = tokenize(mask_quotes_stripped(text))
             raws = raw_words(text)
@@ -3731,6 +3764,9 @@ def evaluated_refusal(words: list[str]) -> str | None:
                 return f"inside `eval`: {reason}"
             if builtin and bare(builtin[0]) == "eval":
                 pending.append(eval_text(builtin))
+        reason = compound_declared_refusal(tokens, masked, raws)
+        if reason is not None:
+            return f"inside `eval`: {reason}"
     return None
 
 
@@ -5259,7 +5295,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                     f"{token} names a path outside the checkout; git diff implies "
                     "--no-index for operands like it, which reads any file on disk"
                 )
-    return None
+    return compound_declared_refusal(tokens, masked, raws)
 
 
 # The allow rows that start the interpreter, by the words each one opens
