@@ -1104,6 +1104,13 @@ ARITHMETIC_COMPARISONS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
 # HOME; with -n (nameref) assigning it assigns the variable it names, so
 # `declare -n r=HOME; r=/tmp` does too (#977). See attribute_option().
 ATTRIBUTE_DECLARERS = frozenset({"declare", "typeset", "local"})
+# The `{name}` word of bash's descriptor-variable redirection, which opens a
+# descriptor and assigns its number to name: `exec {fd}>/dev/null` sets
+# fd=10. It starts a word, is unquoted, and stands right before the
+# operator; every operator bash takes there (`>`, `>>`, `<`, `<>`, `>|`,
+# `>&`, `<<`, `<<<`) opens with `<` or `>`. Read on the mask_quotes() copy,
+# so a quoted one, which bash takes as a plain word, is not (#990).
+DESCRIPTOR_VARIABLE = re.compile(r"(?<![^\s;&|()<>`])\{([A-Za-z_][A-Za-z0-9_]*)\}(?=[<>])")
 
 
 # Both of bash's assignment operators, longest first. `+=` appends, and
@@ -3476,6 +3483,22 @@ def expansion_named_environment(command: str) -> tuple[str, str] | None:
     return None
 
 
+def descriptor_named_environment(command: str) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name a `{name}>file` redirection assigns, as
+    (name, reach), or None.
+
+    bash puts the number of the descriptor it opens in the variable, so
+    `exec {HOME}>/dev/null` sets HOME=10 and the next git reads
+    `10/.gitconfig` from the checkout, with no NAME=value word (#990). Any
+    command name carries it, `:` as well as exec, and the value outlives
+    the call. The whole command is read, as the arithmetic readers read it.
+    A `{HOME}>&-` only closes the descriptor HOME names, and is refused all
+    the same, which only over-refuses.
+    """
+    names = (found[1] for found in DESCRIPTOR_VARIABLE.finditer(mask_quotes(command)))
+    return refused_environment_name(names)
+
+
 def subscript_names(word: str) -> list[str]:
     """The names in the subscript of a word naming an array element."""
     element = SUBSCRIPTED_NAME.match(word)
@@ -4490,6 +4513,17 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             "already exported -- so "
             "arithmetic naming these is refused wherever it is written; use another "
             "variable name"
+        )
+    descriptor = descriptor_named_environment(command)
+    if descriptor is not None:
+        name, reach = descriptor
+        return (
+            f"a `{{{name}}}>` redirection names {name}, which {reach}. bash opens the "
+            f"file and assigns the new descriptor's number to {name} -- `exec "
+            f"{{{name}}}>/dev/null` sets {name}=10 with no NAME=value word -- and the "
+            "new value reaches every later command, since HOME, PATH and the "
+            "GIT_CONFIG_* settings env are already exported; give the descriptor "
+            "another variable name"
         )
     # Nested scans must retain the outer shell's possible CDPATH setting.
     cdpath = cdpath or "CDPATH" in command or "CDPATH" in os.environ

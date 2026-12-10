@@ -385,6 +385,9 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   call followed by `n=HOME=1` in the next is a known gap and is not
   refused. A `read` or `printf -v` behind a wrapper's option
   (`command -p read HOME`) is read as the builtin it runs.
+  A descriptor-variable redirection, which assigns the number of the
+  descriptor it opens to the name in braces (`exec {HOME}>/dev/null` sets
+  `HOME=10`), is refused for every name of the family, behind any command.
   Every command of the string is checked, not only the first:
   `git status && git diff /dev/null ./.env` is refused for its second
   command, and a newline separates commands as `;` does. A shell keyword
