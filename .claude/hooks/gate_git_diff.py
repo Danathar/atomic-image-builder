@@ -3619,8 +3619,9 @@ def declared_refusal(words: list[str], raws: list[str]) -> str | None:
     These read an operand as an assignment after bash has expanded its braces
     and removed its quotes, so `declare {PATH,x}=y` and
     `declare 'PATH[ 0 ]=y'` assign PATH. Each operand is read as typed and
-    every word its braces make is matched whole. A `$` or a backtick is read
-    as a plain character, so that `{PATH,x}=$y` still shows its names.
+    every word its braces make is matched whole. A `$` or a backtick bash
+    expands at run time is read as a plain character, so that `{PATH,x}=$y`
+    and `{$'PATH',x}=$y` still show their names.
 
     A name this cannot spell out is refused: braces that make more than
     MAX_SPELLED_WORDS words, or an unquoted `{x..y}` range before the `=`
@@ -3630,9 +3631,7 @@ def declared_refusal(words: list[str], raws: list[str]) -> str | None:
         return None
     program = bare(words[0])
     for raw in raws[1:]:
-        chars = shell_word(raw)
-        if chars is None:
-            chars = shell_word(raw.replace("$", "_").replace("`", "_"))
+        chars = shell_word(raw, keep_runtime=True)
         expanded = brace_expansions(chars)
         if len(expanded) > MAX_SPELLED_WORDS:
             return (
@@ -3641,7 +3640,8 @@ def declared_refusal(words: list[str], raws: list[str]) -> str | None:
                 "names out"
             )
         for word in expanded:
-            text = "".join(char for char, _ in word)
+            # `_` keeps a name such as GIT_CONFIG$x one a wildcard row matches.
+            text = "".join(char for char, _ in word).replace("$", "_").replace("`", "_")
             typed = "".join("_" if quoted else char for char, quoted in word)
             if "=" in text and BRACE_RANGE.search(typed[: text.index("=")]):
                 return (
@@ -3661,6 +3661,20 @@ def declared_refusal(words: list[str], raws: list[str]) -> str | None:
     return None
 
 
+def builtin_assignment_reason(assigned: tuple[str, str, str]) -> str:
+    """The refusal for what builtin_assigned_environment() found."""
+    program, name, reach = assigned
+    return (
+        f"`{program}` assigns {name}, which {reach}. The builtin names the "
+        "variable as an operand rather than as a NAME=value word, and the new "
+        "value reaches every later command the same way -- HOME, PATH and the "
+        "GIT_CONFIG_* settings env are already exported -- so read, mapfile, "
+        "readarray, printf -v, wait -p, a for or select loop's name and getopts are "
+        "refused on these names wherever they are written; use another "
+        "variable name"
+    )
+
+
 def eval_text(words: list[str]) -> str:
     """The command text an `eval` runs: its operands joined by spaces, less
     the `--` that may end its options."""
@@ -3673,7 +3687,8 @@ def evaluated_refusal(words: list[str]) -> str | None:
     eval joins its operands with spaces and reads the result as a command, so
     `eval 'PATH[ 0 ]=y'` assigns PATH with the assignment quoted here, and
     `eval 'declare {PATH,x}=y'` hands declared_refusal() its operand. The text
-    is read for element assignments and its declaring builtins, and an `eval`
+    is read for element assignments, its declaring builtins and the builtins
+    builtin_assigned_environment() reads (`eval 'read PATH'`), and an `eval`
     inside it is read the same way.
     """
     if not words or bare(words[0]) != "eval":
@@ -3706,7 +3721,12 @@ def evaluated_refusal(words: list[str]) -> str | None:
                 [raws[i] for i in positions],
             )
             builtin = builtin_words(invocation)
-            reason = declared_refusal(builtin, invocation.raws[len(invocation.words) - len(builtin) :])
+            assigned = builtin_assigned_environment(builtin)
+            reason = (
+                builtin_assignment_reason(assigned)
+                if assigned is not None
+                else declared_refusal(builtin, invocation.raws[len(invocation.words) - len(builtin) :])
+            )
             if reason is not None:
                 return f"inside `eval`: {reason}"
             if builtin and bare(builtin[0]) == "eval":
@@ -4280,13 +4300,13 @@ def ansi_c_body(text: str, start: int) -> tuple[str, int]:
     return "".join(out), index + 1
 
 
-def shell_word(raw: str) -> list[tuple[str, bool]] | None:
+def shell_word(raw: str, keep_runtime: bool = False) -> list[tuple[str, bool]] | None:
     """A word as typed, read the way bash reads it before expansion: each
     character with whether it was quoted. Quote marks and escaping
     backslashes are removed, `$'...'` is decoded and `$"..."` is read as
     `"..."`. None when the word carries a `$` or a backtick that bash would
     expand at run time, which this scan cannot read and expands_at_runtime()
-    answers for."""
+    answers for; with `keep_runtime`, those are kept as characters instead."""
     chars: list[tuple[str, bool]] = []
     index = 0
     while index < len(raw):
@@ -4304,7 +4324,7 @@ def shell_word(raw: str) -> list[tuple[str, bool]] | None:
         elif char == '"':
             index += 1
             while index < len(raw) and raw[index] != '"':
-                if raw[index] in EXPANSION:
+                if raw[index] in EXPANSION and not keep_runtime:
                     return None
                 if raw[index] == "\\" and raw[index + 1 : index + 2] in ('"', "\\", "$", "`"):
                     index += 1
@@ -4314,7 +4334,7 @@ def shell_word(raw: str) -> list[tuple[str, bool]] | None:
         elif char == "\\":
             chars.append((raw[index + 1 : index + 2], True))
             index += 2
-        elif char in EXPANSION:
+        elif char in EXPANSION and not keep_runtime:
             return None
         else:
             chars.append((char, False))
@@ -4822,16 +4842,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         builtin = builtin_words(invocation)
         builtin_assigned = builtin_assigned_environment(builtin)
         if builtin_assigned is not None:
-            program, name, reach = builtin_assigned
-            return (
-                f"`{program}` assigns {name}, which {reach}. The builtin names the "
-                "variable as an operand rather than as a NAME=value word, and the new "
-                "value reaches every later command the same way -- HOME, PATH and the "
-                "GIT_CONFIG_* settings env are already exported -- so read, mapfile, "
-                "readarray, printf -v, wait -p, a for or select loop's name and getopts are "
-                "refused on these names wherever they are written; use another "
-                "variable name"
-            )
+            return builtin_assignment_reason(builtin_assigned)
         reason = declared_refusal(builtin, invocation.raws[len(invocation.words) - len(builtin) :])
         if reason is None:
             reason = evaluated_refusal(builtin)
