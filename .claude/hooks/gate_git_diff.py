@@ -1109,8 +1109,10 @@ ATTRIBUTE_DECLARERS = frozenset({"declare", "typeset", "local"})
 # fd=10. It starts a word, is unquoted, and stands right before the
 # operator; every operator bash takes there (`>`, `>>`, `<`, `<>`, `>|`,
 # `>&`, `<<`, `<<<`) opens with `<` or `>`. Read on the mask_quotes() copy,
-# so a quoted one, which bash takes as a plain word, is not (#990).
-DESCRIPTOR_VARIABLE = re.compile(r"(?<![^\s;&|()<>`])\{([A-Za-z_][A-Za-z0-9_]*)\}(?=[<>])")
+# so a quoted one, which bash takes as a plain word, is not (#990). bash
+# takes an array element there too, `{name[subscript]}`, so this matches up
+# to the name and descriptor_named_environment() reads what follows.
+DESCRIPTOR_VARIABLE = re.compile(r"(?<![^\s;&|()<>`])\{([A-Za-z_][A-Za-z0-9_]*)")
 
 
 # Both of bash's assignment operators, longest first. `+=` appends, and
@@ -3071,7 +3073,12 @@ def assigned_name(piece: str) -> str | None:
     name is taken from the text before the operator without asking whether
     bash would have honoured it. `env` reads the argv string it becomes as an
     assignment, which is the point.
+
+    An array element assignment names its array: `PATH[0]=x` makes PATH an
+    array whose first element bash searches for programs.
     """
+    if ARRAY_ELEMENT_ASSIGNMENT.match(piece):
+        return piece.partition("[")[0]
     for operator in ASSIGNMENT_OPERATORS:
         name, found, _ = piece.partition(operator)
         if found and name:
@@ -3494,8 +3501,25 @@ def descriptor_named_environment(command: str) -> tuple[str, str] | None:
     the call. The whole command is read, as the arithmetic readers read it.
     A `{HOME}>&-` only closes the descriptor HOME names, and is refused all
     the same, which only over-refuses.
+
+    An array element takes the number too: `{PATH[0]}>f` assigns PATH, and
+    bash evaluates the subscript as arithmetic, so `{a[HOME=7]}>f` assigns
+    HOME. The subscript is read from the command itself, not the masked
+    copy, since `{a["HOME=7"]}>f` does the same.
     """
-    names = (found[1] for found in DESCRIPTOR_VARIABLE.finditer(mask_quotes(command)))
+    masked = mask_quotes(command)
+    names: list[str] = []
+    for found in DESCRIPTOR_VARIABLE.finditer(masked):
+        spend()
+        end = found.end()
+        subscript = ""
+        if masked.startswith("[", end):
+            close = closing_index(command, end, "[", "]")
+            subscript = command[end + 1 : close]
+            end = close + 1
+        if masked.startswith(("}<", "}>"), end):
+            names.append(found[1])
+            names.extend(arithmetic_names(subscript))
     return refused_environment_name(names)
 
 
@@ -4518,9 +4542,11 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     if descriptor is not None:
         name, reach = descriptor
         return (
-            f"a `{{{name}}}>` redirection names {name}, which {reach}. bash opens the "
-            f"file and assigns the new descriptor's number to {name} -- `exec "
-            f"{{{name}}}>/dev/null` sets {name}=10 with no NAME=value word -- and the "
+            f"a `{{name}}>` redirection names {name}, which {reach}. bash opens the "
+            "file and assigns the new descriptor's number to the name in braces, and "
+            f"evaluates a subscript there as arithmetic -- `exec {{{name}}}>/dev/null` "
+            f"and `exec {{a[{name}=7]}}>/dev/null` each set {name} with no NAME=value "
+            "word -- and the "
             "new value reaches every later command, since HOME, PATH and the "
             "GIT_CONFIG_* settings env are already exported; give the descriptor "
             "another variable name"

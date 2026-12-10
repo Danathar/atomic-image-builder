@@ -774,6 +774,13 @@ REACH_CORPUS = (
     ("environment", ": {PATH}<<<x; git log -1", REFUSED, "the same behind another command and operator"),
     ("environment", "exec {fd}>/dev/null; git log -1", ALLOWED, "a descriptor variable git takes nothing from"),
     ("environment", "echo '{HOME}'>/dev/null; git log -1", ALLOWED, "a quoted {HOME} is a plain word to bash"),
+    ("environment", "exec {PATH[0]}>/dev/null; git log -1", REFUSED, "an array element as the descriptor variable"),
+    ("environment", "exec {a[HOME=7]}>/dev/null; git log -p", REFUSED, "its subscript is arithmetic"),
+    ("environment", 'exec {a["HOME=7"]}>/dev/null; git log -p', REFUSED, "the same with the subscript quoted"),
+    ("environment", "exec {fds[0]}>/dev/null; git log -1", ALLOWED, "an element of an array git takes nothing from"),
+    ("environment", "PATH[0]=10; git log -1", REFUSED, "an element assignment assigns its array"),
+    ("environment", "HOME[0]+=x; git log -p", REFUSED, "the same appended to"),
+    ("environment", "a[0]=1; git log -1", ALLOWED, "an element of an array git takes nothing from"),
     ("environment", "a[x=HOME=9]=1; git log -p", REFUSED, "an assignment's subscript is arithmetic"),
     ("environment", "a[ HOME++ ]+=1; git log -p", REFUSED, "a subscript with spaces, appended to"),
     ("environment", "a=([x=HOME=9]=1); git log -p", REFUSED, "a subscript in a compound assignment"),
@@ -3934,6 +3941,14 @@ class RefusalTests(unittest.TestCase):
         self.assertIsNone(name("echo x{HOME}>f ${HOME}>g"))
         self.assertIsNone(name("echo {HOME} >f"))
         self.assertIsNone(name("{ echo HOME; }>f"))
+        self.assertEqual(name("exec {PATH[0]}>f")[0], "PATH")
+        self.assertEqual(name("exec {a[HOME=7]}>f")[0], "HOME")
+        self.assertEqual(name("exec {a['HOME=7']}<f")[0], "HOME")
+        self.assertEqual(name("exec {a[b[0]=HOME=7]}>f")[0], "HOME")
+        self.assertIsNone(name("exec {fds[$HOME]}>f"))
+        self.assertIsNone(name("echo {a[HOME=7]} >f"))
+        self.assertIsNone(name("echo '{a[HOME=7]}>f'"))
+        self.assertIsNone(name("echo {a[HOME=7"))
 
     def test_a_builtin_evaluates_the_subscript_of_a_name_it_takes(self) -> None:
         def name(*words: str) -> str | None:

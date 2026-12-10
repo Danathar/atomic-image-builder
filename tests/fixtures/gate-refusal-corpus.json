@@ -1725,6 +1725,36 @@
       "why": "any command carries the descriptor variable and every redirection operator assigns it, so bash looks git up in a folder named after the descriptor's number"
     },
     {
+      "id": "path-descriptor-variable-element",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec {PATH[0]}>/dev/null; git log -1",
+      "why": "an array element takes the descriptor's number too, so PATH becomes that number"
+    },
+    {
+      "id": "home-descriptor-variable-subscript",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec {a[HOME=7]}>/dev/null; git log -p",
+      "why": "the subscript of a descriptor variable is arithmetic, so git reads 7/.gitconfig"
+    },
+    {
+      "id": "path-element-assignment",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "PATH[0]=10; git log -1",
+      "why": "assigning element 0 of PATH assigns PATH, so bash looks git up in the folder 10"
+    },
+    {
       "id": "config-reach-allow-descriptor-variable",
       "class": "configuration reach",
       "verdict": "allow",

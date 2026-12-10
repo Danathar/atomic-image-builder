@@ -369,7 +369,9 @@ in a folder named after a number
 ([#990](https://github.com/Danathar/atomic-image-builder/issues/990)). This
 repository's gate refuses a `{name}` word before a redirection operator when it
 names one of the refused names; one allow row keeps an ordinary descriptor
-variable (`exec {fd}>/dev/null;`) open.
+variable (`exec {fd}>/dev/null;`) open. An array element counts there as in an
+assignment: `exec {PATH[0]}>/dev/null;` and `PATH[0]=10;` both set `PATH`, and
+the subscript in `exec {a[HOME=7]}>/dev/null;` is arithmetic that sets `HOME`.
 
 More `configuration reach` rows reach the same names through other places bash
 evaluates arithmetic or follows a name ([#977](https://github.com/Danathar/atomic-image-builder/issues/977),
