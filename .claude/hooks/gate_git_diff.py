@@ -1084,12 +1084,12 @@ EXPANSION_PARAMETER = re.compile(r"[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!
 SUBSCRIPT_OPENING = re.compile(r"(?<![^\s;&|()<>`])(?:[A-Za-z_][A-Za-z0-9_]*)?\[")
 # A builtin's operand that names an array element, and its subscript.
 SUBSCRIPTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[(.*)\]", re.DOTALL)
-# A declare's operand that assigns an array element, and the array's name,
-# once the quotes and backslashes are gone.
-DECLARED_ELEMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\[.*\]\+?=", re.DOTALL)
+# A declaring builtin's operand that assigns a variable or an array element,
+# and its name, once the quotes, backslashes and braces are gone.
+DECLARED_ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[.*\])?\+?=", re.DOTALL)
 # The builtins that evaluate the subscript of any operand naming an element,
 # quoted or not, and those that do so only for the operand of -v.
-SUBSCRIPT_OPERAND_BUILTINS = frozenset({"declare", "typeset", "local", "read", "unset"})
+SUBSCRIPT_OPERAND_BUILTINS = frozenset({"declare", "typeset", "local", "read", "unset", "wait"})
 SUBSCRIPT_V_BUILTINS = frozenset({"printf", "test", "["})
 # The operators after `${name:` that make it a default, assignment,
 # alternative or error expansion rather than a substring.
@@ -3316,8 +3316,9 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
     that happens to be a refused name (`read -p PATH line`) is refused as
     well, which only over-refuses. `printf` is read for `-v NAME` and
     `-vNAME`, the one place bash reads -v; a loop for its name; `getopts`
-    for its second operand. A subscript (`PATH[0]`) assigns the variable
-    itself and is read without it.
+    for its second operand; `wait` for `-p NAME`, `-pNAME` and a cluster
+    ending in them (`-np NAME`), which takes a process number. A subscript
+    (`PATH[0]`) assigns the variable itself and is read without it.
     """
     words = [bare(word) for word in words]
     if not words:
@@ -3332,6 +3333,10 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
                 candidates.append(word)
     elif program == "printf" and rest and rest[0].startswith("-v"):
         candidates.append(rest[0][2:] or (rest[1] if len(rest) > 1 else ""))
+    elif program == "wait":
+        for word, following in zip(rest, [*rest[1:], ""]):
+            if word.startswith("-") and "p" in word:
+                candidates.append(word.partition("p")[2] or following)
     elif program in LOOP_ASSIGNERS and rest:
         candidates.append(rest[0])
     elif program == "getopts":
@@ -3434,6 +3439,22 @@ def closing_index(text: str, start: int, opening: str, closing: str) -> int:
     return len(text)
 
 
+def subscript_openings(command: str) -> Iterator[tuple[str, str, bool]]:
+    """(name, subscript, assigned) for every unquoted `name[` or `[` that
+    starts a word: the text up to the bracket that closes it, and whether
+    `=` or `+=` follows that bracket.
+    """
+    for opening in SUBSCRIPT_OPENING.finditer(mask_quotes(command)):
+        spend()
+        bracket = opening.end() - 1
+        close = closing_index(command, bracket, "[", "]")
+        yield (
+            command[opening.start() : bracket],
+            command[bracket + 1 : close],
+            command.startswith(ASSIGNMENT_OPERATORS, close + 1),
+        )
+
+
 def element_assignments(command: str) -> Iterator[tuple[str, str]]:
     """(name, subscript) for every unquoted subscripted assignment, `=` or
     `+=`; the name is empty for the `[i]=x` of `a=([i]=x)`.
@@ -3441,12 +3462,9 @@ def element_assignments(command: str) -> Iterator[tuple[str, str]]:
     The subscript is read to the bracket that closes it, so `a[ 0 ]=x`,
     `a[$((0))]=x` and `a[b[0]]=x`, which bash assigns, are found.
     """
-    for opening in SUBSCRIPT_OPENING.finditer(mask_quotes(command)):
-        spend()
-        bracket = opening.end() - 1
-        close = closing_index(command, bracket, "[", "]")
-        if command.startswith(ASSIGNMENT_OPERATORS, close + 1):
-            yield command[opening.start() : bracket], command[bracket + 1 : close]
+    for name, subscript, assigned in subscript_openings(command):
+        if assigned:
+            yield name, subscript
 
 
 def element_assigned_environment(command: str) -> tuple[str, str] | None:
@@ -3456,8 +3474,17 @@ def element_assigned_environment(command: str) -> tuple[str, str] | None:
     assigned_environment() reads one word, and a subscript with spaces,
     parens or brackets of its own (`PATH[ 0 ]=x`, `PATH[$((0))]=x`) leaves
     no word it can read the name from, so the command is read as text.
+
+    A `]` inside `$(...)` or backticks does not close a subscript to bash,
+    but does to closing_index(), so `PATH[$(: ])0]=x` shows no `=` after the
+    bracket found. A subscript holding a `$` or a backtick is therefore
+    refused for these names whatever follows it.
     """
-    return refused_environment_name(name for name, _ in element_assignments(command))
+    return refused_environment_name(
+        name
+        for name, subscript, assigned in subscript_openings(command)
+        if assigned or EXPANSION.intersection(subscript)
+    )
 
 
 def arithmetic_operands(command: str) -> Iterator[str]:
@@ -3583,20 +3610,41 @@ def builtin_subscript_environment(words: list[str]) -> tuple[str, str] | None:
     return refused_environment_name(names)
 
 
-def declared_element_environment(words: list[str]) -> tuple[str, str] | None:
-    """The REFUSED_ENVIRONMENT name a `declare`, `typeset` or `local` assigns
-    an element of, as (name, reach), or None.
+def declared_environment(words: list[str], raws: list[str]) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name a `declare`, `typeset`, `local`, `export`
+    or `readonly` assigns by an operand assigned_environment() cannot read,
+    as (name, reach), or None.
 
-    These read an operand as an assignment after its quotes are gone, so
-    `declare 'PATH[ 0 ]=x'` and `typeset PATH\\[b[0]]=x` assign PATH.
-    element_assignments() skips quoted text and assigned_environment() splits
-    the word at its spaces, so the whole dequoted operand is matched here.
+    These read an operand as an assignment after bash has expanded its braces
+    and removed its quotes, so `declare {PATH,x}=y` and
+    `declare 'PATH[ 0 ]=y'` assign PATH. Each operand is read as typed and
+    every word its braces make is matched whole. A `$` or a backtick is read
+    as a plain character, so that `{PATH,x}=$y` still shows its names.
     """
-    words = [bare(word) for word in words]
-    if not words or words[0] not in ATTRIBUTE_DECLARERS:
+    if not words or bare(words[0]) not in ATTRIBUTE_DECLARERS | EXPORT_FAMILY:
         return None
-    elements = (DECLARED_ELEMENT.match(word) for word in words[1:])
-    return refused_environment_name(element[1] for element in elements if element)
+    names: list[str] = []
+    for raw in raws[1:]:
+        chars = shell_word(raw)
+        if chars is None:
+            chars = shell_word(raw.replace("$", "_").replace("`", "_"))
+        for word in brace_expansions(chars):
+            assigned = DECLARED_ASSIGNMENT.match("".join(char for char, _ in word))
+            if assigned:
+                names.append(assigned[1])
+    return refused_environment_name(names)
+
+
+def evaluated_element_environment(words: list[str]) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name an `eval` assigns an element of, as
+    (name, reach), or None.
+
+    eval joins its operands with spaces and reads the result as a command, so
+    `eval 'PATH[ 0 ]=y'` assigns PATH with the assignment quoted here.
+    """
+    if not words or bare(words[0]) != "eval":
+        return None
+    return element_assigned_environment(" ".join(words[1:]))
 
 
 def arithmetic_names(text: str) -> list[str]:
@@ -4713,17 +4761,26 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "variable as an operand rather than as a NAME=value word, and the new "
                 "value reaches every later command the same way -- HOME, PATH and the "
                 "GIT_CONFIG_* settings env are already exported -- so read, mapfile, "
-                "readarray, printf -v, a for or select loop's name and getopts are "
+                "readarray, printf -v, wait -p, a for or select loop's name and getopts are "
                 "refused on these names wherever they are written; use another "
                 "variable name"
             )
-        declared = declared_element_environment(builtin)
+        declared = declared_environment(builtin, invocation.raws[len(invocation.words) - len(builtin) :])
         if declared is not None:
             name, reach = declared
             return (
-                f"`{builtin[0]}` assigns an element of {name}, which {reach}. It reads "
-                "its operand as an assignment after the quotes are gone, so "
-                f"`{builtin[0]} '{name}[ 0 ]=x'` assigns {name}; use another variable name"
+                f"`{builtin[0]}` assigns {name}, which {reach}. It reads its operand as "
+                "an assignment after bash has expanded braces and removed quotes, so "
+                f"`{builtin[0]} '{name}[ 0 ]=x'` and `{builtin[0]} {{{name},y}}=x` assign "
+                f"{name}; use another variable name"
+            )
+        evaluated = evaluated_element_environment(builtin)
+        if evaluated is not None:
+            name, reach = evaluated
+            return (
+                f"`eval` assigns an element of {name}, which {reach}. It reads its "
+                f"operands as a command, so `eval '{name}[ 0 ]=x'` assigns {name}; use "
+                "another variable name"
             )
         subscript = builtin_subscript_environment(builtin)
         if subscript is not None:
