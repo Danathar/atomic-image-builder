@@ -1087,6 +1087,8 @@ SUBSCRIPTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[(.*)\]", re.DOTALL)
 # A declaring builtin's operand that assigns a variable or an array element,
 # and its name, once the quotes, backslashes and braces are gone.
 DECLARED_ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[.*\])?\+?=", re.DOTALL)
+# A `{x..y}` or `{x..y..n}` brace range, which brace_expansions() leaves as typed.
+BRACE_RANGE = re.compile(r"\{(?:[-+]?[0-9]+|[A-Za-z])\.\.(?:[-+]?[0-9]+|[A-Za-z])(?:\.\.[-+]?[0-9]+)?\}")
 # The builtins that evaluate the subscript of any operand naming an element,
 # quoted or not, and those that do so only for the operand of -v.
 SUBSCRIPT_OPERAND_BUILTINS = frozenset({"declare", "typeset", "local", "read", "unset", "wait"})
@@ -3610,41 +3612,100 @@ def builtin_subscript_environment(words: list[str]) -> tuple[str, str] | None:
     return refused_environment_name(names)
 
 
-def declared_environment(words: list[str], raws: list[str]) -> tuple[str, str] | None:
-    """The REFUSED_ENVIRONMENT name a `declare`, `typeset`, `local`, `export`
-    or `readonly` assigns by an operand assigned_environment() cannot read,
-    as (name, reach), or None.
+def declared_refusal(words: list[str], raws: list[str]) -> str | None:
+    """Why a `declare`, `typeset`, `local`, `export` or `readonly` is refused
+    for an operand assigned_environment() cannot read, or None.
 
     These read an operand as an assignment after bash has expanded its braces
     and removed its quotes, so `declare {PATH,x}=y` and
     `declare 'PATH[ 0 ]=y'` assign PATH. Each operand is read as typed and
     every word its braces make is matched whole. A `$` or a backtick is read
     as a plain character, so that `{PATH,x}=$y` still shows its names.
+
+    A name this cannot spell out is refused: braces that make more than
+    MAX_SPELLED_WORDS words, or an unquoted `{x..y}` range before the `=`
+    (`declare P{A..A}TH=y`).
     """
     if not words or bare(words[0]) not in ATTRIBUTE_DECLARERS | EXPORT_FAMILY:
         return None
-    names: list[str] = []
+    program = bare(words[0])
     for raw in raws[1:]:
         chars = shell_word(raw)
         if chars is None:
             chars = shell_word(raw.replace("$", "_").replace("`", "_"))
-        for word in brace_expansions(chars):
-            assigned = DECLARED_ASSIGNMENT.match("".join(char for char, _ in word))
-            if assigned:
-                names.append(assigned[1])
-    return refused_environment_name(names)
+        expanded = brace_expansions(chars)
+        if len(expanded) > MAX_SPELLED_WORDS:
+            return (
+                f"`{program}` is given braces that make more than {MAX_SPELLED_WORDS} "
+                "words, so the names they assign cannot all be checked; write the "
+                "names out"
+            )
+        for word in expanded:
+            text = "".join(char for char, _ in word)
+            typed = "".join("_" if quoted else char for char, quoted in word)
+            if "=" in text and BRACE_RANGE.search(typed[: text.index("=")]):
+                return (
+                    f"`{program}` is given a `{{x..y}}` range in the name it assigns, "
+                    "which cannot be checked; write the name out"
+                )
+            assigned = DECLARED_ASSIGNMENT.match(text)
+            found = refused_environment_name([assigned[1]]) if assigned else None
+            if found is not None:
+                name, reach = found
+                return (
+                    f"`{program}` assigns {name}, which {reach}. It reads its operand as "
+                    "an assignment after bash has expanded braces and removed quotes, so "
+                    f"`{program} '{name}[ 0 ]=x'` and `{program} {{{name},y}}=x` assign "
+                    f"{name}; use another variable name"
+                )
+    return None
 
 
-def evaluated_element_environment(words: list[str]) -> tuple[str, str] | None:
-    """The REFUSED_ENVIRONMENT name an `eval` assigns an element of, as
-    (name, reach), or None.
+def evaluated_refusal(words: list[str]) -> str | None:
+    """Why an `eval` is refused for what it assigns, or None.
 
     eval joins its operands with spaces and reads the result as a command, so
-    `eval 'PATH[ 0 ]=y'` assigns PATH with the assignment quoted here.
+    `eval 'PATH[ 0 ]=y'` assigns PATH with the assignment quoted here, and
+    `eval 'declare {PATH,x}=y'` hands declared_refusal() its operand. The text
+    is read for element assignments and its declaring builtins, and an `eval`
+    inside it is read the same way.
     """
     if not words or bare(words[0]) != "eval":
         return None
-    return element_assigned_environment(" ".join(words[1:]))
+    pending = [" ".join(words[1:])]
+    while pending:
+        spend()
+        text = pending.pop()
+        found = element_assigned_environment(text)
+        if found is not None:
+            name, reach = found
+            return (
+                f"`eval` assigns an element of {name}, which {reach}. It reads its "
+                f"operands as a command, so `eval '{name}[ 0 ]=x'` assigns {name}; use "
+                "another variable name"
+            )
+        try:
+            text = join_continuations(strip_comments(text))
+            tokens = tokenize(text)
+            masked = tokenize(mask_quotes_stripped(text))
+            raws = raw_words(text)
+            if not len(tokens) == len(masked) == len(raws):
+                raise ValueError("the words of the eval text cannot be matched")
+        except ValueError:
+            continue  # no words to read; the element check above has run
+        for positions in segment_positions(tokens, masked):
+            invocation = command_words(
+                [tokens[i] for i in positions],
+                [masked[i] for i in positions],
+                [raws[i] for i in positions],
+            )
+            builtin = builtin_words(invocation)
+            reason = declared_refusal(builtin, invocation.raws[len(invocation.words) - len(builtin) :])
+            if reason is not None:
+                return f"inside `eval`: {reason}"
+            if builtin and bare(builtin[0]) == "eval":
+                pending.append(" ".join(builtin[1:]))
+    return None
 
 
 def arithmetic_names(text: str) -> list[str]:
@@ -4765,23 +4826,11 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "refused on these names wherever they are written; use another "
                 "variable name"
             )
-        declared = declared_environment(builtin, invocation.raws[len(invocation.words) - len(builtin) :])
-        if declared is not None:
-            name, reach = declared
-            return (
-                f"`{builtin[0]}` assigns {name}, which {reach}. It reads its operand as "
-                "an assignment after bash has expanded braces and removed quotes, so "
-                f"`{builtin[0]} '{name}[ 0 ]=x'` and `{builtin[0]} {{{name},y}}=x` assign "
-                f"{name}; use another variable name"
-            )
-        evaluated = evaluated_element_environment(builtin)
-        if evaluated is not None:
-            name, reach = evaluated
-            return (
-                f"`eval` assigns an element of {name}, which {reach}. It reads its "
-                f"operands as a command, so `eval '{name}[ 0 ]=x'` assigns {name}; use "
-                "another variable name"
-            )
+        reason = declared_refusal(builtin, invocation.raws[len(invocation.words) - len(builtin) :])
+        if reason is None:
+            reason = evaluated_refusal(builtin)
+        if reason is not None:
+            return reason
         subscript = builtin_subscript_environment(builtin)
         if subscript is not None:
             name, reach = subscript

@@ -397,8 +397,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   these names that holds a `$` or a backtick is refused even where no `=`
   can be found after it (`PATH[$(: ])0]=x`). The operands of `declare`,
   `typeset`, `local`, `export` and `readonly` are also read with their comma
-  braces expanded (`declare {PATH,x}=y`), and `wait -p NAME` is refused as an
-  assignment to the name.
+  braces expanded (`declare {PATH,x}=y`), and are refused where the braces make
+  more than 32 words or hold a `{x..y}` range before the `=`. The same reading
+  applies to those builtins inside the text `eval` runs
+  (`eval 'declare {PATH,x}=y'`). `wait -p NAME` is refused as an assignment to
+  the name.
   Every command of the string is checked, not only the first:
   `git status && git diff /dev/null ./.env` is refused for its second
   command, and a newline separates commands as `;` does. A shell keyword
