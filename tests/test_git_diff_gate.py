@@ -822,6 +822,10 @@ REACH_CORPUS = (
     ("environment", 'eval "eval \'declare {PATH,yy}=.\'"; git log -1', REFUSED, 'an eval inside an eval'),
     ("environment", "eval 'declare {aa,bb}=.'; git log -1", ALLOWED, 'eval of a declare naming nothing git takes'),
     ("environment", """eval 'echo "'; git log -1""", ALLOWED, 'eval text with no words to read assigns nothing'),
+    ("environment", 'declare {v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13,v14,v15,v16,v17,v18,v19,v20,v21,v22,v23,v24,v25,v26,v27,v28,v29,v30,v31}=.; git log -1', ALLOWED, 'braces making as many words as are read'),
+    ("environment", """eval "declare '{PATH,yy}=.'"; git log -1""", ALLOWED, 'braces quoted inside eval do not expand'),
+    ("environment", """eval "eval 'declare {PATH,yy}=.'; eval 'echo \\"'"; git log -1""", REFUSED, 'unreadable eval text does not end the reading of the rest'),
+    ("environment", ': & wait -n HOME; git log -p', ALLOWED, 'wait without -p assigns nothing'),
     ("environment", ': & wait -n -p HOME; git log -p', REFUSED, 'wait -p assigns the name a process number'),
     ("environment", ': & wait -fnpPATH; git log -1', REFUSED, 'the same attached to a cluster of options'),
     ("environment", ": & wait -n -p 'a[HOME=1]'; git log -p", REFUSED, 'wait -p evaluates a subscript'),
@@ -3918,6 +3922,17 @@ class RefusalTests(unittest.TestCase):
             [("a", "i"), ("b", " j "), ("", "k")],
         )
         self.assertIsNone(gate.element_assigned_environment("ls PATH[ 0 ]; echo 'HOME[0]=x'"))
+
+    def test_a_declaration_refusal_names_the_builtin_that_assigns(self) -> None:
+        reason = gate.declared_refusal(["declare", "-x", "{PATH,y}=."], ["declare", "-x", "{PATH,y}=."])
+        self.assertIsNotNone(reason)
+        self.assertTrue(reason.startswith("`declare` assigns PATH,"), reason)
+
+    def test_eval_text_whose_words_cannot_be_matched_is_not_read_for_declarations(self) -> None:
+        words = ["eval", "declare {PATH,y}=."]
+        self.assertIsNotNone(gate.evaluated_refusal(words))
+        with mock.patch.object(gate, "raw_words", return_value=[]):
+            self.assertIsNone(gate.evaluated_refusal(words))
 
     def test_arithmetic_operands_are_the_substrings_and_subscripts(self) -> None:
         # #977: `${x:HOME=1}`, `${x:0:HOME=1}` and `a[HOME=1]=x` assign HOME.

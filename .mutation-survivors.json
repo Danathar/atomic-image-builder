@@ -61,6 +61,13 @@
       "operator": "core/NumberReplacer",
       "line": "names.extend(subscript_names(word[2:]))",
       "reason": "In builtin_subscript_environment() the surviving variant is word[1:], which reads `-va[x]` as `va[x]`. The subscript is the same either way, and the leading v only makes an element name out of a word that was not one, such as `-v[x]` or `-v1[x]`, so the variant can refuse more but never less; word[3:], which cuts into the name, is killed."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "for raw in raws[1:]:",
+      "function": "declared_refusal",
+      "reason": "Reading from raws[0] as well only adds the builtin's own name, which holds no brace and no =, so it can neither be refused nor change what the operands give. Skipping the first operand instead is killed by the declare rows."
     }
   ]
 }
