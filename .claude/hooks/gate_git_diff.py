@@ -3661,6 +3661,12 @@ def declared_refusal(words: list[str], raws: list[str]) -> str | None:
     return None
 
 
+def eval_text(words: list[str]) -> str:
+    """The command text an `eval` runs: its operands joined by spaces, less
+    the `--` that may end its options."""
+    return " ".join(words[2:] if words[1:2] == ["--"] else words[1:])
+
+
 def evaluated_refusal(words: list[str]) -> str | None:
     """Why an `eval` is refused for what it assigns, or None.
 
@@ -3672,7 +3678,7 @@ def evaluated_refusal(words: list[str]) -> str | None:
     """
     if not words or bare(words[0]) != "eval":
         return None
-    pending = [" ".join(words[1:])]
+    pending = [eval_text(words)]
     while pending:
         spend()
         text = pending.pop()
@@ -3704,7 +3710,7 @@ def evaluated_refusal(words: list[str]) -> str | None:
             if reason is not None:
                 return f"inside `eval`: {reason}"
             if builtin and bare(builtin[0]) == "eval":
-                pending.append(" ".join(builtin[1:]))
+                pending.append(eval_text(builtin))
     return None
 
 
