@@ -17,6 +17,7 @@ __pycache__/
 .venv/
 .coverage
 .coverage.*
+coverage.json
 htmlcov/
 unit-coverage/
 e2e-coverage/
