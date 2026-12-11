@@ -415,20 +415,24 @@ still apply to the pull request; this section only removes the question.
   refuse everything it refused before except that case, a test must show it
   still refuses the rest, and the hive's review must approve. Say in the pull
   request what was narrowed and why. This does not cover a check that guards
-  secrets, signing keys, permissions or the agents' own safety rules (the
-  command-refusal list, hooks, `.claude/settings.json`), turning a check off,
-  or adding an exception or allow-list entry: those still go to the owner.
+  secrets, signing keys, permissions, the agents' own safety rules (the
+  command-refusal list, hooks, `.claude/settings.json`), or anything this
+  file or the security docs say must not be loosened or weakened (a hard
+  rule, a fail-safe, the image's security model). Nor does it cover turning
+  a check off or adding an exception or allow-list entry: those still go to
+  the owner.
 - **Waiting for the next scheduled run.** When the fix for a failing
   scheduled or nightly run has merged and only the next scheduled run can
-  show it works, leave the issue for that run: it closes itself when the run
-  passes. Do not ask the owner to run the workflow by hand or to approve the
-  wait. If that run fails again, treat it as a new failure.
+  show it works, leave the issue open for that run. Do not ask the owner to
+  run the workflow by hand or to approve the wait. When the run passes,
+  close the issue with a link to the green run, unless the workflow already
+  closed it. If the run fails again, keep working the same issue.
 - **Version bump for a scheduled release.** In a repository whose release
   runs on a schedule, when user-facing fixes have merged since the last
-  release and CI on the default branch is green, open and merge the
-  version-bump pull request before the release run, so the release
-  publishes on its own. A major version, a breaking change, or anything
-  about licensing still goes to the owner.
+  release and CI on the default branch is green, open the version-bump
+  pull request before the release run and let it merge like any other pull
+  request, so the release publishes on its own. A major version, a breaking
+  change, or anything about licensing still goes to the owner.
 - **Syncing the shared command-refusal list.** Whenever the nightly check
   flags a stale copy of `tests/fixtures/gate-refusal-corpus.json` or
   `.claude/hooks/shell-reader.mjs` in a sibling repository, file the sync
