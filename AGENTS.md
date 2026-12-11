@@ -307,8 +307,10 @@ Also run the checks relevant to changed files:
 - A local `podman build` and `podman run --rm <image> --version` only after the
   user approves the resource-consuming build.
 
-Do not weaken or delete tests to obtain a pass. Report skipped checks, missing
-tools, inaccessible logs, network failures, and sandbox limitations explicitly.
+Do not weaken or delete tests to obtain a pass, except as "Narrowing a check
+so a fix can land" under "Owner's standing decisions" allows. Report skipped
+checks, missing tools, inaccessible logs, network failures, and sandbox
+limitations explicitly.
 A sandbox permission error is not evidence that the host or code is broken.
 
 ## Review, CI, and publication
