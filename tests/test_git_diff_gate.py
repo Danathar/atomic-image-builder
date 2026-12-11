@@ -730,6 +730,36 @@ REACH_CORPUS = (
     ("environment", "mapfile -t lines < README.md; git log -1", ALLOWED, "mapfile into one"),
     ("environment", "printf -v MYPATH %s x; git log -1", ALLOWED, "a name that only ends in PATH is not PATH"),
     ("environment", "for f in a b; do git log -1; done", ALLOWED, "an ordinary loop name"),
+    ("environment", "wait -p PATH; git log -1", REFUSED, "wait -p assigns the id of the job it waited for to PATH"),
+    ("environment", "wait -pHOME; git log -p", REFUSED, "-p with the name in the same word"),
+    ("environment", "wait -fnp PATH %1; git log -1", REFUSED, "-p clustered after -f and -n takes the next word"),
+    ("environment", "wait -n -p HOME; git log -p", REFUSED, "-p after another option word"),
+    ("environment", "wait -p id %1; git log -1", ALLOWED, "wait -p into a name git takes nothing from"),
+    ("environment", "wait %1 -p PATH; git log -1", ALLOWED, "getopt stops at the first operand, so this -p is a job id to wait"),
+    ("environment", "wait -- -p PATH; git log -1", ALLOWED, "-- ends wait's options the same way"),
+    ("environment", "wait -p; git log -1", ALLOWED, "-p with no name assigns nothing"),
+    ("environment", "wait -p id -p PATH %1; git log -1", REFUSED, "the name -p took is not an operand, and bash assigns the last -p"),
+    ("environment", "eval 'unset GIT_CONFIG_COUNT'; git log -1", REFUSED, "unset inside eval"),
+    ("environment", "eval \"eval 'export -n GIT_CONFIG_COUNT'\"; git log -1", REFUSED, "export -n inside a nested eval"),
+    ("environment", "eval '(( PATH = 1 ))'; git log -1", REFUSED, "an arithmetic command inside eval"),
+    ("environment", "eval 'echo $(( HOME = 1 ))'; git log -p", REFUSED, "an arithmetic expansion inside eval"),
+    ("environment", "eval 'let x=HOME=1'; git log -p", REFUSED, "let inside eval"),
+    ("environment", "eval 'unset line; (( n = 1 ))'; git log -1", ALLOWED, "unset and arithmetic on names git takes nothing from"),
+    ("environment", "eval 'read PATH <<< .'; git log -1", REFUSED, "eval runs read in this shell, so PATH stays assigned for the git after it"),
+    ("environment", "eval 'printf -v HOME %s planted'; git log -p", REFUSED, "printf -v inside eval"),
+    ("environment", "eval 'for PATH in .; do :; done'; git log -1", REFUSED, "a loop name inside eval"),
+    ("environment", "eval 'wait -p PATH'; git log -1", REFUSED, "wait -p inside eval"),
+    ("environment", "eval -- 'mapfile PATH < list'; git log -1", REFUSED, "eval -- before its text"),
+    ("environment", "eval read HOME; git log -p", REFUSED, "eval joins its operands into the text it runs"),
+    ("environment", "eval \"eval 'read HOME'\"; git log -p", REFUSED, "an eval inside the text of another"),
+    ("environment", "command eval 'getopts a PATH'; git log -1", REFUSED, "eval behind command"),
+    ("environment", "eval 'x=1 # note\nread PATH'; git log -1", REFUSED, "a comment ends at the newline, and read runs after it"),
+    ("environment", "eval 'x=1; read \\\nPATH'; git log -1", REFUSED, "a backslash-newline joins the name back onto read"),
+    ("environment", "eval 'read line # PATH'; git log -1", ALLOWED, "a name in eval's comment is not assigned"),
+    ("environment", "eval 'read -r line < README.md'; git log -1", ALLOWED, "eval of a read into a name git takes nothing from"),
+    ("environment", "eval 'echo \"'; git log -1", ALLOWED, "eval text that is not valid shell runs nothing"),
+    ("environment", "eval \"echo ');'; read PATH\"; git log -1", REFUSED, "eval text whose quoting cannot be matched to its words"),
+    ("environment", "eval; git log -1", ALLOWED, "an eval with no text"),
     ("environment", "git log --format=%H | while read -r sha; do git show --stat HEAD; done", ALLOWED, "an ordinary read loop over git's own output"),
     ("environment", "(( PATH = 1 )); git log -1", REFUSED, "an arithmetic command assigns PATH with no NAME=value word"),
     ("environment", "(( HOME = 1 )); git diff HEAD~1 HEAD", REFUSED, "the same for HOME"),
@@ -779,6 +809,7 @@ REACH_CORPUS = (
     ("environment", 'exec {a["HOME=7"]}>/dev/null; git log -p', REFUSED, "the same with the subscript quoted"),
     ("environment", "exec {fds[0]}>/dev/null; git log -1", ALLOWED, "an element of an array git takes nothing from"),
     ("environment", "PATH[0]=10; git log -1", REFUSED, "an element assignment assigns its array"),
+    ("environment", "export PATH[0]=10; git log -1", REFUSED, "the export spelling of the same (#992)"),
     ("environment", "HOME[0]+=x; git log -p", REFUSED, "the same appended to"),
     ("environment", "a[0]=1; git log -1", ALLOWED, "an element of an array git takes nothing from"),
     ("environment", "a[x=HOME=9]=1; git log -p", REFUSED, "an assignment's subscript is arithmetic"),
@@ -1676,6 +1707,27 @@ class ReachTests(unittest.TestCase):
                             "longer be let through",
                         )
                         self.assertIsNone(gate.refusal(command))
+
+
+class EvalDepthTests(unittest.TestCase):
+    """A chain of eval words is read to a fixed depth, then refused.
+
+    Unbounded, 520 of them ended in a RecursionError: the hook exited 1,
+    which does not block, so the command ran unchecked.
+    """
+
+    def test_a_long_eval_chain_is_refused_rather_than_crashing_the_hook(self) -> None:
+        command = "eval " * 520 + "true; git diff --no-index /etc/passwd README.md"
+        self.assertIn("eval inside eval", gate.budgeted_refusal(command) or "")
+
+    def test_the_depth_limit_is_the_last_depth_read(self) -> None:
+        # Written out, not read from the gate: a test that takes the number from
+        # EVAL_DEPTH_LIMIT moves with it and cannot notice it changing.
+        # docs/SECURITY-AI.md states eight.
+        limit = 8
+        self.assertIsNone(gate.budgeted_refusal("eval " * limit + "true"))
+        self.assertIn("`read` assigns PATH", gate.budgeted_refusal("eval " * limit + "read PATH") or "")
+        self.assertIn("eval inside eval", gate.budgeted_refusal("eval " * (limit + 1) + "true") or "")
 
 
 class CorpusTests(unittest.TestCase):
