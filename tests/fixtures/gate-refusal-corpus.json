@@ -1565,6 +1565,36 @@
       "why": "getopts stores into the name it is given, ? once no option is left, so bash looks git up in a folder named ? a branch can commit"
     },
     {
+      "id": "path-wait-p",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "wait -p PATH; git log -1",
+      "why": "wait -p unsets its name before it assigns it and with no job leaves it unset, so bash looks git up in the current folder, where a branch can commit a file named git"
+    },
+    {
+      "id": "home-wait-n-p",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "wait -n -p HOME; git log -p",
+      "why": "-p after another option still takes HOME, which wait unsets, so git runs without the global configuration the user set"
+    },
+    {
+      "id": "path-wait-fnp-clustered",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "wait -fnp PATH; git log -1",
+      "why": "-p clustered after -f and -n takes the next word the same way, so PATH is unset and bash looks git up in the current folder"
+    },
+    {
       "id": "settings-env-read",
       "class": "configuration reach",
       "verdict": "refuse",

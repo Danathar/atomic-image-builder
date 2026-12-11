@@ -341,10 +341,14 @@ Bash builtins also assign a variable named as an operand, with no
 `NAME=value` word in the command: `read -r HOME <<< planted;`, `printf -v
 HOME %s planted;`, `for HOME in planted; do git diff HEAD~1 HEAD; done`,
 `mapfile -t PATH < list;`, `getopts ab PATH;` and `read GIT_CONFIG_VALUE_0 <<<
-all;` each change an exported variable the next git reads. This repository's gate refuses
-`read`, `mapfile`, `readarray`, `printf -v`, a `for` or `select` loop's name
-and `getopts` on any name it refuses as an assignment; one allow row keeps
-`read` into an ordinary name open.
+all;` each change an exported variable the next git reads. `wait -p NAME` is
+another: bash unsets `NAME` and then stores the id of the job it waited for, so
+`wait -p PATH;`, `wait -fnp PATH;` and `wait -n -p HOME;` change what the next
+git sees even with no job to wait for
+([#998](https://github.com/Danathar/atomic-image-builder/issues/998)). This
+repository's gate refuses `read`, `mapfile`, `readarray`, `printf -v`, a `for`
+or `select` loop's name, `getopts` and `wait -p` on any name it refuses as an
+assignment; one allow row keeps `read` into an ordinary name open.
 The same goes for a `declare`, `typeset`, `local` or `readonly` operand that
 names `PATH` (`declare PATH=planted:$PATH;`), and for `let`, which assigns the
 name on the left of its expression and keeps its export: `let PATH=1;` makes
