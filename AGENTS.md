@@ -418,6 +418,17 @@ still apply to the pull request; this section only removes the question.
   secrets, signing keys, permissions or the agents' own safety rules (the
   command-refusal list, hooks, `.claude/settings.json`), turning a check off,
   or adding an exception or allow-list entry: those still go to the owner.
+- **Waiting for the next scheduled run.** When the fix for a failing
+  scheduled or nightly run has merged and only the next scheduled run can
+  show it works, leave the issue for that run: it closes itself when the run
+  passes. Do not ask the owner to run the workflow by hand or to approve the
+  wait. If that run fails again, treat it as a new failure.
+- **Version bump for a scheduled release.** In a repository whose release
+  runs on a schedule, when user-facing fixes have merged since the last
+  release and CI on the default branch is green, open and merge the
+  version-bump pull request before the release run, so the release
+  publishes on its own. A major version, a breaking change, or anything
+  about licensing still goes to the owner.
 - **Syncing the shared command-refusal list.** Whenever the nightly check
   flags a stale copy of `tests/fixtures/gate-refusal-corpus.json` or
   `.claude/hooks/shell-reader.mjs` in a sibling repository, file the sync
@@ -439,4 +450,5 @@ Always ask the owner first for:
 - upstream syncs or updates that are a major release or marked breaking
   (`!`), except a major update another repository already runs (see
   "Routine updates");
-- publishing a release, and anything about licensing.
+- publishing a release outside the schedule (see "Version bump for a
+  scheduled release" above), and anything about licensing.
