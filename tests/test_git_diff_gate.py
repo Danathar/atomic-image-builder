@@ -1720,7 +1720,10 @@ class EvalDepthTests(unittest.TestCase):
         self.assertIn("eval inside eval", gate.budgeted_refusal(command) or "")
 
     def test_the_depth_limit_is_the_last_depth_read(self) -> None:
-        limit = gate.EVAL_DEPTH_LIMIT
+        # Written out, not read from the gate: a test that takes the number from
+        # EVAL_DEPTH_LIMIT moves with it and cannot notice it changing.
+        # docs/SECURITY-AI.md states eight.
+        limit = 8
         self.assertIsNone(gate.budgeted_refusal("eval " * limit + "true"))
         self.assertIn("`read` assigns PATH", gate.budgeted_refusal("eval " * limit + "read PATH") or "")
         self.assertIn("eval inside eval", gate.budgeted_refusal("eval " * (limit + 1) + "true") or "")
