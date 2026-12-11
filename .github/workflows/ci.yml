@@ -202,6 +202,32 @@ jobs:
           include-hidden-files: true
           retention-days: 30
 
+      # Everything above runs on 3.10, the oldest Python the tool supports.
+      # Users mostly run a newer one: the Homebrew formula depends on
+      # python@3.13, and the published image installs Fedora 44's python3,
+      # which is 3.14. So the same unit suite runs on both, with the binaries
+      # installed above still on PATH. Last in the job, because this changes
+      # what `python3` means for any step after it.
+      - name: Set up newer Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: |
+            3.13
+            3.14
+
+      # Each turn puts its own interpreter first on PATH. setup-python leaves
+      # `python3` meaning 3.14, so a test that starts `python3` would otherwise
+      # run 3.14 inside the 3.13 pass. `command -v` is on its own line so a
+      # missing interpreter fails the step instead of falling through to
+      # whichever `python3` comes next.
+      - name: Check the unit suite on newer Python
+        run: |
+          set -euo pipefail
+          for version in 3.13 3.14; do
+            interpreter="$(command -v "python$version")"
+            PATH="${interpreter%/*}:$PATH" python3 -m unittest discover -s tests
+          done
+
   # Line coverage says a line ran; this says whether a test would notice it
   # breaking. mutation_check.py mutates only the lines the pull request
   # changes in the modules of its TARGETS table and runs the tests that

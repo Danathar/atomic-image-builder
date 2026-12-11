@@ -93,6 +93,10 @@ CI_OTHER_STEPS = {
     # bashcov runs each harness, and a failing case fails the step.
     "Test shell entrypoints with coverage": ("contrib-aib", "entrypoint"),
     "Upload shell entrypoint coverage": (),
+    "Set up newer Python": (),
+    # The unit suite again on 3.13 and 3.14. The intake runs it on 3.10 only,
+    # so a failure specific to a newer Python is a CI failure only.
+    "Check the unit suite on newer Python": (),
 }
 
 # A harness the table runs by path. Stubbed inside the checkout rather than on
