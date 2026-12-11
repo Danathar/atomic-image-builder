@@ -412,17 +412,18 @@ still apply to the pull request; this section only removes the question.
   the cause is in this repository (a script, a test, a pin, a timeout), fix
   it. File for the owner only when the fix needs something in the list below.
 - **Narrowing a check so a fix can land.** A bug fix that cannot land without
-  narrowing an existing check (a test, a policy pattern, a lint rule) so it
-  lets through the one case the fix needs. The narrowed check must still
-  refuse everything it refused before except that case, a test must show it
-  still refuses the rest, and the hive's review must approve. Say in the pull
-  request what was narrowed and why. This does not cover a check that guards
-  secrets, signing keys, permissions, the agents' own safety rules (the
-  command-refusal list, hooks, `.claude/settings.json`), or anything this
-  file or the security docs say must not be loosened or weakened (a hard
-  rule, a fail-safe, the image's security model). Nor does it cover turning
-  a check off or adding an exception or allow-list entry: those still go to
-  the owner.
+  narrowing an existing check (a test, a policy pattern, a lint rule): changing
+  the check's own condition (a pattern, match or threshold) so it stops refusing
+  what the fix needs, without naming that input. The narrowed check must still
+  refuse everything else it refused before, a test must show it still refuses
+  the rest, and the hive's review must approve. A change that names one file,
+  path, ID, string or test case to skip is an exception, not narrowing. Say in
+  the pull request what was narrowed and why. This does not cover a check that
+  guards secrets, signing keys, permissions, the agents' own safety rules (the
+  command-refusal list, hooks, `.claude/settings.json`), or anything this file
+  or the security docs say must not be loosened or weakened (a hard rule, a
+  fail-safe, the image's security model). Nor does it cover turning a check off
+  or adding an exception or allow-list entry: those still go to the owner.
 - **Waiting for the next scheduled run.** When the fix for a failing
   scheduled or nightly run has merged and only the next scheduled run can
   show it works, leave the issue open for that run. Do not ask the owner to
