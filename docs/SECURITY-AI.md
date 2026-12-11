@@ -393,8 +393,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   (`PATH[0]=x`) is refused as an assignment to the array.
   The text an `eval` runs is checked too, for taking the variables away,
   the builtins above, `let`, and arithmetic (`eval 'read PATH <<< .'`,
-  `eval 'unset GIT_CONFIG_COUNT'`, `eval '(( PATH = 1 ))'`). More than
-  eight evals inside one another is refused.
+  `eval 'unset GIT_CONFIG_COUNT'`, `eval '(( PATH = 1 ))'`). An array
+  subscript in a builtin's operand is not read inside `eval`
+  (`eval 'read a[HOME=1]'` is not refused). Text whose quoting cannot be
+  matched to its words is refused, as is more than eight evals inside one
+  another.
   Every command of the string is checked, not only the first:
   `git status && git diff /dev/null ./.env` is refused for its second
   command, and a newline separates commands as `;` does. A shell keyword

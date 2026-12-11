@@ -2129,7 +2129,8 @@ def after_redirection(segment: list[str], index: int) -> int:
 
 
 class OverBudget(Exception):
-    """Raised when reading a command outlasts REFUSAL_BUDGET_SECONDS."""
+    """Raised when reading a command outlasts REFUSAL_BUDGET_SECONDS, or
+    goes past EVAL_DEPTH_LIMIT evals; the message is the refusal."""
 
 
 def spend() -> None:
@@ -3375,8 +3376,11 @@ def evaluated_commands(
     stays that way for the commands after it. bash joins eval's operands
     with spaces and reads the result as a command line, comments and
     backslash-newlines included, so the text is read here the way
-    typed_refusal() reads a command. Text that is not valid shell runs
-    nothing and is left alone. Past EVAL_DEPTH_LIMIT the command is refused.
+    typed_refusal() reads a command. Text that does not split into words is
+    not valid shell, runs nothing and is left alone. Text whose masked copy
+    splits into a different number of words is yielded with no invocations,
+    for typed_refusal() to refuse. Past EVAL_DEPTH_LIMIT the command is
+    refused.
     """
     # Only the name is read bare: stripping an operand would take the parens
     # off `eval '(( PATH = 1 ))'` and leave no arithmetic to read.
@@ -3393,11 +3397,12 @@ def evaluated_commands(
         text = join_continuations(strip_comments(" ".join(rest)))
         tokens = tokenize(text)
         masked = tokenize(mask_quotes_stripped(text))
+        positioned = segment_positions(tokens, masked) if len(tokens) == len(masked) else []
         invocations = [
             command_words(
                 [tokens[index] for index in positions], [masked[index] for index in positions]
             )
-            for positions in segment_positions(tokens, masked)
+            for positions in positioned
         ]
     except ValueError:
         return
@@ -4720,6 +4725,11 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         builtin = builtin_words(invocation)
         ran = [invocation]
         for text, inner_tokens, inner_masked, inner in evaluated_commands(builtin):
+            if len(inner_tokens) != len(inner_masked):
+                return (
+                    "the quoting in the text an eval runs cannot be matched to its words, "
+                    "so what that text assigns or unsets cannot be checked"
+                )
             arithmetic = arithmetic_named_environment(
                 inner_tokens, inner_masked
             ) or expansion_named_environment(text)

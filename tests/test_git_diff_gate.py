@@ -758,6 +758,7 @@ REACH_CORPUS = (
     ("environment", "eval 'read line # PATH'; git log -1", ALLOWED, "a name in eval's comment is not assigned"),
     ("environment", "eval 'read -r line < README.md'; git log -1", ALLOWED, "eval of a read into a name git takes nothing from"),
     ("environment", "eval 'echo \"'; git log -1", ALLOWED, "eval text that is not valid shell runs nothing"),
+    ("environment", "eval \"echo ');'; read PATH\"; git log -1", REFUSED, "eval text whose quoting cannot be matched to its words"),
     ("environment", "eval; git log -1", ALLOWED, "an eval with no text"),
     ("environment", "git log --format=%H | while read -r sha; do git show --stat HEAD; done", ALLOWED, "an ordinary read loop over git's own output"),
     ("environment", "(( PATH = 1 )); git log -1", REFUSED, "an arithmetic command assigns PATH with no NAME=value word"),
