@@ -367,7 +367,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `.gitconfig` or a program named git. The builtins that assign a name with
   no `NAME=value` word are read for every name of the family: `read`,
   `mapfile` and `readarray`, `printf -v`, the name of a `for` or `select`
-  loop, `getopts`, and an arithmetic command or expansion such as
+  loop, `getopts`, `wait -p`, each of these in the text an `eval` runs
+  (`eval 'read PATH <<< .'`), and an arithmetic command or expansion such as
   `(( PATH = 1 ))`, which is refused whenever it names one. The other
   places bash reads arithmetic are read the same way: the operands of
   `let` (`let x=HOME=1`), the offset and length of a substring

@@ -1054,7 +1054,8 @@ UNEXPORT_FAMILY = frozenset({"declare", "typeset"})
 
 # The builtins that assign a variable named as an operand rather than as a
 # NAME=value word: `read NAME`, `mapfile`/`readarray NAME`, `printf -v NAME`,
-# the name of a `for`/`select` loop, and `getopts OPTSTRING NAME`. When the
+# the name of a `for`/`select` loop, `getopts OPTSTRING NAME` and
+# `wait -p NAME`, also in the text an `eval` runs. When the
 # name is one bash already exports (HOME, PATH, the GIT_CONFIG_* settings
 # env), the new value reaches every later command, git included, exactly as
 # `HOME=planted;` does. See builtin_assigned_environment().
@@ -3313,8 +3314,15 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
     that happens to be a refused name (`read -p PATH line`) is refused as
     well, which only over-refuses. `printf` is read for `-v NAME` and
     `-vNAME`, the one place bash reads -v; a loop for its name; `getopts`
-    for its second operand. A subscript (`PATH[0]`) assigns the variable
-    itself and is read without it.
+    for its second operand; `wait` for the value of its -p option, alone
+    or clustered after -f and -n (`wait -np PATH`), up to its first
+    operand. A subscript (`PATH[0]`) assigns the variable itself and is
+    read without it.
+
+    `eval` runs its text in this shell, so a name the text assigns stays
+    assigned for the commands after it; the text is read as commands of
+    its own (evaluated_assigned_environment()), so `eval 'read PATH <<<
+    .'; git log -1` is found as the plain `read` is.
     """
     words = [bare(word) for word in words]
     if not words:
@@ -3337,11 +3345,47 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
         operands = rest[1:] if rest and rest[0] == "--" else rest
         if len(operands) > 1:
             candidates.append(operands[1])
+    elif program == "wait":
+        # bash reads wait's options with getopt, which stops at the first
+        # operand and takes -p's value attached or as the next word.
+        for index, word in enumerate(rest):
+            if not word.startswith("-") or word == "--":
+                break
+            _, found, value = word.partition("p")
+            if found:
+                candidates.append(value or (rest[index + 1] if index + 1 < len(rest) else ""))
+    elif program == "eval":
+        return evaluated_assigned_environment(rest[1:] if rest[:1] == ["--"] else rest)
     for candidate in candidates:
         name = candidate.split("[", 1)[0]
         for pattern, reach in REFUSED_ENVIRONMENT:
             if fnmatch.fnmatchcase(name, pattern):
                 return program, name, reach
+    return None
+
+
+def evaluated_assigned_environment(words: list[str]) -> tuple[str, str, str] | None:
+    """builtin_assigned_environment() for each command of the text `eval`
+    runs, or None.
+
+    bash joins eval's operands with spaces and reads the result as a command
+    line, comments and backslash-newlines included, so the text is read here
+    the way typed_refusal() reads a command. Text that is not valid shell
+    runs nothing and is left alone.
+    """
+    try:
+        text = join_continuations(strip_comments(" ".join(words)))
+        tokens = tokenize(text)
+        masked = tokenize(mask_quotes_stripped(text))
+        for positions in segment_positions(tokens, masked):
+            invocation = command_words(
+                [tokens[index] for index in positions], [masked[index] for index in positions]
+            )
+            found = builtin_assigned_environment(builtin_words(invocation))
+            if found is not None:
+                return found
+    except ValueError:
+        return None
     return None
 
 
@@ -4671,8 +4715,9 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "variable as an operand rather than as a NAME=value word, and the new "
                 "value reaches every later command the same way -- HOME, PATH and the "
                 "GIT_CONFIG_* settings env are already exported -- so read, mapfile, "
-                "readarray, printf -v, a for or select loop's name and getopts are "
-                "refused on these names wherever they are written; use another "
+                "readarray, printf -v, a for or select loop's name, getopts and wait -p "
+                "are refused on these names wherever they are written, in the text an "
+                "eval runs too; use another "
                 "variable name"
             )
         subscript = builtin_subscript_environment(builtin)
