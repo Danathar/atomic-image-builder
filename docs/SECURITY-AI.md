@@ -367,8 +367,7 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `.gitconfig` or a program named git. The builtins that assign a name with
   no `NAME=value` word are read for every name of the family: `read`,
   `mapfile` and `readarray`, `printf -v`, the name of a `for` or `select`
-  loop, `getopts`, `wait -p`, each of these in the text an `eval` runs
-  (`eval 'read PATH <<< .'`), and an arithmetic command or expansion such as
+  loop, `getopts`, `wait -p`, and an arithmetic command or expansion such as
   `(( PATH = 1 ))`, which is refused whenever it names one. The other
   places bash reads arithmetic are read the same way: the operands of
   `let` (`let x=HOME=1`), the offset and length of a substring
@@ -392,6 +391,10 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   whether the braces hold the name, an element of it (`{PATH[0]}`), or a
   subscript whose arithmetic names it (`{a[HOME=7]}`). An element assignment
   (`PATH[0]=x`) is refused as an assignment to the array.
+  The text an `eval` runs is checked too, for taking the variables away,
+  the builtins above, `let`, and arithmetic (`eval 'read PATH <<< .'`,
+  `eval 'unset GIT_CONFIG_COUNT'`, `eval '(( PATH = 1 ))'`). More than
+  eight evals inside one another is refused.
   Every command of the string is checked, not only the first:
   `git status && git diff /dev/null ./.env` is refused for its second
   command, and a newline separates commands as `;` does. A shell keyword

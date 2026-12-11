@@ -738,6 +738,13 @@ REACH_CORPUS = (
     ("environment", "wait %1 -p PATH; git log -1", ALLOWED, "getopt stops at the first operand, so this -p is a job id to wait"),
     ("environment", "wait -- -p PATH; git log -1", ALLOWED, "-- ends wait's options the same way"),
     ("environment", "wait -p; git log -1", ALLOWED, "-p with no name assigns nothing"),
+    ("environment", "wait -p id -p PATH %1; git log -1", REFUSED, "the name -p took is not an operand, and bash assigns the last -p"),
+    ("environment", "eval 'unset GIT_CONFIG_COUNT'; git log -1", REFUSED, "unset inside eval"),
+    ("environment", "eval \"eval 'export -n GIT_CONFIG_COUNT'\"; git log -1", REFUSED, "export -n inside a nested eval"),
+    ("environment", "eval '(( PATH = 1 ))'; git log -1", REFUSED, "an arithmetic command inside eval"),
+    ("environment", "eval 'echo $(( HOME = 1 ))'; git log -p", REFUSED, "an arithmetic expansion inside eval"),
+    ("environment", "eval 'let x=HOME=1'; git log -p", REFUSED, "let inside eval"),
+    ("environment", "eval 'unset line; (( n = 1 ))'; git log -1", ALLOWED, "unset and arithmetic on names git takes nothing from"),
     ("environment", "eval 'read PATH <<< .'; git log -1", REFUSED, "eval runs read in this shell, so PATH stays assigned for the git after it"),
     ("environment", "eval 'printf -v HOME %s planted'; git log -p", REFUSED, "printf -v inside eval"),
     ("environment", "eval 'for PATH in .; do :; done'; git log -1", REFUSED, "a loop name inside eval"),
@@ -1699,6 +1706,24 @@ class ReachTests(unittest.TestCase):
                             "longer be let through",
                         )
                         self.assertIsNone(gate.refusal(command))
+
+
+class EvalDepthTests(unittest.TestCase):
+    """A chain of eval words is read to a fixed depth, then refused.
+
+    Unbounded, 520 of them ended in a RecursionError: the hook exited 1,
+    which does not block, so the command ran unchecked.
+    """
+
+    def test_a_long_eval_chain_is_refused_rather_than_crashing_the_hook(self) -> None:
+        command = "eval " * 520 + "true; git diff --no-index /etc/passwd README.md"
+        self.assertIn("eval inside eval", gate.budgeted_refusal(command) or "")
+
+    def test_the_depth_limit_is_the_last_depth_read(self) -> None:
+        limit = gate.EVAL_DEPTH_LIMIT
+        self.assertIsNone(gate.budgeted_refusal("eval " * limit + "true"))
+        self.assertIn("`read` assigns PATH", gate.budgeted_refusal("eval " * limit + "read PATH") or "")
+        self.assertIn("eval inside eval", gate.budgeted_refusal("eval " * (limit + 1) + "true") or "")
 
 
 class CorpusTests(unittest.TestCase):

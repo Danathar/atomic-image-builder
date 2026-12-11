@@ -1061,6 +1061,11 @@ UNEXPORT_FAMILY = frozenset({"declare", "typeset"})
 # `HOME=planted;` does. See builtin_assigned_environment().
 OPERAND_ASSIGNERS = frozenset({"read", "mapfile", "readarray"})
 LOOP_ASSIGNERS = frozenset({"for", "select"})
+# How many evals deep evaluated_commands() reads before it refuses the
+# command. Each level reads the rest of the text again, and Python stops a
+# long enough chain with a RecursionError, which exits 1 and lets the
+# command run.
+EVAL_DEPTH_LIMIT = 8
 # The reserved words bash reads before a command in the same segment, so
 # `if cd /tmp`, `then unset GIT_CONFIG_COUNT` and `while read -r HOME` are
 # read as the command after the word. command_words() steps over them.
@@ -3318,11 +3323,6 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
     or clustered after -f and -n (`wait -np PATH`), up to its first
     operand. A subscript (`PATH[0]`) assigns the variable itself and is
     read without it.
-
-    `eval` runs its text in this shell, so a name the text assigns stays
-    assigned for the commands after it; the text is read as commands of
-    its own (evaluated_assigned_environment()), so `eval 'read PATH <<<
-    .'; git log -1` is found as the plain `read` is.
     """
     words = [bare(word) for word in words]
     if not words:
@@ -3347,15 +3347,16 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
             candidates.append(operands[1])
     elif program == "wait":
         # bash reads wait's options with getopt, which stops at the first
-        # operand and takes -p's value attached or as the next word.
-        for index, word in enumerate(rest):
+        # operand and takes -p's value attached or as the next word. A value
+        # taken from the next word is not that operand: a later -p is still
+        # read, and bash assigns the last one.
+        options = iter(rest)
+        for word in options:
             if not word.startswith("-") or word == "--":
                 break
             _, found, value = word.partition("p")
             if found:
-                candidates.append(value or (rest[index + 1] if index + 1 < len(rest) else ""))
-    elif program == "eval":
-        return evaluated_assigned_environment(rest[1:] if rest[:1] == ["--"] else rest)
+                candidates.append(value or next(options, ""))
     for candidate in candidates:
         name = candidate.split("[", 1)[0]
         for pattern, reach in REFUSED_ENVIRONMENT:
@@ -3364,29 +3365,46 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
     return None
 
 
-def evaluated_assigned_environment(words: list[str]) -> tuple[str, str, str] | None:
-    """builtin_assigned_environment() for each command of the text `eval`
-    runs, or None.
+def evaluated_commands(
+    words: list[str], depth: int = 0
+) -> Iterator[tuple[str, list[str], list[str], list[Invocation]]]:
+    """Each text an `eval` runs, as (text, tokens, masked, invocations),
+    when `words` is an eval; the text of an eval inside it too.
 
-    bash joins eval's operands with spaces and reads the result as a command
-    line, comments and backslash-newlines included, so the text is read here
-    the way typed_refusal() reads a command. Text that is not valid shell
-    runs nothing and is left alone.
+    `eval` runs its text in this shell, so what the text assigns or unsets
+    stays that way for the commands after it. bash joins eval's operands
+    with spaces and reads the result as a command line, comments and
+    backslash-newlines included, so the text is read here the way
+    typed_refusal() reads a command. Text that is not valid shell runs
+    nothing and is left alone. Past EVAL_DEPTH_LIMIT the command is refused.
     """
+    # Only the name is read bare: stripping an operand would take the parens
+    # off `eval '(( PATH = 1 ))'` and leave no arithmetic to read.
+    if not words or bare(words[0]) != "eval":
+        return
+    if depth >= EVAL_DEPTH_LIMIT:
+        raise OverBudget(
+            f"the command runs eval inside eval more than {EVAL_DEPTH_LIMIT} deep, "
+            "further than this scan reads, so it is refused rather than left "
+            "half-read; write the command it runs directly"
+        )
+    rest = words[2:] if words[1:2] == ["--"] else words[1:]
     try:
-        text = join_continuations(strip_comments(" ".join(words)))
+        text = join_continuations(strip_comments(" ".join(rest)))
         tokens = tokenize(text)
         masked = tokenize(mask_quotes_stripped(text))
-        for positions in segment_positions(tokens, masked):
-            invocation = command_words(
+        invocations = [
+            command_words(
                 [tokens[index] for index in positions], [masked[index] for index in positions]
             )
-            found = builtin_assigned_environment(builtin_words(invocation))
-            if found is not None:
-                return found
+            for positions in segment_positions(tokens, masked)
+        ]
     except ValueError:
-        return None
-    return None
+        return
+    yield text, tokens, masked, invocations
+    for invocation in invocations:
+        spend()
+        yield from evaluated_commands(builtin_words(invocation), depth + 1)
 
 
 def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[str, str] | None:
@@ -4494,6 +4512,21 @@ def spelled_refusal(command: str, cdpath: bool, changed: bool = False) -> str | 
     return spelled_name_refusal(tokens, raws, cdpath, changed)
 
 
+def arithmetic_refusal(name: str, reach: str) -> str:
+    """The reason given for arithmetic that names a REFUSED_ENVIRONMENT name."""
+    return (
+        f"an arithmetic command or expansion names {name}, which {reach}. "
+        f"`(( {name} = 1 ))`, `$(( {name} = 1 ))`, `$[{name}=1]`, a substring offset or length "
+        f"(`${{x:{name}=1}}`), an array subscript (`a[{name}=1]=x`) and a `[[ ]]` number "
+        f"comparison (`[[ x={name}=1 -eq 1 ]]`) "
+        "assign it with no NAME=value word, and the new value reaches every later "
+        "command the same way -- HOME, PATH and the GIT_CONFIG_* settings env are "
+        "already exported -- so "
+        "arithmetic naming these is refused wherever it is written; use another "
+        "variable name"
+    )
+
+
 def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | None:
     """Why this command is blocked as its words are typed, or None."""
     command = drop_quoted_heredoc_bodies(command)
@@ -4570,18 +4603,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         command
     )
     if arithmetic is not None:
-        name, reach = arithmetic
-        return (
-            f"an arithmetic command or expansion names {name}, which {reach}. "
-            f"`(( {name} = 1 ))`, `$(( {name} = 1 ))`, `$[{name}=1]`, a substring offset or length "
-            f"(`${{x:{name}=1}}`), an array subscript (`a[{name}=1]=x`) and a `[[ ]]` number "
-            f"comparison (`[[ x={name}=1 -eq 1 ]]`) "
-            "assign it with no NAME=value word, and the new value reaches every later "
-            "command the same way -- HOME, PATH and the GIT_CONFIG_* settings env are "
-            "already exported -- so "
-            "arithmetic naming these is refused wherever it is written; use another "
-            "variable name"
-        )
+        return arithmetic_refusal(*arithmetic)
     descriptor = descriptor_named_environment(command)
     if descriptor is not None:
         name, reach = descriptor
@@ -4693,7 +4715,18 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             for word, twin in [*invocation.assigned, *zip(invocation.words, invocation.twins)]
         ):
             changed = True
-        removed = removed_settings_environment(invocation)
+        # The commands an eval here runs are checked for what they assign or
+        # unset, as this one is.
+        builtin = builtin_words(invocation)
+        ran = [invocation]
+        for text, inner_tokens, inner_masked, inner in evaluated_commands(builtin):
+            arithmetic = arithmetic_named_environment(
+                inner_tokens, inner_masked
+            ) or expansion_named_environment(text)
+            if arithmetic is not None:
+                return arithmetic_refusal(*arithmetic)
+            ran.extend(inner)
+        removed = next(filter(None, map(removed_settings_environment, ran)), None)
         if removed is not None:
             return (
                 f"`{removed}` takes git's settings environment ({SETTINGS_ENVIRONMENT}) "
@@ -4703,11 +4736,12 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "safe.bareRepository=all and `git log -p` runs a diff textconv program "
                 "the planted folder's config names. Removing them is refused wherever "
                 "it is written -- unset, export -n, declare or typeset +x, env -u, and "
-                "env -i or exec -c, which empty the whole environment -- since the Bash "
-                "tool's shell outlives one call; run the command without clearing them"
+                "env -i or exec -c, which empty the whole environment, in the text an "
+                "eval runs too -- since the Bash tool's shell outlives one call; run the "
+                "command without clearing them"
             )
-        builtin = builtin_words(invocation)
-        builtin_assigned = builtin_assigned_environment(builtin)
+        builtins = [builtin_words(each) for each in ran]
+        builtin_assigned = next(filter(None, map(builtin_assigned_environment, builtins)), None)
         if builtin_assigned is not None:
             program, name, reach = builtin_assigned
             return (
@@ -4728,7 +4762,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 f"bash evaluates the subscript as arithmetic, so `a[{name}=1]` assigns "
                 f"{name} with no NAME=value word; use another variable name"
             )
-        let_named = let_named_environment(builtin)
+        let_named = next(filter(None, map(let_named_environment, builtins)), None)
         if let_named is not None:
             name, reach = let_named
             return (
