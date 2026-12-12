@@ -413,7 +413,7 @@ still apply to the pull request; this section only removes the question.
   it. File for the owner only when the fix needs something in the list below.
 - **Narrowing a check so a fix can land.** A bug fix that cannot land without
   narrowing an existing check (a test, a policy pattern, a lint rule): changing
-  the check's own condition (a pattern, match or threshold) so it stops refusing
+  the check's own condition (a pattern or match, never a threshold) so it stops refusing
   what the fix needs, without naming that input. The narrowed check must still
   refuse everything else it refused before, a test must show it still refuses
   the rest, and the hive's review must approve. A change that names one file,
