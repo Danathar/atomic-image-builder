@@ -61,7 +61,9 @@ Review is what catches it.
 A `CODEOWNERS` file is the usual way to put a gate on part of a repository,
 and here it would gate nothing. The ruleset sets
 `require_code_owner_review` to `false` and needs no approval, for the reason
-above. A `CODEOWNERS` file would only ask the one maintainer to review every
-pull request, which is already the policy. When there is a second reviewer,
+above. A `CODEOWNERS` file would ask the one maintainer to review every pull
+request, which is not the policy: routine changes merge on CI and the hive's
+review, and the owner reviews only the short list in
+[risk-tiers.md](risk-tiers.md#who-reviews). When there is a second reviewer,
 [branch-protection.md](branch-protection.md#when-there-is-a-second-reviewer)
 is where that changes, and code-owner review belongs in the same change.

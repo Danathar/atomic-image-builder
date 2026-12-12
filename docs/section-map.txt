@@ -330,6 +330,8 @@
   joined: tests/test_risk_tiers_doc.py
 ## Quick classification
   joined: tests/test_risk_tiers_doc.py
+## Who reviews
+  prose: narrative: who reviews and merges each tier, and the owner's short list
 
 [docs/strategy.md]
 ## The goal

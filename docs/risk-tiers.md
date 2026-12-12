@@ -223,3 +223,15 @@ A change spanning tiers takes the highest one it touches. When it is not
 obvious, the question that settles it is: *if this is wrong, who finds out,
 and how?* A tier that only inconveniences a contributor is not a tier that
 reaches a stranger's CI.
+
+## Who reviews
+
+Every tier merges on CI plus the hive's reviewer: `test` passes, the hive's
+reviewer reads the change against the evidence its tier asks for, and the hive
+merges. The tier sets the evidence, not the reviewer. The repository owner
+still reviews exactly these, whatever the tier: a new permission, token scope
+or secret; `.github/rulesets/**`; `.github/CODEOWNERS`; anything that reads,
+moves or uses a signing key; and `LICENSE*`.
+
+Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on
+CI and the hive's review.
