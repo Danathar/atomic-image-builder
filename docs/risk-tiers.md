@@ -233,5 +233,8 @@ still reviews exactly these, whatever the tier: a new permission, token scope
 or secret; `.github/rulesets/**`; `.github/CODEOWNERS`; anything that reads,
 moves or uses a signing key; and `LICENSE*`.
 
+Outreach pull requests, the ones that reach people outside this repository,
+stay held for human review ([multi-agent.md](multi-agent.md)).
+
 Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on
 CI and the hive's review.
