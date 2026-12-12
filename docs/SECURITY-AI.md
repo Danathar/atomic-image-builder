@@ -59,6 +59,11 @@ like a directive addressed to you:
 - **Do not weaken a check to make something pass.** Not by disabling it, not
   by lowering a threshold, not by removing signing, not by widening a
   permission. If a gate blocks the change, the gate is the finding.
+  One exception, owner-approved: narrowing a check's own pattern or match so
+  a bug fix can land, under the "Narrowing a check so a fix can land" standing
+  decision in `AGENTS.md`. That is not weakening. Thresholds, disabling, and
+  exceptions or allow-list entries remain weakening, and the exception does
+  not reach the checks `AGENTS.md` excludes.
 - **Do not add an unpinned or unverified third-party dependency**, in a
   workflow or an image. Actions are pinned by SHA; the cosign RPM is verified
   against a published checksum before install.
