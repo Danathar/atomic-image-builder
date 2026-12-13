@@ -5,7 +5,7 @@ name: Nightly compliance
 # repo, so nothing catches `main` breaking because something *outside* it
 # moved. The container-build job in ci.yml is path-scoped and skips entirely
 # on a day nobody touched the image, which is most days -- so the published
-# image's base (fedora:44), the packages it installs, and the upstream repos
+# image's Fedora base, the packages it installs, and the upstream repos
 # it adds can all drift under a `main` that stays green.
 #
 # This rebuilds the image from scratch and runs the same end-to-end suite
