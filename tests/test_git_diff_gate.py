@@ -417,6 +417,8 @@ REFUSED_COMMANDS = (
     ("eval 'cd ..'; git diff --stat", "a .. target inside eval leaves the checkout"),
     ("eval 'pushd /tmp'; git log -1", "pushd inside eval"),
     ("eval \"eval 'cd /tmp'\"; git log -1", "a cd in a nested eval"),
+    ("eval 'ln -s /tmp t; cd t'; git diff -- x .env", "a link made in the eval text, followed by a cd after ;"),
+    ("eval 'ln -s /tmp t && cd t'; git diff -- x .env", "the same after &&"),
     # A reserved word in front of a command is the shell's, so the command
     # after it is checked as though it stood first.
     ("if cd /tmp; then git diff -- x .env; fi", "moves git out of the checkout in a condition"),

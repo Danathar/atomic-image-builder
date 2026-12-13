@@ -4741,10 +4741,24 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             ran.extend(inner)
         # A cd or pushd in the text an eval runs moves this shell as a typed
         # one does, so it leaves the checkout for the commands after it too.
+        # The commands in that text run one after another, so each is read with
+        # the flag as the ones before it left it: `eval 'ln -s /tmp t; cd t'`
+        # follows the link the same text made, as the typed form does (#945).
+        inner_changed = before
         for inner in ran[1:]:
-            moved = directory_change_leaves(inner, cdpath, reached, before)
+            moved = directory_change_leaves(inner, cdpath, reached, inner_changed)
             if left is None and moved is not None:
                 left = moved
+            inner_words = inner.words[1:] if inner.words[:1] == ["builtin"] else inner.words
+            if (
+                inner_words
+                and inner_words[0] not in DIRECTORY_CHANGERS
+                and not tree_reader(inner)
+            ) or any(
+                carries_command_substitution(word, twin)
+                for word, twin in [*inner.assigned, *zip(inner.words, inner.twins)]
+            ):
+                inner_changed = True
         removed = next(filter(None, map(removed_settings_environment, ran)), None)
         if removed is not None:
             return (
