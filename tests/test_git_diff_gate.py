@@ -411,6 +411,12 @@ REFUSED_COMMANDS = (
     ("(cd /tmp; sh -c 'git diff -- x .env')", "the same inside a subshell"),
     ("cd /tmp && eval git diff -- x .env", "eval runs its words as a command where the cd left it"),
     ("cd /tmp && eval 'git diff -- x .env'", "the same with eval's command as one string"),
+    ("eval 'cd /tmp'; git diff -- x .env", "a cd in the text an eval runs moves this shell too"),
+    ("eval 'cd /tmp' && git diff -- x .env", "the same after &&"),
+    ("eval cd /tmp; git status", "eval joins its operands into the cd it runs"),
+    ("eval 'cd ..'; git diff --stat", "a .. target inside eval leaves the checkout"),
+    ("eval 'pushd /tmp'; git log -1", "pushd inside eval"),
+    ("eval \"eval 'cd /tmp'\"; git log -1", "a cd in a nested eval"),
     # A reserved word in front of a command is the shell's, so the command
     # after it is checked as though it stood first.
     ("if cd /tmp; then git diff -- x .env; fi", "moves git out of the checkout in a condition"),
@@ -429,6 +435,7 @@ REFUSED_COMMANDS = (
 ALLOWED_COMMANDS = (
     "git diff",
     "cd tests && git log -1",
+    "eval 'cd tests'; git log -1",
     "cd tests && sh -c 'git log -1'",
     "if cd tests; then git log -1; fi",
     "if ! git diff --quiet; then git status; fi",
@@ -775,6 +782,10 @@ REACH_CORPUS = (
     ("environment", "declare -i n; n=HOME=5; git log -p", REFUSED, "a later plain assignment to an integer variable is arithmetic too"),
     ("environment", "typeset -gi n; n=PATH=1; git log -1", REFUSED, "typeset with i inside an option cluster"),
     ("environment", "declare -n r=HOME; r=/tmp; git log -p", REFUSED, "assigning a nameref assigns the variable it names"),
+    ("environment", "eval 'declare -n r=HOME; r=/tmp'; git log -p", REFUSED, "a nameref declared in the text an eval runs"),
+    ("environment", "eval 'typeset -n r=PATH'; r=/tmp/x; git log -1", REFUSED, "typeset -n inside eval, assigned after it"),
+    ("environment", "eval \"eval 'declare -i n'\"; n=HOME=1; git log -p", REFUSED, "declare -i in a nested eval"),
+    ("environment", "eval 'declare -n r=line; r=x'; git log -1", ALLOWED, "a nameref inside eval to a name git takes nothing from"),
     ("environment", "f() { local -n r=GIT_CONFIG_COUNT; r=0; }; f; git log -p", REFUSED, "local -n in a function, the same for the settings count"),
     ("environment", "declare -i n=1; git log -p", ALLOWED, "an integer variable that names nothing git reads"),
     ("environment", "declare -n r=line; r=x; git log -1", ALLOWED, "a nameref to a name git takes nothing from"),

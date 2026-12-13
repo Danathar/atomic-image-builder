@@ -397,8 +397,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   subscript whose arithmetic names it (`{a[HOME=7]}`). An element assignment
   (`PATH[0]=x`) is refused as an assignment to the array.
   The text an `eval` runs is checked too, for taking the variables away,
-  the builtins above, `let`, and arithmetic (`eval 'read PATH <<< .'`,
-  `eval 'unset GIT_CONFIG_COUNT'`, `eval '(( PATH = 1 ))'`). An array
+  the builtins above, `let`, arithmetic, a `declare`, `typeset` or `local`
+  with `-i` or `-n`, and a `cd` or `pushd` that leaves the checkout before
+  a later git (`eval 'read PATH <<< .'`, `eval 'unset GIT_CONFIG_COUNT'`,
+  `eval '(( PATH = 1 ))'`, `eval 'declare -n r=HOME; r=/tmp'`,
+  `eval 'cd /tmp'; git diff -- x .env`). An array
   subscript in a builtin's operand is not read inside `eval`
   (`eval 'read a[HOME=1]'` is not refused). Text whose quoting cannot be
   matched to its words is refused, as is more than eight evals inside one

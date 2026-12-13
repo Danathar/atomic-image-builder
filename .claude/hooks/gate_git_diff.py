@@ -4724,6 +4724,8 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         # unset, as this one is.
         builtin = builtin_words(invocation)
         ran = [invocation]
+        # Every name the eval texts mention, for attribute_named_environment().
+        named_tokens = list(tokens)
         for text, inner_tokens, inner_masked, inner in evaluated_commands(builtin):
             if len(inner_tokens) != len(inner_masked):
                 return (
@@ -4735,7 +4737,14 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             ) or expansion_named_environment(text)
             if arithmetic is not None:
                 return arithmetic_refusal(*arithmetic)
+            named_tokens.extend(inner_tokens)
             ran.extend(inner)
+        # A cd or pushd in the text an eval runs moves this shell as a typed
+        # one does, so it leaves the checkout for the commands after it too.
+        for inner in ran[1:]:
+            moved = directory_change_leaves(inner, cdpath, reached, before)
+            if left is None and moved is not None:
+                left = moved
         removed = next(filter(None, map(removed_settings_environment, ran)), None)
         if removed is not None:
             return (
@@ -4782,11 +4791,18 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "command -- HOME, PATH and the GIT_CONFIG_* settings env are already "
                 "exported -- so a let naming these is refused; use another variable name"
             )
-        attribute_named = attribute_named_environment(builtin, tokens)
+        declarer, attribute_named = next(
+            (
+                (each[0], found)
+                for each in builtins
+                if (found := attribute_named_environment(each, named_tokens)) is not None
+            ),
+            ("", None),
+        )
         if attribute_named is not None:
             attribute, name, reach = attribute_named
             return (
-                f"`{builtin[0]} {attribute}` gives a variable the integer (-i) or "
+                f"`{declarer} {attribute}` gives a variable the integer (-i) or "
                 f"reference (-n) attribute, and the command also names {name}, which "
                 f"{reach}. After `declare -i n`, `n={name}=1` assigns {name} as "
                 f"arithmetic, and after `declare -n r={name}`, `r=x` assigns {name} "
