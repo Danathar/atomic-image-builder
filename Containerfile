@@ -4,7 +4,7 @@
 # distrobox without a local clone. Homebrew and running from a
 # clone are covered in docs/installing.md; this image is an alternative for people who would rather not install the dependencies on
 # their host.
-FROM registry.fedoraproject.org/fedora:44
+FROM registry.fedoraproject.org/fedora:45
 
 LABEL org.opencontainers.image.source="https://github.com/Danathar/atomic-image-builder" \
       org.opencontainers.image.description="Beginner-focused terminal tool for creating and updating GitHub-backed bootc image repos" \
