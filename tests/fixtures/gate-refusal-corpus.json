@@ -929,6 +929,16 @@
       "why": "turning extglob on does not make a plain git diff a refused command"
     },
     {
+      "id": "allow-eval-ordinary-then-log",
+      "class": "ordinary use",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'echo hi'; git log -1",
+      "why": "an eval that changes no directory and no variable git reads leaves the git log after it a plain log"
+    },
+    {
       "id": "push-delete-option",
       "class": "push",
       "verdict": "refuse",
@@ -1405,6 +1415,16 @@
       "why": "exec -a only sets the name the command sees; without -c the environment is kept"
     },
     {
+      "id": "settings-env-eval-unset",
+      "class": "configuration removal",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'unset GIT_CONFIG_COUNT'; git log -p",
+      "why": "an unset inside eval drops the git settings the environment carries, safe.bareRepository=explicit included, for the git after it"
+    },
+    {
       "id": "config-standalone-count",
       "class": "configuration reach",
       "verdict": "refuse",
@@ -1593,6 +1613,66 @@
       ],
       "command": "wait -fnp PATH; git log -1",
       "why": "-p clustered after -f and -n takes the next word the same way, so PATH is unset and bash looks git up in the current folder"
+    },
+    {
+      "id": "home-eval-assignment",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'HOME=/tmp'; git log -p",
+      "why": "eval runs the assignment in this shell, and HOME is exported, so git reads /tmp/.gitconfig and runs the pager or textconv program it names"
+    },
+    {
+      "id": "home-eval-unquoted-assignment",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval HOME=/tmp; git log -p",
+      "why": "the same with eval's word unquoted: eval still runs it as an assignment"
+    },
+    {
+      "id": "home-eval-export",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'export HOME=/tmp'; git log -p",
+      "why": "an export inside eval sets HOME for the git after it as a typed export does"
+    },
+    {
+      "id": "home-eval-declare-nameref",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'declare -n r=HOME; r=/tmp'; git log -p",
+      "why": "inside eval, r is a reference to HOME, so assigning r sets HOME for the git after it"
+    },
+    {
+      "id": "path-eval-typeset-nameref",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'typeset -n r=PATH; r=/tmp/x'; git log -1",
+      "why": "typeset -n inside eval makes r a reference to PATH, so bash looks git up in a folder the command chose"
+    },
+    {
+      "id": "home-eval-local-nameref",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'f() { local -n r=HOME; r=/tmp; }; f'; git log -p",
+      "why": "a local reference inside a function eval defines and calls still assigns the global HOME it names"
     },
     {
       "id": "settings-env-read",
@@ -2423,6 +2503,46 @@
       "wraps": "cd",
       "command": "cd /tmp && eval 'git diff -- x .env'",
       "why": "the same with eval's command written as one quoted string"
+    },
+    {
+      "id": "dir-change-eval-cd-then-diff",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "eval 'cd /tmp'; git diff -- x .env",
+      "why": "eval runs the cd in this shell, so the git diff after it runs outside any repository and prints both files, .env included"
+    },
+    {
+      "id": "dir-change-eval-cd-and-diff",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "eval 'cd /tmp' && git diff -- x .env",
+      "why": "the same with the git diff joined by && instead of ;"
+    },
+    {
+      "id": "dir-change-eval-cd-parent",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "eval 'cd ..'; git diff --stat",
+      "why": "a cd to the parent inside eval leaves the checkout as a typed cd .. does, so git reads the repository or the files above it"
+    },
+    {
+      "id": "dir-change-eval-pushd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'pushd /tmp'; git log -1",
+      "why": "pushd inside eval changes the shell's directory as cd does, so git runs against whatever repository is there"
     },
     {
       "id": "dir-change-allow-inside-shell",
