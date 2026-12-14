@@ -60,12 +60,12 @@ How close the project is to the bar under "Current state", one row per
 tagged release. Only releases tagged after the bar was decided on 2026-10-01
 count. v0.10.0 (2026-09-21) came before it, so it does not.
 
-**Clean releases in a row: 1 of 3.**
+**Clean releases in a row: 0 of 3.**
 
 | Release | Date       | Containerfile regressions | BlueBuild regressions | Latent bugs found                                    | Unit coverage | Open five-stage correctness issues | Counts |
 | ------- | ---------- | ------------------------- | --------------------- | ---------------------------------------------------- | ------------- | ---------------------------------- | ------ |
 | v0.11.0 | 2026-10-05 | #695, #697                | none                  | #696, #698, #699, #700, #701, #702, #703, #704, #706 | 99%           | 0                                  | no     |
-| v0.12.0 | 2026-10-16 | none                      | none                  | none                                                 | 99%           | 0                                  | yes    |
+| v0.12.0 | 2026-10-16 | #817                      | none                  | #810                                                 | 99%           | 0                                  | no     |
 
 v0.11.0 was first recorded as clean. The audit of 2026-10-10 then found two
 bugs that v0.10.0 did not have, both in the update that rewrites an older
@@ -76,6 +76,16 @@ other nine already behave the same at v0.10.0, so none is a v0.11.0
 regression. They are listed as latent here. Tracing one further back could
 only make it a regression of a release older than this table, so it cannot
 change any *Counts*.
+
+v0.12.0 was also first recorded as clean, on its release day. Two scan and
+update bugs were reported against it afterwards, each through the pull request
+that fixed it. #817 is a regression: v0.12.0 (#723) made a regenerated
+Containerfile copy the folder of extra system files, but left that folder
+empty, and git does not commit an empty folder. A repo old enough to have no
+such folder then failed its build after losing its Containerfile and running
+Update. At v0.11.0 the same repo got a Containerfile that built. #810, which describes
+another person's tool-built image as one of yours, is latent: v0.10.0 already
+does the same.
 
 After each tagged release, add a row and
 update the count above. [docs/strategy.md](docs/strategy.md) has the command
