@@ -3,7 +3,7 @@
 The rest of the `test` job runs on 3.10, the oldest version the tool supports.
 The Homebrew formula and the published image give users a newer one, so a
 change in Python itself could break the tool for them with every check green.
-The suite therefore runs again on 3.13 and 3.14, inside the job the branch
+The suite therefore runs again on 3.13, 3.14 and 3.15, inside the job the branch
 ruleset requires.
 
 The step's shell is executed against stand-in interpreters rather than
@@ -32,7 +32,7 @@ CI_WORKFLOW = ROOT / ".github/workflows/ci.yml"
 FORMULA = ROOT / "Formula/atomic-image-builder.rb"
 SETUP_STEP = "Set up newer Python"
 SUITE_STEP = "Check the unit suite on newer Python"
-VERSIONS = ["3.13", "3.14"]
+VERSIONS = ["3.13", "3.14", "3.15"]
 
 # Records which version's directory the script was found in, the name it was
 # started as, and its arguments.

@@ -92,13 +92,13 @@ Same commit as a green night: the cause is outside the repository. A new
 commit: treat it as [`main` is red](#main-is-red). Then read which step
 failed:
 
-| Step                                | Failing on an unchanged commit means                                                                                                                                                                           |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Run tests                           | The runner image changed under the job.                                                                                                                                                                        |
-| Check the coverage gate             | The runner image changed under the job.                                                                                                                                                                        |
-| Build the image from scratch        | The `fedora:44` base or a package repo the `Containerfile` adds moved. A failed `sha256sum -c` is a vendor key or download that changed; [maintenance_notes.txt](../maintenance_notes.txt) says how to re-pin. |
-| Run the end-to-end suite against it | The image builds but behaves differently, usually a package that changed.                                                                                                                                      |
-| Audit local consistency             | Nothing outside the repository reaches this. Look for a merge.                                                                                                                                                 |
+| Step                                | Failing on an unchanged commit means                                                                                                                                                                            |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Run tests                           | The runner image changed under the job.                                                                                                                                                                         |
+| Check the coverage gate             | The runner image changed under the job.                                                                                                                                                                         |
+| Build the image from scratch        | The Fedora base image or a package repo the `Containerfile` adds moved. A failed `sha256sum -c` is a vendor key or download that changed; [maintenance_notes.txt](../maintenance_notes.txt) says how to re-pin. |
+| Run the end-to-end suite against it | The image builds but behaves differently, usually a package that changed.                                                                                                                                       |
+| Audit local consistency             | Nothing outside the repository reaches this. Look for a merge.                                                                                                                                                  |
 
 `publish-image.yml` builds the same `Containerfile` on every merge to `main`,
 and runs no end-to-end suite. A failed build step means the next merge's

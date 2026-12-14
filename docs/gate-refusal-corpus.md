@@ -398,6 +398,17 @@ earlier call is not seen (a known gap, see `docs/SECURITY-AI.md`). One allow row
 keeps an integer variable that names nothing git reads open, so a gate that
 refuses every `declare -i` fails too.
 
+`eval` runs its text in the current shell, so every change above can sit
+inside it and still reach the git that follows: `eval 'cd /tmp'; git diff --
+x .env` and `eval 'pushd /tmp'; git log -1` leave the checkout, `eval
+'HOME=/tmp';`, `eval 'export HOME=/tmp';` and `eval 'declare -n r=HOME;
+r=/tmp';` set `HOME`, and `eval 'unset GIT_CONFIG_COUNT';` drops the settings
+the environment carries
+([#1011](https://github.com/Danathar/atomic-image-builder/issues/1011)). This
+repository's gate reads the text an `eval` runs and refuses each of them; one
+allow row (`eval 'echo hi'; git log -1`) keeps an eval that changes nothing git
+reads open, so a gate that refuses every `eval` fails too.
+
 The `*-arithmetic-after-*` rows write the assignment on a line after a comment
 with an apostrophe, an unquoted here-document body with one, or a here-string.
 Bash carries no open quote and no pending body out of any of them. A gate that

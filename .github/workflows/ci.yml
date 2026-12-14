@@ -204,8 +204,10 @@ jobs:
 
       # Everything above runs on 3.10, the oldest Python the tool supports.
       # Users mostly run a newer one: the Homebrew formula depends on
-      # python@3.13, and the published image installs Fedora 44's python3,
-      # which is 3.14. So the same unit suite runs on both, with the binaries
+      # python@3.13, and the published image installs its Fedora base's
+      # python3, which is 3.15 on Fedora 45. 3.14 stays in the list as the
+      # version between them that users on an older image still have. So the
+      # same unit suite runs on each, with the binaries
       # installed above still on PATH. Last in the job, because this changes
       # what `python3` means for any step after it.
       - name: Set up newer Python
@@ -214,16 +216,17 @@ jobs:
           python-version: |
             3.13
             3.14
+            3.15
 
       # Each turn puts its own interpreter first on PATH. setup-python leaves
-      # `python3` meaning 3.14, so a test that starts `python3` would otherwise
-      # run 3.14 inside the 3.13 pass. `command -v` is on its own line so a
+      # `python3` meaning 3.15, so a test that starts `python3` would otherwise
+      # run 3.15 inside an earlier pass. `command -v` is on its own line so a
       # missing interpreter fails the step instead of falling through to
       # whichever `python3` comes next.
       - name: Check the unit suite on newer Python
         run: |
           set -euo pipefail
-          for version in 3.13 3.14; do
+          for version in 3.13 3.14 3.15; do
             interpreter="$(command -v "python$version")"
             PATH="${interpreter%/*}:$PATH" python3 -m unittest discover -s tests
           done
