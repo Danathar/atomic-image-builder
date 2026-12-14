@@ -2863,6 +2863,63 @@ class BuilderTests(unittest.TestCase):
             result,
         )
 
+    def test_patch_container_rechunk_step_rewrites_pre_3f57ac2_snapshot_shape(self) -> None:
+        # ublue-os/image-template 3f57ac2 made Chunkah upstream's default, so
+        # the bundled snapshot no longer exercises the rewrite or the strip.
+        # Managed repositories created before that refresh still carry this
+        # exact rootless shape and are patched in place on update.
+        app = self.make_app()
+        workflow = (
+            "jobs:\n"
+            "  build_push:\n"
+            "    steps:\n"
+            "      # This is optional, this provides smaller delta updates\n"
+            "      - name: Rechunk with rpm-ostree\n"
+            "        id: rechunk\n"
+            "        run: |\n"
+            "          just ostree-rechunk \\\n"
+            "            ${IMAGE_NAME} \\\n"
+            "            ${DEFAULT_TAG}\n"
+            "\n"
+            "      # If you are feeling adventurous, use the new distro agnostic rechunker\n"
+            "      # https://github.com/coreos/chunkah\n"
+            "      # You can delete the Rechunk with rpm-ostree portion then if you use this\n"
+            "      #- name: Rechunk with Chunkah\n"
+            "      #  id: rechunk\n"
+            "      #  run: |\n"
+            "      #    just rechunk \\\n"
+            "      #      ${IMAGE_NAME} \\\n"
+            "      #      ${DEFAULT_TAG}\n"
+            "\n"
+            "      - name: Generate Build Tags\n"
+        )
+        result = app.patch_container_rechunk_step(workflow)
+        self.assertIn("      - name: Rechunk with Chunkah\n", result)
+        self.assertIn("          just rechunk \\\n", result)
+        self.assertNotIn("- name: Rechunk with rpm-ostree", result)
+        self.assertNotIn("ostree-rechunk", result)
+        self.assertNotIn("feeling adventurous", result)
+        self.assertNotIn("#- name: Rechunk with Chunkah", result)
+        self.assertIn(
+            "            ${DEFAULT_TAG}\n"
+            "\n"
+            "      - name: Generate Build Tags\n",
+            result,
+        )
+        self.assertEqual(app.patch_container_rechunk_step(result), result)
+
+    def test_patch_container_rechunk_step_leaves_chunkah_default_snapshot_unchanged(self) -> None:
+        # Since 3f57ac2 the bundled snapshot ships the Chunkah step itself,
+        # so the patcher must leave it exactly as upstream wrote it.
+        app = self.make_app()
+        snapshot_text = (CONTAINERFILE_TEMPLATE_DIR / ".github/workflows/build.yml").read_text()
+        self.assertIn("      - name: Rechunk with Chunkah\n", snapshot_text)
+        self.assertNotIn("ostree-rechunk", snapshot_text)
+        self.assertEqual(
+            app.patch_container_rechunk_step(snapshot_text),
+            ensure_trailing_newline(snapshot_text),
+        )
+
     def test_patch_workflow_branch_filters_adds_missing_branches_blocks(self) -> None:
         app = self.make_app()
         workflow = textwrap.dedent(
