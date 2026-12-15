@@ -1056,6 +1056,26 @@ REACH_CORPUS = (
     ("redirection", "( git log --stdin ) <.env", REFUSED, "so does a subshell"),
     ("redirection", "if true; then git log --stdin; fi <.env", REFUSED, "and an if"),
     ("redirection", "while read -r x; do git log --stdin; done <../x", REFUSED, "a loop reading a file outside the checkout"),
+    # The group the redirection follows is the innermost one open, wherever a
+    # case clause, a subshell or a substitution puts it (#1022).
+    ("redirection", "case x in (x) ( git log -1 ) <.env;; esac", REFUSED, "a subshell in a clause whose pattern has a leading paren"),
+    ("redirection", "{ ( git log -1 ) >.env; }", REFUSED, "a subshell nested in a brace group"),
+    ("redirection", "case x in x) echo;;& y) ( git log -1 ) <.env;; esac", REFUSED, "a subshell in a second clause"),
+    ("redirection", "case x in x) echo; ( git log -1 ) >.env;; esac", REFUSED, "a subshell after ; inside a clause"),
+    ("redirection", "case x in x) { git log -1; } <.env;; esac", REFUSED, "a brace group in a case clause"),
+    ("redirection", "( { git log -1; } <.env )", REFUSED, "a brace group inside a subshell"),
+    ("redirection", "cat <( { git log -1; } <.env )", REFUSED, "a brace group inside a process substitution"),
+    ("redirection", "exec 3>&1; { git log -1; } <.env", REFUSED, "a group after a command with a descriptor redirection"),
+    ("redirection", "( { git log -1; } ) <.env", REFUSED, "a subshell around a brace group"),
+    # `coproc` runs its command with the redirections written on it (#1021).
+    ("redirection", "coproc git diff HEAD >cosign.pub", REFUSED, "a coprocess's redirection truncates the file as the plain form does"),
+    ("redirection", "coproc { git diff HEAD; } >cosign.pub", REFUSED, "so does one after a coprocess's group"),
+    ("redirection", "coproc NAME { git diff HEAD; } >cosign.pub", REFUSED, "and after a named coprocess's group"),
+    ("redirection", "coproc { git log --stdin; } <.env", REFUSED, "a coprocess's group hands git a denied file on standard input"),
+    ("redirection", "coproc NAME ( git log --stdin ) <.env", REFUSED, "so does a named coprocess's subshell"),
+    ("redirection", "coproc git log -1", ALLOWED, "a coprocess with no redirection"),
+    ("redirection", "coproc { git log -1; } 2>&1", ALLOWED, "a descriptor form after a coprocess's group touches no path"),
+    ("redirection", "coproc NAME { echo hi; } >out.txt", ALLOWED, "no gated command inside the named coprocess's group"),
     ("redirection", "{ git log -1; } 2>&1", ALLOWED, "a descriptor form after a group touches no path"),
     ("redirection", "{ git log --stdin; } </dev/null", ALLOWED, "the exempt input target after a group"),
     ("redirection", "{ git log --stdin; } <revs.txt", ALLOWED, "a revision list inside the checkout, after a group"),
@@ -3031,9 +3051,41 @@ class RefusalTests(unittest.TestCase):
             ("cat <(git log -1) >out", None),
             ("echo $(git log -1) >out", None),
             ('echo "(" git log -1 ")" >out', None),
+            # The group read off the top of the stack, where a case pattern,
+            # a clause, a subshell or a substitution leaves a command name's
+            # place, and a redirection inside the group skipped whole (#1022).
+            ("case x in (x) ( git log -1 ) <.env;; esac", ("read", "<.env", ")", "git")),
+            ("{ ( git log -1 ) >.env; }", ("write", ">.env", ")", "git")),
+            ("case x in x) echo;;& y) ( git log -1 ) <.env;; esac", ("read", "<.env", ")", "git")),
+            ("( { git log -1; } <.env )", ("read", "<.env", "}", "git")),
+            ("cat <( { git log -1; } <.env )", ("read", "<.env", "}", "git")),
+            ("case x in x) { git log -1; } <.env;; esac", ("read", "<.env", "}", "git")),
+            ("case x in x) echo; ( git log -1 ) >.env;; esac", ("write", ">.env", ")", "git")),
+            ("{ git log -1 >x; } >.env", ("write", ">.env", "}", "git")),
+            ("exec 3>&1; { git log -1; } <.env", ("read", "<.env", "}", "git")),
+            ("( { git log -1; } ) <.env", ("read", "<.env", ")", "git")),
+            # `coproc`, with or without a NAME, leaves the group in a
+            # command name's place (#1021).
+            ("coproc { git diff HEAD; } >.env", ("write", ">.env", "}", "git")),
+            ("coproc { git log --stdin; } <.env", ("read", "<.env", "}", "git")),
+            ("coproc NAME { git diff HEAD; } >.env", ("write", ">.env", "}", "git")),
+            ("coproc NAME ( git log --stdin ) <.env", ("read", "<.env", ")", "git")),
+            ("coproc NAME while true; do git diff HEAD; done >.env", ("write", ">.env", "done", "git")),
+            ("coproc { echo hi; } >out.txt; git log -1", None),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)
+
+    def test_a_grouped_refusal_gives_the_reason_for_its_kind(self) -> None:
+        # A write after a group is refused for truncating the file and a read
+        # for handing it to the command on standard input; the other reason
+        # points the model at the wrong thing to change (#1022).
+        written = gate.refusal("{ git diff HEAD; } >cosign.pub") or ""
+        read = gate.refusal("{ git log --stdin; } <.env") or ""
+        self.assertIn("opens the file for writing", written)
+        self.assertNotIn("on standard input", written)
+        self.assertIn("on standard input", read)
+        self.assertNotIn("opens the file for writing", read)
 
     def test_the_group_check_tells_grouped_rows_from_plain_ones(self) -> None:
         for pattern in GROUP_REACHING_PATTERNS:
@@ -3061,6 +3113,14 @@ class RefusalTests(unittest.TestCase):
             (["env", "-i", "shellcheck", "x"], ["-i", "shellcheck", "x"]),
             ([">", "`printf", "cosign.pub`", "shellcheck", "x"], ["shellcheck", "x"]),
             ([">", "`x`", "shellcheck", "x"], ["shellcheck", "x"]),
+            # `coproc` is a reserved word in front of the command, and the
+            # NAME after it is stepped over only before a compound command
+            # (#1021).
+            (["coproc", "git", "diff", "HEAD"], ["git", "diff", "HEAD"]),
+            (["coproc", "NAME", "while", "git", "log", "-1"], ["git", "log", "-1"]),
+            (["coproc", "NAME", "if", "git", "log", "-1"], ["git", "log", "-1"]),
+            (["coproc", "NAME", "x"], ["NAME", "x"]),
+            (["coproc", "NAME"], ["NAME"]),
         ):
             with self.subTest(segment=segment):
                 self.assertEqual(gate.command_words(segment)[0], words)

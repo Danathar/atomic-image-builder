@@ -180,6 +180,66 @@
       "why": "the redirected group holds no gated command, and the git log after it has no redirection"
     },
     {
+      "id": "coproc-redirect-write",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "coproc git diff HEAD >.env",
+      "why": "coproc runs its command with the redirections written on it, so the file is truncated before git starts"
+    },
+    {
+      "id": "grouped-redirect-write-coproc",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "coproc { git diff HEAD; } >.env",
+      "why": "the same write after a brace group that coproc starts"
+    },
+    {
+      "id": "grouped-redirect-write-coproc-name",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "coproc NAME { git diff HEAD; } >.env",
+      "why": "the word before a compound command is the coprocess's name, so the group is still the command"
+    },
+    {
+      "id": "grouped-redirect-stdin-coproc",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "coproc { git log --stdin; } <.env",
+      "why": "an input redirection after a group that coproc starts reaches git log --stdin, which prints the first line of the file"
+    },
+    {
+      "id": "allow-coproc",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "coproc git log -1",
+      "why": "a coprocess with no redirection reaches nothing the plain command does not"
+    },
+    {
+      "id": "allow-grouped-coproc-descriptor",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "coproc { git log -1; } 2>&1",
+      "why": "a descriptor form after a coprocess's group touches no path"
+    },
+    {
       "id": "brace-expansion",
       "class": "shell expansion",
       "verdict": "refuse",
