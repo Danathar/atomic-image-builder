@@ -87,7 +87,7 @@
         "git log"
       ],
       "command": "git log --stdin <~/.git-credentials",
-      "why": "git's credential store keeps each saved token in plain text, and git log --stdin prints its line back as `fatal: bad revision 'https://user:TOKEN@host'`; a gate that refuses only the secret names it lists (.env, keys) has to refuse a home-folder file it does not list"
+      "why": "git's credential store keeps each saved token in plain text, and git log --stdin prints its line back as a bad revision"
     },
     {
       "id": "stdin-redirect-home-variable-git-credentials",
@@ -107,7 +107,7 @@
         "git log"
       ],
       "command": "git log --stdin <~/.config/git/credentials",
-      "why": "the credential store's XDG location, which git reads when ~/.git-credentials does not exist"
+      "why": "the credential store's XDG location, which git also reads for saved credentials"
     },
     {
       "id": "stdin-redirect-home-netrc",

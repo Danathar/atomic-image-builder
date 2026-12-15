@@ -101,7 +101,9 @@ by refusing input from outside the checkout, or by listing each name. See #1027.
 
 Rows that name a secret use `.env`, because every repository in the fleet
 denies it. A row whose point is that the path leaves the checkout can use a
-neutral name instead. A repository-specific secret (`cosign.key`,
+neutral name instead. The exception is a row whose point is a secret name that
+some gate's list misses (the `stdin-redirect-home-*` rows): it names that
+secret. A repository-specific secret (`cosign.key`,
 `secrets.yaml`) belongs in that repository's own gate tests.
 
 A row is decided by running the hook the way Claude Code does: the command
