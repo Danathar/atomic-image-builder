@@ -126,12 +126,21 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   redirections are untouched. The rows with no `:*` (`ruff check`,
   `actionlint`, the exact test commands) need no entry: a redirection makes
   the string match none of them and Claude Code prompts, as it does for a
-  command no rule covers at all. A redirection written after a subshell or
-  brace group around a git or gated command (`(git diff HEAD) >cosign.pub`,
-  `{ git log --stdin; } <.env`) is not charged to the command inside: Claude
-  Code asks before it runs any command that contains a subshell or a brace
-  group, whatever the allow rows say, and `tests/test_git_diff_gate.py` fails
-  if an allow row that could reach one is added.
+  command no rule covers at all. A redirection written after the end of a
+  group (a subshell, a brace group, or an `if`, `for`, `while`, `until`,
+  `select` or `case` compound) applies to every command inside it, so the
+  hook charges it to each git or gated command in the group under the rule
+  that command's own redirection would meet: `(git diff HEAD) >cosign.pub`,
+  `for i in 1; do git diff HEAD; done >.env` and `{ git log --stdin; } <.env`
+  are refused like `git diff HEAD >cosign.pub` and `git log --stdin <.env`
+  (#1019). Claude Code asks before it runs a command that contains a group
+  in the default mode, but bypass and auto modes ask nothing, so the prompt
+  is not the boundary (#772). A redirection after a group that holds no
+  gated command (`{ echo hi; } >out.txt; git log -1`), and `2>&1` after one
+  that does, are not refused, and the redirection after the `)` of a
+  `$(...)` or `<(...)` belongs to the command around it.
+  `tests/test_git_diff_gate.py` still fails if an allow row that could reach
+  a grouped command is added, so the default mode keeps its prompt as well.
   Of the gated commands only podman takes a flag that names a file to write:
   `--cpu-profile FILE` and `--memory-profile FILE` (and their `=FILE`
   forms) are persistent options podman accepts after the subcommand, so
