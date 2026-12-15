@@ -4338,6 +4338,56 @@ def grouped_redirection(
     return None
 
 
+def exec_reading_redirection(
+    tokens: list[str], masked: list[str], raws: list[str]
+) -> str | None:
+    """The target of an input redirection an `exec` opens for the commands
+    after it, when a gated reader of standard input runs in the same string
+    and the target could hand it a denied file; None otherwise.
+
+    An `exec` with no command applies its redirections to the shell itself,
+    so `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin <&3`
+    print the file's first line exactly as `git log --stdin <.env` does
+    (#1024). Both `<` and the read-write `<>` open the path for reading; the
+    target is held to unsafe_reading_redirection()'s rules. eval runs its
+    text in this shell too, so the text of every eval in the string is read
+    alongside it: `eval 'exec <.env'; git log --stdin` opens the same file.
+    """
+    texts = [(tokens, masked, raws)]
+    for positions in segment_positions(tokens, masked):
+        invocation = command_words(
+            [tokens[index] for index in positions],
+            [masked[index] for index in positions],
+            [raws[index] for index in positions],
+        )
+        for text, inner_tokens, inner_masked, _inner in evaluated_commands(
+            builtin_words(invocation)
+        ):
+            inner_raws = raw_words(text)
+            if len(inner_tokens) == len(inner_masked) == len(inner_raws):
+                texts.append((inner_tokens, inner_masked, inner_raws))
+    if not any(
+        reads
+        for text in texts
+        for _writes, reads, _name in group_charges(*text)
+    ):
+        return None
+    for text_tokens, text_masked, text_raws in texts:
+        for positions in segment_positions(text_tokens, text_masked):
+            segment = [text_tokens[index] for index in positions]
+            twins = [text_masked[index] for index in positions]
+            invocation = command_words(
+                segment, twins, [text_raws[index] for index in positions]
+            )
+            if invocation.words or not invocation.wrappers or invocation.wrappers[-1][1] != "exec":
+                continue
+            opened = ["<" if token == "<>" else token for token in segment]
+            target = unsafe_reading_redirection(opened, twins)
+            if target is not None:
+                return target
+    return None
+
+
 def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
     """Pop the innermost open group of one of `kinds`, and every group opened
     inside it, and return it; None, leaving the stack alone, when none is open.
@@ -5453,6 +5503,19 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                     f"{token} names a path outside the checkout; git diff implies "
                     "--no-index for operands like it, which reads any file on disk"
                 )
+    opened = exec_reading_redirection(tokens, masked, raws)
+    if opened is not None:
+        return (
+            f"`exec <{opened}` runs no command, so bash opens {opened} for the shell "
+            "itself and every later command in the string reads it: `exec <.env; git "
+            "log --stdin` prints the first line of the file exactly as `git log --stdin "
+            "<.env` does, and `exec 3<.env` hands it to a later `<&3`. A file that "
+            "leaves the checkout, or that carries one of the shapes the "
+            "Read(./cosign.key), Read(./.env) and Read(**/*.pem) deny rules in "
+            ".claude/settings.json name, is refused on the command itself and so "
+            "here (#1024); redirect from a file inside the checkout, spelled out in "
+            "full (exec </dev/null is not refused)"
+        )
     grouped = grouped_redirection(tokens, masked, raws)
     if grouped is not None:
         kind, redirection, closer, gated = grouped

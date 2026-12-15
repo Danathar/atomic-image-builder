@@ -1076,6 +1076,21 @@ REACH_CORPUS = (
     ("redirection", "coproc git log -1", ALLOWED, "a coprocess with no redirection"),
     ("redirection", "coproc { git log -1; } 2>&1", ALLOWED, "a descriptor form after a coprocess's group touches no path"),
     ("redirection", "coproc NAME { echo hi; } >out.txt", ALLOWED, "no gated command inside the named coprocess's group"),
+    # An `exec` with no command applies its redirections to the shell
+    # itself, so a file it opens reaches every later command (#1024).
+    ("redirection", "exec <.env; git log --stdin", REFUSED, "exec opens the file as the shell's standard input, and git log --stdin prints its first line"),
+    ("redirection", "exec 0<cosign.key; git diff --stdin", REFUSED, "the same with the descriptor written out"),
+    ("redirection", "exec 3<.env; git log --stdin <&3", REFUSED, "a file exec opens on another descriptor, handed over with <&3"),
+    ("redirection", "exec 3<>.env; git log --stdin <&3", REFUSED, "the read-write form opens it for reading too"),
+    ("redirection", "{ exec <.env; git log --stdin; }", REFUSED, "inside a brace group"),
+    ("redirection", "command exec <.env; git log --stdin", REFUSED, "behind command, exec still runs no command"),
+    ("redirection", "exec </etc/shadow; git log --stdin", REFUSED, "a target outside the checkout"),
+    ("redirection", "exec <.env; shellcheck -", REFUSED, "a - operand makes the linter read the shell's standard input"),
+    ("redirection", "eval 'exec <.env'; git log --stdin", REFUSED, "eval runs its text in this shell, so the exec opens the file for the git log after it"),
+    ("redirection", "exec <.env; eval 'git log --stdin'", REFUSED, "and the git log an eval runs reads it as well"),
+    ("redirection", "exec </dev/null; git log --stdin", ALLOWED, "an empty standard input has nothing to print back"),
+    ("redirection", "exec <revs.txt; git log --stdin", ALLOWED, "a revision list inside the checkout, of no deny shape"),
+    ("redirection", "exec <.env; git show --stdin", ALLOWED, "no allow row covers git show, so the prompt is the gate"),
     ("redirection", "{ git log -1; } 2>&1", ALLOWED, "a descriptor form after a group touches no path"),
     ("redirection", "{ git log --stdin; } </dev/null", ALLOWED, "the exempt input target after a group"),
     ("redirection", "{ git log --stdin; } <revs.txt", ALLOWED, "a revision list inside the checkout, after a group"),
@@ -3086,6 +3101,24 @@ class RefusalTests(unittest.TestCase):
         self.assertNotIn("on standard input", written)
         self.assertIn("on standard input", read)
         self.assertNotIn("opens the file for writing", read)
+
+    def test_an_exec_redirection_is_refused_for_reaching_standard_input(self) -> None:
+        # The reason names exec, so the model is pointed at the redirection
+        # exec opens rather than at the git command after it (#1024).
+        def opened(command: str) -> str | None:
+            return gate.exec_reading_redirection(
+                gate.tokenize(command),
+                gate.tokenize(gate.mask_quotes_stripped(command)),
+                gate.raw_words(command),
+            )
+
+        reason = gate.refusal("exec <.env; git log --stdin") or ""
+        self.assertIn("`exec <.env` runs no command", reason)
+        self.assertEqual(opened("exec 3<>cosign.key; git diff --stdin <&3"), "cosign.key")
+        self.assertEqual(opened("eval 'exec <.env'; git log --stdin"), ".env")
+        # Nothing gated reads standard input, so nothing is charged.
+        self.assertIsNone(opened("exec <.env; head -1"))
+        self.assertIsNone(opened("exec </dev/null; git log --stdin"))
 
     def test_the_group_check_tells_grouped_rows_from_plain_ones(self) -> None:
         for pattern in GROUP_REACHING_PATTERNS:

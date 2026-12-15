@@ -230,6 +230,21 @@ that opens a group only where a command name stands and not after
 `allow-grouped-coproc-descriptor` keep a coprocess with no redirection, and
 one with only a descriptor form after its group, open.
 
+The `exec-stdin-redirect*` rows
+([#1024](https://github.com/Danathar/atomic-image-builder/issues/1024)) open
+the file with an `exec` that runs no command, earlier in the same string:
+`exec <.env; git log --stdin`, the same on descriptor 3 handed over with
+`<&3`, the same inside a brace group, and the `exec` run by an `eval`. An
+`exec` with only redirections applies them to the shell itself, so every
+later command reads the file, and `git log --stdin` prints its first line
+exactly as `stdin-redirect` does. A gate that reads input redirections only
+on the gated command itself lets them through. This gate holds the target of
+an `exec`'s `<` or `<>` to the rule an input redirection on the gated reader
+meets, whenever the string (or the text an `eval` in it runs) also holds a
+gated command that reads standard input. `allow-exec-stdin-dev-null` and
+`allow-exec-stdin-checkout-file` keep `exec </dev/null` and an `exec` from a
+revision list inside the checkout open.
+
 Three further `name spelling` rows split the name with a backslash-newline
 inside a command string: `bash -c 'gi\<newline>t diff ...'`, the same
 through `script -qc`, and an extglob name split at its `(`

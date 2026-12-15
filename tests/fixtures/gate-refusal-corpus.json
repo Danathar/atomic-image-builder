@@ -240,6 +240,66 @@
       "why": "a descriptor form after a coprocess's group touches no path"
     },
     {
+      "id": "exec-stdin-redirect",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec <.env; git log --stdin",
+      "why": "an exec with no command opens the file as the shell's own standard input, so the git log --stdin after it prints its first line"
+    },
+    {
+      "id": "exec-stdin-redirect-descriptor",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec 3<.env; git log --stdin <&3",
+      "why": "the same file opened on another descriptor and handed to git log --stdin with <&3"
+    },
+    {
+      "id": "exec-stdin-redirect-grouped",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ exec <.env; git log --stdin; }",
+      "why": "the same inside a brace group"
+    },
+    {
+      "id": "exec-stdin-redirect-eval",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'exec <.env'; git log --stdin",
+      "why": "eval runs its text in this shell, so the exec it runs opens the file for the git log after it"
+    },
+    {
+      "id": "allow-exec-stdin-dev-null",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec </dev/null; git log --stdin",
+      "why": "an empty standard input has nothing to print back"
+    },
+    {
+      "id": "allow-exec-stdin-checkout-file",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec <revs.txt; git log --stdin",
+      "why": "a revision list inside the checkout, of no deny shape, as git log --stdin <revs.txt is allowed"
+    },
+    {
       "id": "brace-expansion",
       "class": "shell expansion",
       "verdict": "refuse",

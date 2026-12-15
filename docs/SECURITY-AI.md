@@ -139,6 +139,13 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   gated command (`{ echo hi; } >out.txt; git log -1`), and `2>&1` after one
   that does, are not refused, and the redirection after the `)` of a
   `$(...)` or `<(...)` belongs to the command around it.
+  An `exec` that runs no command applies its redirections to the shell
+  itself, so a file it opens reaches every later command in the string:
+  `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin <&3` are
+  refused like `git log --stdin <.env` whenever the string, or the text an
+  `eval` in it runs, holds a gated command that reads standard input (#1024).
+  `exec </dev/null` and an `exec` from a file inside the checkout of no deny
+  shape are not refused.
   `tests/test_git_diff_gate.py` still fails if an allow row that could reach
   a grouped command is added, so the default mode keeps its prompt as well.
   Of the gated commands only podman takes a flag that names a file to write:
