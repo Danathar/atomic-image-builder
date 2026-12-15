@@ -4213,10 +4213,12 @@ def grouped_redirection(
     stack: list[_Group] = []
     command = True  # does the next word stand where a command name does?
     function_name = False
+    time_options = False  # is the word just read `time`, or its `-p` option?
     index = 0
     while index < len(tokens):
         spend()
         token, twin, raw = tokens[index], masked[index], raws[index]
+        after_time, time_options = time_options, False
         writes, reads, name = charges[index]
         if writes or reads:
             for group in stack:
@@ -4257,9 +4259,10 @@ def grouped_redirection(
             command = True
         elif REDIRECTION.match(twin):
             index += 2  # the operator and its target; the command position holds
+            time_options = after_time
             continue
         elif DESCRIPTOR.match(token) and index + 1 < len(tokens) and REDIRECTION.match(masked[index + 1]):
-            pass  # the descriptor of the redirection that follows
+            time_options = after_time  # the descriptor of the redirection that follows
         elif top is not None and top.kind == "case" and top.state != "body":
             if raw == "in" and top.state == "head":
                 top.state = "pattern"
@@ -4283,8 +4286,12 @@ def grouped_redirection(
         elif command and raw == "function":
             function_name = True
             command = False
+        elif command and after_time and raw in ("-p", "--"):
+            # `time -p { ...; }`: the option is not the command, so the group
+            # or the command after it still stands where a command name does.
+            time_options = raw == "-p"
         elif command and (raw in GROUP_COMMAND_WORDS or assignment(token) is not None):
-            command = True
+            time_options = raw == "time"
         else:
             command = False
         if closed is not None and (closed.writes or closed.reads):
