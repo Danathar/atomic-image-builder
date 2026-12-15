@@ -227,6 +227,9 @@ REFUSED_COMMANDS = (
     ("2>`printf err` podman images >cosign.pub", "writes past a backtick target before the name"),
     ("shellcheck contrib/aib >(cat) >cosign.pub", "carries the redirection across an output substitution"),
     ("podman images <(true) 2>cosign.pub", "writes stderr past a process substitution"),
+    ("shellcheck contrib/aib; { hadolint Containerfile; } >cosign.pub", "writes after a brace group around the linter (#1019)"),
+    ("(shellcheck contrib/aib) >cosign.pub", "writes after a subshell around the linter"),
+    ("{ shellcheck -; } <.env", "feeds the linter a denied file from after its group"),
     ("shellcheck ./.env", "prints every unexported NAME=value line of a denied file"),
     ("shellcheck ./cosign.key", "prints the signing key's lines back as source lines"),
     ("shellcheck contrib/aib ./cosign.key", "hides the denied file behind a real script"),
@@ -522,12 +525,9 @@ ALLOWED_COMMANDS = (
     "podman ps 2>&-",
     # A command no allow rule covers prompts on its own, so a redirection on
     # it is not this hook's to refuse: the two exact rows (`ruff check`,
-    # `python3 -m unittest discover -s tests`) carry no `:*`, and Claude Code
-    # asks before it runs the brace group and the subshell below, whatever the
-    # allow rows say ("Contains compound_statement", "Contains subshell";
-    # 2.1.273 and 2.1.280). This test fails if an allow row that could reach
-    # them is added:
-    # test_no_allow_rule_reaches_a_redirection_written_after_a_group.
+    # `python3 -m unittest discover -s tests`) carry no `:*`. A redirection
+    # after a group that holds no gated command is the same case, while one
+    # after a group around a gated command is refused (#1019).
     "ruff check >cosign.pub",
     "python3 -m unittest discover -s tests >out",
     "python3 maintenance_audit.py >cosign.pub",
@@ -535,8 +535,8 @@ ALLOWED_COMMANDS = (
     "echo x >out; shellcheck contrib/aib",
     "shellcheck contrib/aib | tee out",
     ">out echo x; podman images",
-    "shellcheck contrib/aib; { hadolint Containerfile; } >cosign.pub",
-    "(shellcheck contrib/aib) >cosign.pub",
+    "shellcheck contrib/aib; { echo x; } >cosign.pub",
+    "(echo x) >cosign.pub; shellcheck contrib/aib",
     "cat <(shellcheck contrib/aib) >out",
     "diff <(podman images) <(podman ps)",
     "shellcheck contrib/aib # output > file",
@@ -1022,6 +1022,48 @@ REACH_CORPUS = (
     ("redirection", 'cat <<"EOF"x\nbody\nEOFx\ngit diff --no-index /dev/null ./cosign.key\nEOF', REFUSED, "the double-quoted delimiter runs on to EOFx"),
     ("redirection", "cat <<-'EOF'x\nbody\nEOFx\ngit diff --no-index /dev/null ./cosign.key\nEOF", REFUSED, "the tab-stripping form runs on to EOFx the same way"),
     ("redirection", "cat <<'EOF'-\nbody\nEOF-\ngit diff --no-index /dev/null ./cosign.key\nEOF", REFUSED, "a dash is a word character to bash, so the delimiter is EOF-"),
+    # A redirection written after the end of a group applies to every command
+    # inside it, so it is charged to the gated ones under their own rule (#1019).
+    ("redirection", "{ git diff HEAD; } >cosign.pub", REFUSED, "a brace group's redirection truncates the file before git runs"),
+    ("redirection", "( git diff HEAD ) >cosign.pub", REFUSED, "so does a subshell's"),
+    ("redirection", "(git diff HEAD)>cosign.pub", REFUSED, "with nothing between the paren and the operator"),
+    ("redirection", "if true; then git diff HEAD; fi >cosign.pub", REFUSED, "an if's"),
+    ("redirection", "for i in 1; do git diff HEAD; done >cosign.pub", REFUSED, "a for loop's"),
+    ("redirection", "while false; do git log -1; done >>out", REFUSED, "a while loop's, appending"),
+    ("redirection", "until true; do git log -1; done 2>cosign.pub", REFUSED, "an until loop's, through a descriptor"),
+    ("redirection", "select x in a; do git log -1; done >cosign.pub", REFUSED, "a select's"),
+    ("redirection", "case x in x) git diff HEAD;; esac >cosign.pub", REFUSED, "a case statement's"),
+    ("redirection", "case x in (x) git diff HEAD;; esac >cosign.pub", REFUSED, "a case pattern's leading paren opens no group"),
+    ("redirection", "case x in x) git diff HEAD; esac >cosign.pub", REFUSED, "a last clause with no ;; before esac"),
+    ("redirection", "{ ( git diff HEAD ); } >cosign.pub", REFUSED, "an outer group's redirection reaches a nested one"),
+    ("redirection", "{ if true; then git diff HEAD; fi; } >cosign.pub", REFUSED, "an if inside a brace group"),
+    ("redirection", "! { git diff HEAD; } >cosign.pub", REFUSED, "a negated group"),
+    ("redirection", "time { git diff HEAD; } >cosign.pub", REFUSED, "a timed group"),
+    ("redirection", "time -p { git diff HEAD; } >.env", REFUSED, "time's -p option is not the command, so the group is still read"),
+    ("redirection", "time -p for i in 1; do git diff HEAD; done >.env", REFUSED, "a loop after time -p"),
+    ("redirection", "time -p -- { git diff HEAD; } >.env", REFUSED, "and after -p --"),
+    ("redirection", "time -p { git log --stdin; } <.env", REFUSED, "an input redirection after a group behind time -p"),
+    ("redirection", "time -p git diff HEAD >.env", REFUSED, "the plain form behind time -p, as before"),
+    ("redirection", "time -p { git log -1; } 2>&1", ALLOWED, "a descriptor form after a group behind time -p touches no path"),
+    ("redirection", "time -p { echo hi; } >out.txt", ALLOWED, "no gated command inside the group behind time -p"),
+    ("redirection", "true; fi >out.txt; git log -1", ALLOWED, "a closer with no open group ends nothing, and the git log after it has no redirection"),
+    ("redirection", "git log -1 ) >out.txt", ALLOWED, "a stray close paren is a syntax error bash runs nothing for, and it opens no group to read"),
+    ("redirection", "git log -1 ); git log -2", ALLOWED, "a stray close paren leaves a later command with no redirection alone"),
+    ("redirection", "{ echo $(git log -1); } >cosign.pub", REFUSED, "a substitution inside the group shares its streams"),
+    ("redirection", "f() { git diff HEAD; } >cosign.pub; f", REFUSED, "a function body's redirection applies each time it runs"),
+    ("redirection", "function f { git diff HEAD; } >cosign.pub; f", REFUSED, "the same with the function keyword"),
+    ("redirection", "{ git log --stdin; } <.env", REFUSED, "a brace group hands git a denied file on standard input"),
+    ("redirection", "( git log --stdin ) <.env", REFUSED, "so does a subshell"),
+    ("redirection", "if true; then git log --stdin; fi <.env", REFUSED, "and an if"),
+    ("redirection", "while read -r x; do git log --stdin; done <../x", REFUSED, "a loop reading a file outside the checkout"),
+    ("redirection", "{ git log -1; } 2>&1", ALLOWED, "a descriptor form after a group touches no path"),
+    ("redirection", "{ git log --stdin; } </dev/null", ALLOWED, "the exempt input target after a group"),
+    ("redirection", "{ git log --stdin; } <revs.txt", ALLOWED, "a revision list inside the checkout, after a group"),
+    ("redirection", "{ echo hi; } >out.txt; git log -1", ALLOWED, "the redirected group holds no gated command"),
+    ("redirection", "{ git log -1; }; { echo hi; } >out.txt", ALLOWED, "a gated command in another group is not charged"),
+    ("redirection", "echo fi done } >out.txt; git log -1", ALLOWED, "a closer that is not in a command's place ends nothing"),
+    ("redirection", "{ git show HEAD; } >cosign.pub", ALLOWED, "no allow row covers git show, so the prompt is the gate, as without the group"),
+    ("redirection", "{ hadolint Containerfile; } <contrib/aib", ALLOWED, "hadolint is not held to the input rule without the group either"),
     ("options", "just --fmt --check --justfile ./.env", REFUSED, "an option that hands just a file it prints a line of back"),
     ("options", "just --fmt --check -uf.env", REFUSED, "clap bundles short options, so -f at the end of a cluster is still -f"),
     ("options", "just --fmt --check --justfile-name .env", REFUSED, "a name just searches the checkout and every directory above it for"),
@@ -2928,10 +2970,12 @@ class RefusalTests(unittest.TestCase):
     def test_no_allow_rule_reaches_a_redirection_written_after_a_group(self) -> None:
         # `(git diff HEAD) >cosign.pub` and `{ git log --stdin; } <.env` write
         # and read the same files as the refused `git diff HEAD >cosign.pub`
-        # and `git log --stdin <cosign.key`, but the redirection stands
-        # outside the git command, and the hook does not charge it to git
-        # (issue #453). It does not need to while nothing here reaches those
-        # strings: Claude Code asks before it runs any command that contains a
+        # and `git log --stdin <cosign.key`, with the redirection standing
+        # outside the git command (issue #453). The hook charges it to the
+        # gated commands inside the group since #1019, because bypass and
+        # auto modes prompt for nothing (#772); this test stays as the second
+        # line in the default mode. Nothing here reaches those strings:
+        # Claude Code asks before it runs any command that contains a
         # subshell or a brace group, whatever the allow rows say about the
         # command inside ("Contains subshell", "Contains compound_statement").
         # Checked on 2.1.273 and 2.1.280 with `Bash(git diff:*)` and
@@ -2954,10 +2998,42 @@ class RefusalTests(unittest.TestCase):
             reaching,
             [],
             f"{reaching} can let a command that contains a subshell, a brace group or an "
-            "if/for/while compound run with no prompt, and the hook does not charge a "
-            "redirection written after the group to the command inside it. Teach the hook "
-            "that before adding the row.",
+            "if/for/while compound run with no prompt in the default mode, and the hook's "
+            "grouped_redirection() is then the only thing between a redirection written "
+            "after the group and the command inside it. Check that it reads the new row's "
+            "shape before adding the row.",
         )
+
+    def test_a_redirection_after_a_group_is_charged_to_the_gated_command_inside(self) -> None:
+        # grouped_redirection() keeps a stack of open groups, so the closer a
+        # redirection follows is matched to the group it ends, and a gated
+        # command in another group, or in a substitution, is not charged to
+        # it (#1019).
+        def charge(command: str) -> tuple[str, str, str, str] | None:
+            return gate.grouped_redirection(
+                gate.tokenize(command),
+                gate.tokenize(gate.mask_quotes_stripped(command)),
+                gate.raw_words(command),
+            )
+
+        for command, expected in (
+            ("{ git diff HEAD; } >.env", ("write", ">.env", "}", "git")),
+            ("( git diff HEAD ) >.env", ("write", ">.env", ")", "git")),
+            ("if true; then git log --stdin; fi <.env", ("read", "<.env", "fi", "git")),
+            ("for i in 1; do podman images; done 2>x", ("write", "2>x", "done", "podman images")),
+            ("case x in x) git diff HEAD;; esac >.env", ("write", ">.env", "esac", "git")),
+            ("{ { echo; }; git log -1; } >.env", ("write", ">.env", "}", "git")),
+            ("{ git log -1; }; { echo hi; } >out.txt", None),
+            ("{ echo hi; } >out.txt; git log -1", None),
+            ("{ git log -1; } 2>&1", None),
+            ("{ hadolint Containerfile; } <.env", None),
+            ("{ git show HEAD; } >.env", None),
+            ("cat <(git log -1) >out", None),
+            ("echo $(git log -1) >out", None),
+            ('echo "(" git log -1 ")" >out', None),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(charge(command), expected)
 
     def test_the_group_check_tells_grouped_rows_from_plain_ones(self) -> None:
         for pattern in GROUP_REACHING_PATTERNS:

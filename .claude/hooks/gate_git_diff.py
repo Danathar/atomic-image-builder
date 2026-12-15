@@ -4106,6 +4106,228 @@ def writing_redirection(segment: list[str]) -> str | None:
     return None
 
 
+# The reserved words that open a compound command bash can redirect as a
+# whole, and the word that closes each. A `{` and a `(` open one too; they
+# are read as tokens in grouped_redirection() rather than through this table.
+COMPOUND_OPENERS = frozenset({"if", "for", "while", "until", "select", "case"})
+COMPOUND_CLOSERS = {
+    "fi": frozenset({"if"}),
+    "done": frozenset({"for", "while", "until", "select"}),
+    "esac": frozenset({"case"}),
+}
+# The words after which the next word still stands where a command name
+# does: `if`, `while` and `until` start their condition, `then`, `do`,
+# `else` and `elif` their body, and `!` and `time` the pipeline they lead.
+GROUP_COMMAND_WORDS = LEADING_RESERVED_WORDS | {"time"}
+# What ends one case clause; the next word is a pattern, not a command.
+CASE_SEPARATORS = frozenset({";;", ";&", ";;&"})
+# The gated commands that read standard input and print a line of it back,
+# so an input redirection on them is refused (shellcheck_refusal() and
+# just_refusal() read it for these; a listed git subcommand is read in
+# typed_refusal()).
+STDIN_READING_PREFIXES = frozenset({("shellcheck",), ("just", "--fmt", "--check")})
+
+
+class _Group:
+    """One open compound command, for grouped_redirection().
+
+    `kind` is the word or token that opened it (`{`, `(`, `if`, `for`,
+    `case` and so on), or `$(` for a command or process substitution, which
+    is tracked so its `)` is not read as the end of a subshell. `writes` and
+    `reads` record whether a gated command inside it is held to the write
+    rule and to the input rule, and `gated` names the first such command.
+    `state` is a case statement's place: `head` before its `in`, `pattern`
+    where a pattern stands, `body` inside a clause.
+    """
+
+    __slots__ = ("kind", "start", "writes", "reads", "gated", "state")
+
+    def __init__(self, kind: str, start: int) -> None:
+        self.kind = kind
+        self.start = start
+        self.writes = False
+        self.reads = False
+        self.gated = ""
+        self.state = "head"
+
+
+def group_charges(
+    tokens: list[str], masked: list[str], raws: list[str]
+) -> list[tuple[bool, bool, str]]:
+    """Per token, whether the command it belongs to is held to the write rule
+    and to the input rule for a redirection on it, and the command's name.
+
+    These are the rules typed_refusal() applies to a redirection written on
+    the command itself: every gated prefix and every git invocation not read
+    as an unlisted subcommand refuses a redirection that writes a path
+    (writing_redirection()); a listed git invocation, shellcheck and `just
+    --fmt --check` refuse an input redirection that could hand them a denied
+    file (unsafe_reading_redirection()).
+    """
+    charges: list[tuple[bool, bool, str]] = [(False, False, "")] * len(tokens)
+    for positions in segment_positions(tokens, masked):
+        invocation = command_words(
+            [tokens[index] for index in positions],
+            [masked[index] for index in positions],
+            [raws[index] for index in positions],
+        )
+        prefix = gated_prefix(invocation)
+        listed_git = (
+            git_arguments(invocation) is not None and not unlisted_git_subcommand(invocation)
+        )
+        writes = prefix is not None or listed_git
+        reads = listed_git or prefix in STDIN_READING_PREFIXES
+        if not (writes or reads):
+            continue
+        name = " ".join(prefix) if prefix is not None else "git"
+        for index in positions:
+            charges[index] = (writes, reads, name)
+    return charges
+
+
+def grouped_redirection(
+    tokens: list[str], masked: list[str], raws: list[str]
+) -> tuple[str, str, str, str] | None:
+    """A redirection written after the end of a compound command that holds a
+    gated command, which the rule for that command refuses, or None.
+
+    bash applies a redirection written after `}`, the `)` of a subshell,
+    `fi`, `done` or `esac` to every command inside the group it ends, so `{
+    git diff HEAD; } >.env` truncates the file and `( git log --stdin ) <.env`
+    prints its first line, exactly as the refused plain forms do (#1019). The
+    segments typed_refusal() reads put that redirection in a command of its
+    own with no git in it, so it is charged here instead: a stack of the
+    groups open at each token, each marked once a gated command runs inside
+    it (a substitution inside a group marks it too, since the group's
+    streams are its streams as well), and on a closer the words up to the
+    next operator are read with the rule the commands inside would apply.
+
+    Returned as (kind, redirection, closer, gated name), `kind` being
+    `write` or `read`. A `$(...)`, `<(...)` or `>(...)` is not a group: the
+    redirection after its `)` belongs to the command around it, which is
+    read on its own. A reserved word counts only where a command name
+    stands and typed without quotes, as bash reads it, and a case pattern's
+    `)` (or its optional leading `(`) opens and closes nothing.
+    """
+    charges = group_charges(tokens, masked, raws)
+    stack: list[_Group] = []
+    command = True  # does the next word stand where a command name does?
+    function_name = False
+    time_options = False  # is the word just read `time`, or its `-p` option?
+    index = 0
+    while index < len(tokens):
+        spend()
+        token, twin, raw = tokens[index], masked[index], raws[index]
+        after_time, time_options = time_options, False
+        writes, reads, name = charges[index]
+        if writes or reads:
+            for group in stack:
+                group.writes = group.writes or writes
+                group.reads = group.reads or reads
+                group.gated = group.gated or name
+        closed: _Group | None = None
+        top = stack[-1] if stack else None
+        if twin == "(":
+            if top is not None and top.kind == "case" and top.state == "pattern":
+                pass  # a case pattern's optional opening paren
+            elif index > 0 and masked[index - 1].endswith("$") and not is_operator(masked[index - 1]):
+                stack.append(_Group("$(", index))
+            else:
+                stack.append(_Group("(", index))
+            command = True
+        elif twin in PROCESS_SUBSTITUTION:
+            stack.append(_Group("$(", index))
+            command = True
+        elif twin == ")":
+            if top is not None and top.kind in ("(", "$("):
+                stack.pop()
+                command = False
+                if top.kind == "(":
+                    if top.start == index - 1:
+                        # `name()`: a function's compound body follows.
+                        command = True
+                    else:
+                        closed = top
+            elif top is not None and top.kind == "case":
+                top.state = "body"
+                command = True
+            else:
+                command = False
+        elif is_operator(twin) and twin not in ("{", "}"):
+            if twin in CASE_SEPARATORS and top is not None and top.kind == "case":
+                top.state = "pattern"
+            command = True
+        elif REDIRECTION.match(twin):
+            index += 2  # the operator and its target; the command position holds
+            time_options = after_time
+            continue
+        elif DESCRIPTOR.match(token) and index + 1 < len(tokens) and REDIRECTION.match(masked[index + 1]):
+            time_options = after_time  # the descriptor of the redirection that follows
+        elif top is not None and top.kind == "case" and top.state != "body":
+            if raw == "in" and top.state == "head":
+                top.state = "pattern"
+            elif raw == "esac" and top.state == "pattern":
+                closed = stack.pop()
+            command = False
+        elif function_name:
+            function_name = False
+            command = True
+        elif command and raw == "{":
+            stack.append(_Group("{", index))
+        elif command and raw == "}":
+            closed = _pop_group(stack, frozenset({"{"}))
+            command = False
+        elif command and raw in COMPOUND_OPENERS:
+            stack.append(_Group(raw, index))
+            command = raw in ("if", "while", "until")
+        elif command and raw in COMPOUND_CLOSERS:
+            closed = _pop_group(stack, COMPOUND_CLOSERS[raw])
+            command = False
+        elif command and raw == "function":
+            function_name = True
+            command = False
+        elif command and after_time and raw in ("-p", "--"):
+            # `time -p { ...; }`: the option is not the command, so the group
+            # or the command after it still stands where a command name does.
+            time_options = raw == "-p"
+        elif command and (raw in GROUP_COMMAND_WORDS or assignment(token) is not None):
+            time_options = raw == "time"
+        else:
+            command = False
+        if closed is not None and (closed.writes or closed.reads):
+            end = index + 1
+            while end < len(tokens) and not is_operator(masked[end]):
+                end += 1
+            run = tokens[index + 1 : end]
+            run_twins = masked[index + 1 : end]
+            if closed.writes:
+                written = writing_redirection(run)
+                if written is not None:
+                    return ("write", written, raw, closed.gated)
+            if closed.reads:
+                target = unsafe_reading_redirection(run, run_twins)
+                if target is not None:
+                    return ("read", f"<{target}", raw, closed.gated)
+        index += 1
+    return None
+
+
+def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
+    """Pop the innermost open group of one of `kinds`, and every group opened
+    inside it, and return it; None, leaving the stack alone, when none is open.
+
+    A closer whose group is not the innermost is a syntax error bash runs
+    nothing for; ending the nearest group it can end keeps the outer ones
+    read the way bash would read the rest.
+    """
+    for position in range(len(stack) - 1, -1, -1):
+        if stack[position].kind in kinds:
+            group = stack[position]
+            del stack[position:]
+            return group
+    return None
+
+
 def global_refusal(arguments: list[str]) -> str | None:
     """The refused option, if one appears before the subcommand.
 
@@ -5205,6 +5427,33 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                     f"{token} names a path outside the checkout; git diff implies "
                     "--no-index for operands like it, which reads any file on disk"
                 )
+    grouped = grouped_redirection(tokens, masked, raws)
+    if grouped is not None:
+        kind, redirection, closer, gated = grouped
+        if kind == "write":
+            return (
+                f"{redirection} is written after the `{closer}` that ends a group holding "
+                f"`{gated}`, and bash applies a redirection written there to every command "
+                "inside the group, so the shell opens the file for writing before "
+                f"`{gated}` runs and truncates it whatever the command then prints: "
+                "`{ git diff HEAD; } >cosign.pub` is the write this hook refuses for "
+                "`git diff HEAD >cosign.pub`, with braces around it. Bypass and auto "
+                "modes prompt for nothing, so the group is held to the rule its command "
+                "is (#1019); read the output on stdout, or pipe it (2>&1, >&2 and a "
+                "redirection after a group with no gated command in it are not refused)"
+            )
+        return (
+            f"{redirection} is written after the `{closer}` that ends a group holding "
+            f"`{gated}`, and bash hands that file to every command inside the group on "
+            f"standard input, so `{gated}` reads it exactly as it would with the "
+            "redirection written on the command itself: git log --stdin prints the "
+            "first line that is not a revision, shellcheck prints the source line "
+            "above each diagnostic, and just prints the line it could not parse. A file that leaves the checkout, or that carries one of "
+            "the shapes the Read(./cosign.key), Read(./.env) and Read(**/*.pem) deny "
+            "rules in .claude/settings.json name, is refused there and so here (#1019); "
+            "redirect from a file inside the checkout, spelled out in full (</dev/null "
+            "and a here-string are not refused)"
+        )
     return None
 
 

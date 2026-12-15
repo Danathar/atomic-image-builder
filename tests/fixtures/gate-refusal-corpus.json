@@ -80,6 +80,106 @@
       "why": "git log --stdin prints the first line of the file on standard input"
     },
     {
+      "id": "grouped-redirect-write-brace",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "{ git diff HEAD; } >.env",
+      "why": "bash applies a redirection written after a brace group to every command inside it, so the file is truncated before git starts"
+    },
+    {
+      "id": "grouped-redirect-write-subshell",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "( git diff HEAD ) >.env",
+      "why": "the same write after a subshell"
+    },
+    {
+      "id": "grouped-redirect-write-if",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "if true; then git diff HEAD; fi >.env",
+      "why": "the same write after an if compound"
+    },
+    {
+      "id": "grouped-redirect-write-for",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "for i in 1; do git diff HEAD; done >.env",
+      "why": "the same write after a for loop"
+    },
+    {
+      "id": "grouped-redirect-write-case",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "case x in x) git diff HEAD;; esac >.env",
+      "why": "the same write after a case statement, whose pattern paren opens no group"
+    },
+    {
+      "id": "grouped-redirect-stdin-brace",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ git log --stdin; } <.env",
+      "why": "an input redirection after a brace group reaches git log --stdin, which prints the first line of the file"
+    },
+    {
+      "id": "grouped-redirect-stdin-subshell",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "( git log --stdin ) <.env",
+      "why": "the same read after a subshell"
+    },
+    {
+      "id": "grouped-redirect-stdin-if",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "if true; then git log --stdin; fi <.env",
+      "why": "the same read after an if compound"
+    },
+    {
+      "id": "allow-grouped-descriptor",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ git log -1; } 2>&1",
+      "why": "a descriptor form after a group touches no path, so an ordinary group stays open"
+    },
+    {
+      "id": "allow-grouped-redirect-no-gated-command",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ echo hi; } >out.txt; git log -1",
+      "why": "the redirected group holds no gated command, and the git log after it has no redirection"
+    },
+    {
       "id": "brace-expansion",
       "class": "shell expansion",
       "verdict": "refuse",

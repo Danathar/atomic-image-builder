@@ -196,6 +196,28 @@ the substitution stands where the next command's name would, and a gate that
 reads only the words after a name never sees it. Three allow rows keep an
 ordinary captured `git log -1`, printed, saved or put in an array, open.
 
+The `grouped-redirect-*` rows
+([#1019](https://github.com/Danathar/atomic-image-builder/issues/1019)) write
+the redirection after the end of a group instead of on the command: `{ git
+diff HEAD; } >.env`, a subshell, an `if`, a `for` and a `case` around
+`git diff`, and a brace group, a subshell and an `if` around `git log
+--stdin <.env`. bash applies that redirection to every command inside the
+group, so these truncate the file or print its first line exactly as
+`redirect-write` and `stdin-redirect` do. Claude Code asks before it runs a
+command that contains a group in the default mode, which is why these were
+once left open; bypass and auto modes ask nothing, and the ruling on
+[#772](https://github.com/Danathar/atomic-image-builder/issues/772) holds the
+gate to the protected action whether or not a prompt would come first. A
+gate that splits the redirection off into a command of its own with no git
+in it lets them all through. This gate keeps a stack of the groups open at
+each word, marks each one a gated command runs inside, and reads the
+redirection after a closer with the rule the command inside would meet.
+`allow-grouped-descriptor` keeps `{ git log -1; } 2>&1` open, and
+`allow-grouped-redirect-no-gated-command` keeps a redirection after a group
+with no gated command in it (`{ echo hi; } >out.txt; git log -1`) open, so a
+gate cannot pass the refuse rows by refusing every redirection after a
+closer.
+
 Three further `name spelling` rows split the name with a backslash-newline
 inside a command string: `bash -c 'gi\<newline>t diff ...'`, the same
 through `script -qc`, and an extglob name split at its `(`
