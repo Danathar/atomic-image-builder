@@ -1036,6 +1036,12 @@ REACH_CORPUS = (
     ("redirection", "case x in (x) git diff HEAD;; esac >cosign.pub", REFUSED, "a case pattern's leading paren opens no group"),
     ("redirection", "case x in x) git diff HEAD; esac >cosign.pub", REFUSED, "a last clause with no ;; before esac"),
     ("redirection", "{ ( git diff HEAD ); } >cosign.pub", REFUSED, "an outer group's redirection reaches a nested one"),
+    ("redirection", "( { git log -1; } <.env )", REFUSED, "a group opened right after a subshell's ( stands where a command does"),
+    ("redirection", "cat <( { git log -1; } <.env )", REFUSED, "so does one opened right after a process substitution's <("),
+    ("redirection", "case x in x) { git log -1; } <.env;; esac", REFUSED, "a group inside a case clause"),
+    ("redirection", "case x in (x) ( git log -1 ) <.env;; esac", REFUSED, "a subshell inside a clause whose pattern has a leading paren"),
+    ("redirection", "case x in x) echo;;& y) ( git log -1 ) <.env;; esac", REFUSED, "a subshell in a later clause"),
+    ("redirection", "exec 3>&1; { git log -1; } <.env", REFUSED, "a descriptor redirection on an earlier command does not end the walk"),
     ("redirection", "{ if true; then git diff HEAD; fi; } >cosign.pub", REFUSED, "an if inside a brace group"),
     ("redirection", "! { git diff HEAD; } >cosign.pub", REFUSED, "a negated group"),
     ("redirection", "time { git diff HEAD; } >cosign.pub", REFUSED, "a timed group"),
@@ -3031,9 +3037,41 @@ class RefusalTests(unittest.TestCase):
             ("cat <(git log -1) >out", None),
             ("echo $(git log -1) >out", None),
             ('echo "(" git log -1 ")" >out', None),
+            # The closer is matched to the innermost open group, not the
+            # outermost one.
+            ("{ ( git log -1 ) >.env; }", ("write", ">.env", ")", "git")),
+            ("( { git log -1; } ) <.env", ("read", "<.env", ")", "git")),
+            # A command name stands right after `(` and `<(`, so a group
+            # opened there is read.
+            ("( { git log -1; } <.env )", ("read", "<.env", "}", "git")),
+            ("cat <( { git log -1; } <.env )", ("read", "<.env", "}", "git")),
+            # Inside a case statement: the `)` that ends a pattern puts a
+            # command in place, a `(` in a clause body opens a subshell, and
+            # `;;` (but not `;`) starts the next pattern.
+            ("case x in x) { git log -1; } <.env;; esac", ("read", "<.env", "}", "git")),
+            ("case x in (x) ( git log -1 ) <.env;; esac", ("read", "<.env", ")", "git")),
+            ("case x in\nx) ( git log -1 ) >.env;; esac", ("write", ">.env", ")", "git")),
+            ("case x in x) echo;;& y) ( git log -1 ) <.env;; esac", ("read", "<.env", ")", "git")),
+            ("case x in x) echo; ( git log -1 ) >.env;; esac", ("write", ">.env", ")", "git")),
+            # A redirection inside the group is stepped over whole, operator
+            # and target, and the walk goes on to the closer.
+            ("{ git log -1 >x; } >.env", ("write", ">.env", "}", "git")),
+            ("exec 3>&1; { git log -1; } <.env", ("read", "<.env", "}", "git")),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)
+
+    def test_a_grouped_refusal_names_the_write_or_the_read(self) -> None:
+        # A grouped write and a grouped read are refused for different
+        # reasons, and each reason says which one happened.
+        written = gate.refusal("{ git diff HEAD; } >cosign.pub")
+        self.assertIsNotNone(written)
+        self.assertIn("opens the file for writing", written)
+        self.assertNotIn("on standard input", written)
+        read = gate.refusal("{ git log --stdin; } <.env")
+        self.assertIsNotNone(read)
+        self.assertIn("on standard input", read)
+        self.assertNotIn("opens the file for writing", read)
 
     def test_the_group_check_tells_grouped_rows_from_plain_ones(self) -> None:
         for pattern in GROUP_REACHING_PATTERNS:
