@@ -446,6 +446,17 @@ generated repo (not a test) showed the leftover block and it was genuinely
 confusing to read, even though the build itself was unaffected — the active
 step was already correct.
 
+Since ublue-os/image-template 3f57ac2 ("make chunkah the default for
+rechunking") the bundled snapshot itself ships the "Rechunk with Chunkah" step
+calling `just rechunk`, with no commented-out alternative block. The patcher is
+therefore a no-op on the bundled snapshot, and the snapshot-based assertions
+named above now pass without exercising a rewrite. The patcher stays: managed
+repositories created from a pre-3f57ac2 snapshot are patched in place on
+update and still carry the rpm-ostree step and the stale comment block. The
+rewrite and the strip are covered by the inline workflow tests instead,
+including test_patch_container_rechunk_step_rewrites_pre_3f57ac2_snapshot_shape,
+which pins the exact rootless shape the snapshot had before that refresh.
+
 Signing Guard: A Boolean At Job Level, Never The Key
 ----------------------------------------------------
 The generated Containerfile workflow gates its two cosign steps on

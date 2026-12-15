@@ -7065,11 +7065,15 @@ class App:
         return ensure_trailing_newline(text)
 
     def patch_container_rechunk_step(self, workflow_text: str) -> str:
-        # The bundled workflow rechunks with rpm-ostree by default and ships a
-        # commented-out Chunkah alternative (https://github.com/coreos/chunkah).
-        # Chunkah is the newer, distro-agnostic rechunker, so we enable it by
-        # default instead. Matching is scoped to non-comment lines so the
-        # commented alternative block, and workflows where this step was
+        # Upstream's workflow before ublue-os/image-template 3f57ac2 rechunked
+        # with rpm-ostree by default and shipped a commented-out Chunkah
+        # alternative (https://github.com/coreos/chunkah). Chunkah is the
+        # newer, distro-agnostic rechunker, so we enable it by default
+        # instead. Since 3f57ac2 the bundled snapshot already runs Chunkah and
+        # this is a no-op on it; it still repairs managed repositories created
+        # from an older snapshot, which are patched in place on update.
+        # Matching is scoped to non-comment lines so the commented
+        # alternative block, and workflows where this step was
         # removed or never existed, are left untouched.
         # The recipe swap is scoped to the rechunk step's own body. A managed
         # repository may legitimately call `just ostree-rechunk` from a step of
