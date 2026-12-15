@@ -139,12 +139,16 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   gated command (`{ echo hi; } >out.txt; git log -1`), and `2>&1` after one
   that does, are not refused, and the redirection after the `)` of a
   `$(...)` or `<(...)` belongs to the command around it. An `exec` that
-  runs no command (only redirections, also behind `command` or `builtin`)
-  opens its files for the shell itself, so every later command inherits
-  them: `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin
-  <&3` print the first line of the file like `git log --stdin <.env`. When
+  keeps the shell (it runs no command, or its command fails under `shopt -s
+  execfail`; also behind `command` or `builtin`, and in the text of an
+  `eval`) opens its files for the shell itself, so every later command
+  inherits them. Every exec is read this way, whether or not a command
+  word follows: `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin
+  <&3` print the first line of the file like `git log --stdin <.env`, and
+  so do `eval 'exec <.env'; git log --stdin` and `eval exec '<.env'; git
+  log --stdin`. When
   the string also holds a command held to the input rule, each `<` or `<>`
-  target of such an `exec` is read under that rule and refused if it fails
+  target of any `exec` is read under that rule and refused if it fails
   it, whatever its descriptor (#1024); `exec </dev/null` is not refused.
   The write side (`exec >.env`) truncates the file with no gated command
   involved, like `: >.env`, and is left to Claude Code's own prompt.

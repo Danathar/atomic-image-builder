@@ -1113,6 +1113,10 @@ REACH_CORPUS = (
     ("redirection", "shopt -s execfail; exec nosuchcmd <.env; git log --stdin", REFUSED, "a failing exec command keeps the shell and its redirections under execfail"),
     ("redirection", 'shopt -s execfail; exec "" <.env; git log --stdin', REFUSED, "an empty quoted command word fails the same way"),
     ("redirection", "exec <.env; echo hi", ALLOWED, "no gated reader in the string"),
+    ("redirection", "eval 'exec <.env'; git log --stdin", REFUSED, "the exec stands in eval text, which runs in this shell"),
+    ("redirection", "eval exec '<.env'; git log --stdin", REFUSED, "eval joins its operands, so the quoted target is still an exec redirection"),
+    ("redirection", "eval \"eval 'exec <.env'\"; git log --stdin", REFUSED, "the exec stands in eval text nested inside eval text"),
+    ("redirection", "eval 'exec <revs.txt'; git log --stdin", ALLOWED, "an eval exec opening a revision list inside the checkout"),
     ("options", "just --fmt --check --justfile ./.env", REFUSED, "an option that hands just a file it prints a line of back"),
     ("options", "just --fmt --check -uf.env", REFUSED, "clap bundles short options, so -f at the end of a cluster is still -f"),
     ("options", "just --fmt --check --justfile-name .env", REFUSED, "a name just searches the checkout and every directory above it for"),
@@ -3155,6 +3159,11 @@ class RefusalTests(unittest.TestCase):
             ("exec cat <revs.txt; git log -1", None),
             ("exec >out.txt; git log -1", None),
             ("exec <.env; hadolint Containerfile", None),
+            ("eval 'exec <.env'; git log --stdin", ("<.env", "git")),
+            ("eval exec '<.env'; git log --stdin", ("<.env", "git")),
+            ("eval \"eval 'exec 3<cosign.key'\"; git log --stdin <&3", ("3<cosign.key", "git")),
+            ("eval 'exec <.env'; echo hi", None),
+            ("eval 'exec <revs.txt'; git log --stdin", None),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)

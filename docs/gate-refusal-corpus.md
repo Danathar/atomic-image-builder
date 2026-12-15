@@ -232,10 +232,12 @@ one with only a descriptor form after its group, open.
 
 The `exec-redirect-stdin*` rows
 ([#1024](https://github.com/Danathar/atomic-image-builder/issues/1024)) open
-the denied file one command earlier, on an `exec` that runs no command:
-`exec <.env; git log --stdin`, the same with `0<` written out, the same
-inside a brace group, and `exec 3<.env; git log --stdin <&3`. bash applies
-the redirections of an `exec` with no command to the shell itself, so every
+the denied file one command earlier, on an `exec` that keeps the shell
+(it runs no command, or its command fails under `shopt -s execfail`; the gate
+charges every exec): `exec <.env; git log --stdin`, the same with `0<` written
+out, the same inside a brace group or in the text of an `eval`
+(`eval 'exec <.env'; git log --stdin`), and `exec 3<.env; git log --stdin <&3`.
+bash applies the redirections of such an `exec` to the shell itself, so every
 later command in the string inherits the file and `git log --stdin` prints
 its first line exactly as `stdin-redirect` does. A gate that reads input
 redirections only on the gated command, or that treats the `exec` as a

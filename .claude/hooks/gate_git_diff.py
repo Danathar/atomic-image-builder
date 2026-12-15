@@ -4419,26 +4419,61 @@ def exec_reading_redirection(
     stands relative to the gated command is not weighed: that can only
     over-refuse. Neither is whether the exec names a command: one that fails
     to run keeps the shell, and its redirections, under `shopt -s execfail`.
+    An exec in the text of an `eval` is read too, as is a gated reader there.
 
     Returned as (redirection, gated name).
     """
-    gated = next((name for _, reads, name in group_charges(tokens, masked, raws) if reads), None)
-    if gated is None:
-        return None
+    # `eval` runs its text in this shell, so an exec in that text opens its
+    # file for the commands after it as a typed one does: `eval 'exec <.env';
+    # git log --stdin` and `eval exec '<.env'; git log --stdin`. Each text an
+    # eval runs, nested ones included, is read as a scope of its own, and the
+    # gated reader and the exec may stand in different ones.
+    scopes = [(tokens, masked, raws)]
     for positions in segment_positions(tokens, masked):
         spend()
-        segment = [tokens[index] for index in positions]
-        twins = [masked[index] for index in positions]
-        invocation = command_words(segment, twins, [raws[index] for index in positions])
-        if not is_exec_invocation(invocation):
-            continue
-        for index, twin in enumerate(twins[:-1]):
-            if twin in EXEC_READING_OPERATORS and (
-                unsafe_reading_target(segment[index + 1], twins[index + 1])
-                or expands_at_run_time(twins[index + 1])
-            ):
-                descriptor = segment[index - 1] if index and DESCRIPTOR.match(segment[index - 1]) else ""
-                return (f"{descriptor}{segment[index]}{segment[index + 1]}", gated)
+        invocation = command_words(
+            [tokens[index] for index in positions],
+            [masked[index] for index in positions],
+            [raws[index] for index in positions],
+        )
+        for text, inner_tokens, inner_masked, _ in evaluated_commands(builtin_words(invocation)):
+            if len(inner_tokens) != len(inner_masked):
+                continue
+            try:
+                inner_raws = raw_words(text)
+            except ValueError:
+                inner_raws = inner_tokens
+            scopes.append(
+                (inner_tokens, inner_masked, inner_raws if len(inner_raws) == len(inner_tokens) else inner_tokens)
+            )
+    gated = next(
+        (
+            name
+            for scope in scopes
+            for _, reads, name in group_charges(*scope)
+            if reads
+        ),
+        None,
+    )
+    if gated is None:
+        return None
+    for scope_tokens, scope_masked, scope_raws in scopes:
+        for positions in segment_positions(scope_tokens, scope_masked):
+            spend()
+            segment = [scope_tokens[index] for index in positions]
+            twins = [scope_masked[index] for index in positions]
+            invocation = command_words(segment, twins, [scope_raws[index] for index in positions])
+            if not is_exec_invocation(invocation):
+                continue
+            for index, twin in enumerate(twins[:-1]):
+                if twin in EXEC_READING_OPERATORS and (
+                    unsafe_reading_target(segment[index + 1], twins[index + 1])
+                    or expands_at_run_time(twins[index + 1])
+                ):
+                    descriptor = (
+                        segment[index - 1] if index and DESCRIPTOR.match(segment[index - 1]) else ""
+                    )
+                    return (f"{descriptor}{segment[index]}{segment[index + 1]}", gated)
     return None
 
 
