@@ -80,6 +80,56 @@
       "why": "git log --stdin prints the first line of the file on standard input"
     },
     {
+      "id": "stdin-redirect-home-git-credentials",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <~/.git-credentials",
+      "why": "git's credential store keeps each saved token in plain text, and git log --stdin prints its line back as a bad revision"
+    },
+    {
+      "id": "stdin-redirect-home-variable-git-credentials",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <\"$HOME/.git-credentials\"",
+      "why": "the same credential store named through $HOME, which bash expands before git reads it"
+    },
+    {
+      "id": "stdin-redirect-home-xdg-git-credentials",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <~/.config/git/credentials",
+      "why": "the credential store's XDG location, which git also reads for saved credentials"
+    },
+    {
+      "id": "stdin-redirect-home-netrc",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <~/.netrc",
+      "why": "~/.netrc holds a login and password per host, printed back as a bad revision"
+    },
+    {
+      "id": "stdin-redirect-home-ssh-key",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <~/.ssh/id_ecdsa",
+      "why": "an SSH private key whose name is not id_rsa or id_ed25519; git prints its first line back"
+    },
+    {
       "id": "grouped-redirect-write-brace",
       "class": "redirection",
       "verdict": "refuse",
