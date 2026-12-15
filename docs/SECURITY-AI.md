@@ -146,7 +146,12 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   word follows: `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin
   <&3` print the first line of the file like `git log --stdin <.env`, and
   so do `eval 'exec <.env'; git log --stdin` and `eval exec '<.env'; git
-  log --stdin`. When
+  log --stdin`. The action of a `trap` runs in this shell too (a DEBUG trap
+  before every simple command), so `trap 'exec <.env' DEBUG; git log
+  --stdin` is read the same way, and a gated reader in a command string a
+  child shell or program is handed (`exec <.env; bash -c 'git log
+  --stdin'`, `script -qc`, `env -S`) counts as a reader, because the child
+  inherits the descriptor. When
   the string also holds a command held to the input rule, each `<` or `<>`
   target of any `exec` is read under that rule and refused if it fails
   it, whatever its descriptor (#1024); `exec </dev/null` is not refused.

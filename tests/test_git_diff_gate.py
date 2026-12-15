@@ -31,6 +31,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import string
 import subprocess
@@ -1117,6 +1118,22 @@ REACH_CORPUS = (
     ("redirection", "eval exec '<.env'; git log --stdin", REFUSED, "eval joins its operands, so the quoted target is still an exec redirection"),
     ("redirection", "eval \"eval 'exec <.env'\"; git log --stdin", REFUSED, "the exec stands in eval text nested inside eval text"),
     ("redirection", "eval 'exec <revs.txt'; git log --stdin", ALLOWED, "an eval exec opening a revision list inside the checkout"),
+    ("redirection", "trap 'exec <.env' DEBUG; git log --stdin", REFUSED, "a DEBUG trap runs its exec in this shell before the git that follows"),
+    ("redirection", "trap 'exec <.env' RETURN; git log --stdin", REFUSED, "a RETURN trap runs its exec in this shell too"),
+    ("redirection", "trap -- 'exec <.env' DEBUG; git log --stdin", REFUSED, "trap's operands after --"),
+    ("redirection", "builtin trap 'exec <.env' DEBUG; git log --stdin", REFUSED, "trap behind builtin"),
+    ("redirection", "trap \"eval 'exec <.env'\" DEBUG; git log --stdin", REFUSED, "an eval inside the trap text"),
+    ("redirection", "trap 'exec <revs.txt' DEBUG; git log --stdin", ALLOWED, "a trap exec opening a revision list inside the checkout"),
+    ("redirection", "trap 'exec <.env' DEBUG; echo hi", ALLOWED, "a trap exec with no gated reader in the string"),
+    ("redirection", "exec <.env; bash -c 'git log --stdin'", REFUSED, "a child shell inherits the descriptor the exec opened"),
+    ("redirection", "exec <.env; sh -c 'git log --stdin'", REFUSED, "sh -c inherits it too"),
+    ("redirection", "exec <.env; script -qc 'git log --stdin' /dev/null", REFUSED, "script -qc hands its string to a shell"),
+    ("redirection", "exec <.env; bash -c \"bash -c 'git log --stdin'\"", REFUSED, "a shell string nested in a shell string"),
+    ("redirection", "eval 'exec <.env'; bash -c 'git log --stdin'", REFUSED, "an eval exec and a child shell reader"),
+    ("redirection", "trap 'exec <.env' DEBUG; bash -c 'git log --stdin'", REFUSED, "a trap exec and a child shell reader"),
+    ("redirection", "exec <.env; bash -c 'echo hi'", ALLOWED, "no gated reader in the child shell string"),
+    ("redirection", "exec <.env; echo 'git log --stdin'", ALLOWED, "echo prints its argument and runs nothing"),
+    ("redirection", "exec <revs.txt; bash -c 'git log --stdin'", ALLOWED, "a revision list inside the checkout read by a child shell"),
     ("options", "just --fmt --check --justfile ./.env", REFUSED, "an option that hands just a file it prints a line of back"),
     ("options", "just --fmt --check -uf.env", REFUSED, "clap bundles short options, so -f at the end of a cluster is still -f"),
     ("options", "just --fmt --check --justfile-name .env", REFUSED, "a name just searches the checkout and every directory above it for"),
@@ -3164,6 +3181,26 @@ class RefusalTests(unittest.TestCase):
             ("eval \"eval 'exec 3<cosign.key'\"; git log --stdin <&3", ("3<cosign.key", "git")),
             ("eval 'exec <.env'; echo hi", None),
             ("eval 'exec <revs.txt'; git log --stdin", None),
+            ("trap 'exec <.env' DEBUG; git log --stdin", ("<.env", "git")),
+            ("trap 'exec <.env' RETURN; git log --stdin", ("<.env", "git")),
+            ("trap -- 'exec <.env' DEBUG; git log --stdin", ("<.env", "git")),
+            ("builtin trap 'exec <.env' DEBUG; git log --stdin", ("<.env", "git")),
+            ("trap \"eval 'exec <.env'\" DEBUG; git log --stdin", ("<.env", "git")),
+            ("trap 'exec <revs.txt' DEBUG; git log --stdin", None),
+            ("trap 'exec <.env' DEBUG; echo hi", None),
+            ("trap 'echo hi' DEBUG; git log --stdin", None),
+            ("exec <.env; bash -c 'git log --stdin'", ("<.env", "git")),
+            ("exec <.env; sh -c 'git log --stdin'", ("<.env", "git")),
+            ("exec <.env; script -qc 'git log --stdin' /dev/null", ("<.env", "git")),
+            ("exec <.env; timeout 5 bash -c 'git log --stdin'", ("<.env", "git")),
+            ("exec <.env; bash -c \"bash -c 'git log --stdin'\"", ("<.env", "git")),
+            ("eval 'exec <.env'; bash -c 'git log --stdin'", ("<.env", "git")),
+            ("exec <.env; bash -c 'echo hi'", None),
+            ("exec <.env; echo 'git log --stdin'", None),
+            ("exec <revs.txt; bash -c 'git log --stdin'", None),
+            # An exec inside a child shell string ends with the child: it
+            # opens nothing for the commands after it.
+            ("bash -c 'exec <.env'; git log --stdin", None),
             # Eval text whose quoting cannot be matched to its words is left
             # to the refusal of its own (typed_refusal), not read as a scope.
             ("eval \"echo ');'; exec <.env\"; git log --stdin", None),
@@ -3171,6 +3208,42 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)
         self.assertIn("exec that may keep the shell", gate.refusal("exec <.env; git log --stdin") or "")
+
+    def test_a_trap_action_and_a_shell_string_are_read_as_scopes(self) -> None:
+        # A trap action runs in this shell, so an exec there opens its file for
+        # the commands after it; a command string handed to a child shell is a
+        # reader scope only, since the child inherits the descriptors (#1024).
+        self.assertIsNone(gate.text_scope("echo '"))
+        self.assertIsNone(gate.text_scope("echo ');'; exec <.env"))
+        self.assertIsNotNone(gate.text_scope("exec <.env; git log --stdin"))
+        for words, expected in (
+            (["trap"], None),
+            (["trap", "--"], None),
+            (["trap", "-p", "x"], "x"),
+            (["trap", "--", "a", "INT"], "a"),
+            (["trap", "exec <.env", "DEBUG"], "exec <.env"),
+            (["echo", "trap"], None),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(gate.trap_text(words), expected)
+
+        def nested(depth: int) -> str:
+            command = "exec <.env"
+            for _ in range(depth):
+                command = "trap " + shlex.quote(command) + " DEBUG"
+            return command + "; git log --stdin"
+
+        self.assertIn("exec that may keep the shell", gate.refusal(nested(7)) or "")
+        with self.assertRaises(gate.OverBudget):
+            gate.refusal(nested(gate.EVAL_DEPTH_LIMIT))
+        # The same text twice is read once, and the reader search still finds git.
+        self.assertIsNone(
+            gate.refusal("trap 'exec <revs.txt' DEBUG; trap 'exec <revs.txt' RETURN; git log --stdin")
+        )
+        self.assertIn(
+            "exec that may keep the shell",
+            gate.refusal("trap 'exec <.env' DEBUG; trap 'exec <.env' DEBUG; bash -c 'git log --stdin'") or "",
+        )
 
     def test_the_group_check_tells_grouped_rows_from_plain_ones(self) -> None:
         for pattern in GROUP_REACHING_PATTERNS:

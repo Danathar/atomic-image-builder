@@ -242,7 +242,12 @@ later command in the string inherits the file and `git log --stdin` prints
 its first line exactly as `stdin-redirect` does. A gate that reads input
 redirections only on the gated command, or that treats the `exec` as a
 command of its own with no git in it, lets them all through.
-`allow-exec-redirect-dev-null` keeps `exec </dev/null; git log --stdin`
+`exec-redirect-stdin-trap` puts the exec in the action of a `trap`
+(`trap 'exec <.env' DEBUG; git log --stdin`), which bash runs in the current
+shell before every simple command, and `exec-redirect-stdin-child-shell` puts
+the gated reader in a command string a child shell is handed
+(`exec <.env; bash -c 'git log --stdin'`): the child inherits the descriptor
+the exec opened. `allow-exec-redirect-dev-null` keeps `exec </dev/null; git log --stdin`
 open, so a gate cannot pass the refuse rows by refusing every `exec`
 redirection.
 

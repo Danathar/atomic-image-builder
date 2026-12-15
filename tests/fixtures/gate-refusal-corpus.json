@@ -290,6 +290,27 @@
       "why": "the same exec in the text of an eval, which runs in this shell"
     },
     {
+      "id": "exec-redirect-stdin-trap",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "trap 'exec <.env' DEBUG; git log --stdin",
+      "why": "a DEBUG trap runs its text in this shell before every simple command, so the exec opens the file as standard input for the git log --stdin that follows"
+    },
+    {
+      "id": "exec-redirect-stdin-child-shell",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "exec",
+      "command": "exec <.env; bash -c 'git log --stdin'",
+      "why": "a child shell inherits the descriptor the exec opened, so the git log --stdin it runs prints the first line of the file"
+    },
+    {
       "id": "allow-exec-redirect-dev-null",
       "class": "redirection",
       "verdict": "allow",

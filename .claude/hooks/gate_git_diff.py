@@ -4402,6 +4402,139 @@ def expands_at_run_time(twin: str) -> bool:
     return "$" in twin or "`" in twin
 
 
+def text_scope(text: str) -> tuple[list[str], list[str], list[str]] | None:
+    """The (tokens, masked, raws) of a command text another command runs, read
+    the way typed_refusal() reads a command, or None when the text does not
+    split into words or its masked copy splits into a different number of
+    them (typed_refusal() refuses those on its own)."""
+    try:
+        text = join_continuations(strip_comments(text))
+        tokens = tokenize(text)
+        masked = tokenize(mask_quotes_stripped(text))
+        raws = raw_words(text)
+    except ValueError:
+        return None
+    if len(tokens) != len(masked):
+        return None
+    return tokens, masked, raws if len(raws) == len(tokens) else tokens
+
+
+def trap_text(words: list[str]) -> str | None:
+    """The action a `trap` builtin runs, or None when `words` is not a trap.
+
+    `trap [-lp] [--] ACTION SIGNAL...`: the first word after the options. A
+    lone signal operand (`trap - INT`, `trap -p INT`) is read as an action too,
+    which can only over-refuse.
+    """
+    if not words or bare(words[0]) != "trap":
+        return None
+    index = 1
+    while index < len(words) and bare(words[index]).startswith("-") and bare(words[index]) != "-":
+        index += 1
+        if bare(words[index - 1]) == "--":
+            break
+    return words[index] if index < len(words) else None
+
+
+def shell_string_texts(invocation: Invocation) -> Iterator[str]:
+    """The command strings an invocation hands to a child shell or program
+    that name a gated command (`bash -c 'git log --stdin'`, `script -qc
+    '...'`, `env -S '...'`), as gated_command_strings() reads them.
+
+    A program that only prints or matches its arguments hands them to
+    nothing (`echo 'git log --stdin'`), as in unlisted_program_command().
+    """
+    words = invocation.words
+    if not words:
+        return
+    program = wrapper_basename(invocation.name)
+    if plain_wrapper_spelling(invocation.raws[0], program) and (
+        program in ARGUMENT_ONLY_PROGRAMS
+        or (program in SEARCHER_PROGRAM_OPTIONS and not searcher_starts_a_program(program, words))
+    ):
+        return
+    for index in range(1, len(words)):
+        spend()
+        yield from gated_command_strings(words[index])
+
+
+Scope = tuple[list[str], list[str], list[str]]
+
+
+def inherited_scopes(
+    tokens: list[str], masked: list[str], raws: list[str]
+) -> tuple[list[Scope], list[Scope]]:
+    """The command texts a string runs that share this shell's descriptors,
+    as (scopes the shell runs itself, scopes any command in the string may
+    run), the string itself first in both.
+
+    - The text of an `eval` and the action of a `trap` run in this shell: a
+      DEBUG trap runs before every simple command and a RETURN trap when a
+      function or sourced file returns, so `trap 'exec <.env' DEBUG; git log
+      --stdin` opens the file for the git that follows, and an exec there
+      opens its file for the shell as a typed one does. Nested ones are read
+      too, down to EVAL_DEPTH_LIMIT.
+    - A command string a child shell or program is handed (`bash -c 'git log
+      --stdin'`, `script -qc`, `env -S`) runs in a child that inherits this
+      shell's descriptors, so a gated reader there reads the file an earlier
+      exec opened, but an exec there ends with the child. It is a scope for
+      the reader search only.
+    """
+    root = (tokens, masked, raws)
+    shell_scopes = [root]
+    reader_scopes = [root]
+    seen: set[tuple[str, bool]] = set()
+    queue: list[tuple[Scope, bool, int]] = [(root, True, 0)]
+    while queue:
+        (scope_tokens, scope_masked, scope_raws), here, depth = queue.pop()
+        found: list[tuple[str, Scope, bool]] = []
+        for positions in segment_positions(scope_tokens, scope_masked):
+            spend()
+            invocation = command_words(
+                [scope_tokens[index] for index in positions],
+                [scope_masked[index] for index in positions],
+                [scope_raws[index] for index in positions],
+            )
+            words = builtin_words(invocation)
+            # The text came out of a command raw_words() has already read, so
+            # it holds no stand-in character and raw_words() reads it too.
+            for text, inner_tokens, inner_masked, _ in evaluated_commands(words):
+                if len(inner_tokens) == len(inner_masked):
+                    inner_raws = raw_words(text)
+                    found.append(
+                        (
+                            text,
+                            (
+                                inner_tokens,
+                                inner_masked,
+                                inner_raws if len(inner_raws) == len(inner_tokens) else inner_tokens,
+                            ),
+                            here,
+                        )
+                    )
+            action = trap_text(words)
+            if action is not None and (inner := text_scope(action)) is not None:
+                found.append((action, inner, here))
+            for string in shell_string_texts(invocation):
+                if (inner := text_scope(string)) is not None:
+                    found.append((string, inner, False))
+        for text, inner, runs_here in found:
+            if (text, runs_here) in seen:
+                continue
+            seen.add((text, runs_here))
+            if depth + 1 >= EVAL_DEPTH_LIMIT:
+                raise OverBudget(
+                    f"the command nests eval, trap or shell strings more than "
+                    f"{EVAL_DEPTH_LIMIT} deep, further than this scan reads, so it is "
+                    "refused rather than left half-read; write the command it runs directly"
+                )
+            if runs_here:
+                shell_scopes.append(inner)
+            reader_scopes.append(inner)
+            queue.append((inner, runs_here, depth + 1))
+    return shell_scopes, reader_scopes
+
+
 def exec_reading_redirection(
     tokens: list[str], masked: list[str], raws: list[str]
 ) -> tuple[str, str] | None:
@@ -4419,36 +4552,19 @@ def exec_reading_redirection(
     stands relative to the gated command is not weighed: that can only
     over-refuse. Neither is whether the exec names a command: one that fails
     to run keeps the shell, and its redirections, under `shopt -s execfail`.
-    An exec in the text of an `eval` is read too, as is a gated reader there.
+    An exec in the text of an `eval` or in the action of a `trap` is read
+    too (both run in this shell), and a gated reader in any of those texts or
+    in a command string handed to a child shell or program (`bash -c`,
+    `script -qc`, `env -S`), which inherits the descriptors; see
+    inherited_scopes().
 
     Returned as (redirection, gated name).
     """
-    # `eval` runs its text in this shell, so an exec in that text opens its
-    # file for the commands after it as a typed one does: `eval 'exec <.env';
-    # git log --stdin` and `eval exec '<.env'; git log --stdin`. Each text an
-    # eval runs, nested ones included, is read as a scope of its own, and the
-    # gated reader and the exec may stand in different ones.
-    scopes = [(tokens, masked, raws)]
-    for positions in segment_positions(tokens, masked):
-        spend()
-        invocation = command_words(
-            [tokens[index] for index in positions],
-            [masked[index] for index in positions],
-            [raws[index] for index in positions],
-        )
-        for text, inner_tokens, inner_masked, _ in evaluated_commands(builtin_words(invocation)):
-            if len(inner_tokens) != len(inner_masked):
-                continue
-            # The text came out of a command raw_words() has already read, so
-            # it holds no stand-in character and raw_words() reads it too.
-            inner_raws = raw_words(text)
-            scopes.append(
-                (inner_tokens, inner_masked, inner_raws if len(inner_raws) == len(inner_tokens) else inner_tokens)
-            )
+    shell_scopes, reader_scopes = inherited_scopes(tokens, masked, raws)
     gated = next(
         (
             name
-            for scope in scopes
+            for scope in reader_scopes
             for _, reads, name in group_charges(*scope)
             if reads
         ),
@@ -4456,7 +4572,7 @@ def exec_reading_redirection(
     )
     if gated is None:
         return None
-    for scope_tokens, scope_masked, scope_raws in scopes:
+    for scope_tokens, scope_masked, scope_raws in shell_scopes:
         for positions in segment_positions(scope_tokens, scope_masked):
             spend()
             segment = [scope_tokens[index] for index in positions]
