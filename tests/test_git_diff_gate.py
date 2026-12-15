@@ -31,6 +31,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import string
 import subprocess
@@ -1084,6 +1085,55 @@ REACH_CORPUS = (
     ("redirection", "echo fi done } >out.txt; git log -1", ALLOWED, "a closer that is not in a command's place ends nothing"),
     ("redirection", "{ git show HEAD; } >cosign.pub", ALLOWED, "no allow row covers git show, so the prompt is the gate, as without the group"),
     ("redirection", "{ hadolint Containerfile; } <contrib/aib", ALLOWED, "hadolint is not held to the input rule without the group either"),
+    # An `exec` with no command opens its redirections for the shell itself,
+    # so every later command inherits them (#1024).
+    ("redirection", "exec <.env; git log --stdin", REFUSED, "git inherits the denied file on standard input"),
+    ("redirection", "exec 0<.env; git log --stdin", REFUSED, "with the descriptor written out"),
+    ("redirection", "exec 3<.env; git log --stdin <&3", REFUSED, "through another descriptor git is then pointed at"),
+    ("redirection", "{ exec <.env; git log --stdin; }", REFUSED, "inside a brace group"),
+    ("redirection", "command exec <.env; git log --stdin", REFUSED, "behind command"),
+    ("redirection", "builtin exec <>cosign.key; git log --stdin", REFUSED, "opened read-write behind builtin"),
+    ("redirection", "X=.env; exec <$X; git log --stdin", REFUSED, "a variable names the file the exec opens"),
+    ("redirection", "exec <$(printf .env); git log --stdin", REFUSED, "a command substitution names the file the exec opens"),
+    ("redirection", "exec <`printf .env`; git log --stdin", REFUSED, "a backtick substitution names the file the exec opens"),
+    ("redirection", "exec -a x <.env; git log --stdin", REFUSED, "-a NAME leaves exec with no command"),
+    ("redirection", "exec -la x <.env; git log --stdin", REFUSED, "-a clustered behind -l takes the next word as its name"),
+    ("redirection", "exec -a x 3<cosign.key; git log --stdin <&3", REFUSED, "-a NAME with a descriptor"),
+    ("redirection", "exec -a x <revs.txt; git log --stdin", ALLOWED, "-a NAME with a revision list inside the checkout"),
+    ("redirection", "exec $X <.env; git log --stdin", REFUSED, "an unset variable as the command word leaves exec with no command"),
+    ("redirection", "exec $(true) <.env; git log --stdin", REFUSED, "a command substitution that prints nothing leaves exec with no command"),
+    ("redirection", "exec `true` <.env; git log --stdin", REFUSED, "a backtick substitution that prints nothing leaves exec with no command"),
+    ("redirection", "$X exec <.env; git log --stdin", REFUSED, "an empty expansion ahead of exec is dropped"),
+    ("redirection", "exec $X -a x <.env; git log --stdin", REFUSED, "an empty expansion ahead of -a NAME"),
+    ("redirection", "exec $X <revs.txt; git log --stdin", ALLOWED, "an expanding command word with a revision list inside the checkout"),
+    ("redirection", "exec 'true' <.env; git log --stdin", REFUSED, "a quoted word is a command name, and a command that fails under execfail keeps the shell"),
+    ("redirection", "exec cat <.env; git log --stdin", REFUSED, "any exec is charged, not only one with no command"),
+    ("redirection", "exec cat <revs.txt; git log --stdin", ALLOWED, "an exec with a command and a revision list inside the checkout"),
+    ("redirection", "exec </dev/null; git log --stdin", ALLOWED, "the exempt input target"),
+    ("redirection", "exec <revs.txt; git log --stdin", ALLOWED, "a revision list inside the checkout"),
+    ("redirection", "shopt -s execfail; exec nosuchcmd <.env; git log --stdin", REFUSED, "a failing exec command keeps the shell and its redirections under execfail"),
+    ("redirection", 'shopt -s execfail; exec "" <.env; git log --stdin', REFUSED, "an empty quoted command word fails the same way"),
+    ("redirection", "exec <.env; echo hi", ALLOWED, "no gated reader in the string"),
+    ("redirection", "eval 'exec <.env'; git log --stdin", REFUSED, "the exec stands in eval text, which runs in this shell"),
+    ("redirection", "eval exec '<.env'; git log --stdin", REFUSED, "eval joins its operands, so the quoted target is still an exec redirection"),
+    ("redirection", "eval \"eval 'exec <.env'\"; git log --stdin", REFUSED, "the exec stands in eval text nested inside eval text"),
+    ("redirection", "eval 'exec <revs.txt'; git log --stdin", ALLOWED, "an eval exec opening a revision list inside the checkout"),
+    ("redirection", "trap 'exec <.env' DEBUG; git log --stdin", REFUSED, "a DEBUG trap runs its exec in this shell before the git that follows"),
+    ("redirection", "trap 'exec <.env' RETURN; git log --stdin", REFUSED, "a RETURN trap runs its exec in this shell too"),
+    ("redirection", "trap -- 'exec <.env' DEBUG; git log --stdin", REFUSED, "trap's operands after --"),
+    ("redirection", "builtin trap 'exec <.env' DEBUG; git log --stdin", REFUSED, "trap behind builtin"),
+    ("redirection", "trap \"eval 'exec <.env'\" DEBUG; git log --stdin", REFUSED, "an eval inside the trap text"),
+    ("redirection", "trap 'exec <revs.txt' DEBUG; git log --stdin", ALLOWED, "a trap exec opening a revision list inside the checkout"),
+    ("redirection", "trap 'exec <.env' DEBUG; echo hi", ALLOWED, "a trap exec with no gated reader in the string"),
+    ("redirection", "exec <.env; bash -c 'git log --stdin'", REFUSED, "a child shell inherits the descriptor the exec opened"),
+    ("redirection", "exec <.env; sh -c 'git log --stdin'", REFUSED, "sh -c inherits it too"),
+    ("redirection", "exec <.env; script -qc 'git log --stdin' /dev/null", REFUSED, "script -qc hands its string to a shell"),
+    ("redirection", "exec <.env; bash -c \"bash -c 'git log --stdin'\"", REFUSED, "a shell string nested in a shell string"),
+    ("redirection", "eval 'exec <.env'; bash -c 'git log --stdin'", REFUSED, "an eval exec and a child shell reader"),
+    ("redirection", "trap 'exec <.env' DEBUG; bash -c 'git log --stdin'", REFUSED, "a trap exec and a child shell reader"),
+    ("redirection", "exec <.env; bash -c 'echo hi'", ALLOWED, "no gated reader in the child shell string"),
+    ("redirection", "exec <.env; echo 'git log --stdin'", ALLOWED, "echo prints its argument and runs nothing"),
+    ("redirection", "exec <revs.txt; bash -c 'git log --stdin'", ALLOWED, "a revision list inside the checkout read by a child shell"),
     ("options", "just --fmt --check --justfile ./.env", REFUSED, "an option that hands just a file it prints a line of back"),
     ("options", "just --fmt --check -uf.env", REFUSED, "clap bundles short options, so -f at the end of a cluster is still -f"),
     ("options", "just --fmt --check --justfile-name .env", REFUSED, "a name just searches the checkout and every directory above it for"),
@@ -3086,6 +3136,124 @@ class RefusalTests(unittest.TestCase):
         self.assertNotIn("on standard input", written)
         self.assertIn("on standard input", read)
         self.assertNotIn("opens the file for writing", read)
+
+    def test_an_exec_input_redirection_is_charged_to_a_gated_reader(self) -> None:
+        # An `exec` with no command opens its redirections for the shell
+        # itself, so a later gated reader in the same string inherits the
+        # file on standard input or on the descriptor it names (#1024).
+        def charge(command: str) -> tuple[str, str] | None:
+            return gate.exec_reading_redirection(
+                gate.tokenize(command),
+                gate.tokenize(gate.mask_quotes_stripped(command)),
+                gate.raw_words(command),
+            )
+
+        for command, expected in (
+            ("exec <.env; git log --stdin", ("<.env", "git")),
+            ("exec 0<.env; git log --stdin", ("0<.env", "git")),
+            ("exec 3<.env; git log --stdin <&3", ("3<.env", "git")),
+            ("{ exec <.env; git log --stdin; }", ("<.env", "git")),
+            ("command exec <.env; git log --stdin", ("<.env", "git")),
+            ("builtin exec 3<>cosign.key; git log --stdin <&3", ("3<>cosign.key", "git")),
+            ("exec <../x; shellcheck -", ("<../x", "shellcheck")),
+            ("X=.env; exec <$X; git log --stdin", ("<$X", "git")),
+            ("exec <$(printf .env); git log --stdin", ("<$", "git")),
+            ("exec <`printf .env`; git log --stdin", ("<`printf", "git")),
+            ("exec -a x <.env; git log --stdin", ("<.env", "git")),
+            ("exec -a x 3<cosign.key; git log --stdin <&3", ("3<cosign.key", "git")),
+            ("exec -a x git log --stdin <.env", ("<.env", "git")),
+            ("exec $X <.env; git log --stdin", ("<.env", "git")),
+            ("exec $(true) <.env; git log --stdin", ("<.env", "git")),
+            ("exec `true` <.env; git log --stdin", ("<.env", "git")),
+            ("$X exec <.env; git log --stdin", ("<.env", "git")),
+            ("exec $X <revs.txt; git log --stdin", None),
+            ('exec <<<"$(<.env)"; git log --stdin', ("<<<$(<.env)", "git")),
+            ("exec <<<$(cat .env); git log --stdin", ("<<<$", "git")),
+            ('exec <<<"$X"; git log --stdin', ("<<<$X", "git")),
+            ("exec 3< <(cat .env); git log --stdin <&3", ("3<<(", "git")),
+            ("exec < <(cat .env); git log --stdin", ("<<(", "git")),
+            ("exec 3<> <(cat .env); git log --stdin <&3", ("3<><(", "git")),
+            ("exec <<<hi; git log --stdin", None),
+            ("exec <<<'$X'; git log --stdin", None),
+            ('exec <<<"$(<.env)"; echo hi', None),
+            ("exec 3< <(cat .env); echo hi", None),
+            ("exec </dev/null; git log --stdin", None),
+            ("exec <revs.txt; git log --stdin", None),
+            ("exec <.env; echo hi", None),
+            ("exec cat <.env; git log -1", ("<.env", "git")),
+            ("shopt -s execfail; exec nosuchcmd <.env; git log --stdin", ("<.env", "git")),
+            ('shopt -s execfail; exec "" <.env; git log --stdin', ("<.env", "git")),
+            ("exec cat <revs.txt; git log -1", None),
+            ("exec >out.txt; git log -1", None),
+            ("exec <.env; hadolint Containerfile", None),
+            ("eval 'exec <.env'; git log --stdin", ("<.env", "git")),
+            ("eval exec '<.env'; git log --stdin", ("<.env", "git")),
+            ("eval \"eval 'exec 3<cosign.key'\"; git log --stdin <&3", ("3<cosign.key", "git")),
+            ("eval 'exec <.env'; echo hi", None),
+            ("eval 'exec <revs.txt'; git log --stdin", None),
+            ("trap 'exec <.env' DEBUG; git log --stdin", ("<.env", "git")),
+            ("trap 'exec <.env' RETURN; git log --stdin", ("<.env", "git")),
+            ("trap -- 'exec <.env' DEBUG; git log --stdin", ("<.env", "git")),
+            ("builtin trap 'exec <.env' DEBUG; git log --stdin", ("<.env", "git")),
+            ("trap \"eval 'exec <.env'\" DEBUG; git log --stdin", ("<.env", "git")),
+            ("trap 'exec <revs.txt' DEBUG; git log --stdin", None),
+            ("trap 'exec <.env' DEBUG; echo hi", None),
+            ("trap 'echo hi' DEBUG; git log --stdin", None),
+            ("exec <.env; bash -c 'git log --stdin'", ("<.env", "git")),
+            ("exec <.env; sh -c 'git log --stdin'", ("<.env", "git")),
+            ("exec <.env; script -qc 'git log --stdin' /dev/null", ("<.env", "git")),
+            ("exec <.env; timeout 5 bash -c 'git log --stdin'", ("<.env", "git")),
+            ("exec <.env; bash -c \"bash -c 'git log --stdin'\"", ("<.env", "git")),
+            ("eval 'exec <.env'; bash -c 'git log --stdin'", ("<.env", "git")),
+            ("exec <.env; bash -c 'echo hi'", None),
+            ("exec <.env; echo 'git log --stdin'", None),
+            ("exec <revs.txt; bash -c 'git log --stdin'", None),
+            # An exec inside a child shell string ends with the child: it
+            # opens nothing for the commands after it.
+            ("bash -c 'exec <.env'; git log --stdin", None),
+            # Eval text whose quoting cannot be matched to its words is left
+            # to the refusal of its own (typed_refusal), not read as a scope.
+            ("eval \"echo ');'; exec <.env\"; git log --stdin", None),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(charge(command), expected)
+        self.assertIn("exec that may keep the shell", gate.refusal("exec <.env; git log --stdin") or "")
+
+    def test_a_trap_action_and_a_shell_string_are_read_as_scopes(self) -> None:
+        # A trap action runs in this shell, so an exec there opens its file for
+        # the commands after it; a command string handed to a child shell is a
+        # reader scope only, since the child inherits the descriptors (#1024).
+        self.assertIsNone(gate.text_scope("echo '"))
+        self.assertIsNone(gate.text_scope("echo ');'; exec <.env"))
+        self.assertIsNotNone(gate.text_scope("exec <.env; git log --stdin"))
+        for words, expected in (
+            (["trap"], None),
+            (["trap", "--"], None),
+            (["trap", "-p", "x"], "x"),
+            (["trap", "--", "a", "INT"], "a"),
+            (["trap", "exec <.env", "DEBUG"], "exec <.env"),
+            (["echo", "trap"], None),
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(gate.trap_text(words), expected)
+
+        def nested(depth: int) -> str:
+            command = "exec <.env"
+            for _ in range(depth):
+                command = "trap " + shlex.quote(command) + " DEBUG"
+            return command + "; git log --stdin"
+
+        self.assertIn("exec that may keep the shell", gate.refusal(nested(7)) or "")
+        with self.assertRaises(gate.OverBudget):
+            gate.refusal(nested(gate.EVAL_DEPTH_LIMIT))
+        # The same text twice is read once, and the reader search still finds git.
+        self.assertIsNone(
+            gate.refusal("trap 'exec <revs.txt' DEBUG; trap 'exec <revs.txt' RETURN; git log --stdin")
+        )
+        self.assertIn(
+            "exec that may keep the shell",
+            gate.refusal("trap 'exec <.env' DEBUG; trap 'exec <.env' DEBUG; bash -c 'git log --stdin'") or "",
+        )
 
     def test_the_group_check_tells_grouped_rows_from_plain_ones(self) -> None:
         for pattern in GROUP_REACHING_PATTERNS:

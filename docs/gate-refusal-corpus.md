@@ -230,6 +230,27 @@ that opens a group only where a command name stands and not after
 `allow-grouped-coproc-descriptor` keep a coprocess with no redirection, and
 one with only a descriptor form after its group, open.
 
+The `exec-redirect-stdin*` rows
+([#1024](https://github.com/Danathar/atomic-image-builder/issues/1024)) open
+the denied file one command earlier, on an `exec` that keeps the shell
+(it runs no command, or its command fails under `shopt -s execfail`; the gate
+charges every exec): `exec <.env; git log --stdin`, the same with `0<` written
+out, the same inside a brace group or in the text of an `eval`
+(`eval 'exec <.env'; git log --stdin`), and `exec 3<.env; git log --stdin <&3`.
+bash applies the redirections of such an `exec` to the shell itself, so every
+later command in the string inherits the file and `git log --stdin` prints
+its first line exactly as `stdin-redirect` does. A gate that reads input
+redirections only on the gated command, or that treats the `exec` as a
+command of its own with no git in it, lets them all through.
+`exec-redirect-stdin-trap` puts the exec in the action of a `trap`
+(`trap 'exec <.env' DEBUG; git log --stdin`), which bash runs in the current
+shell before every simple command, and `exec-redirect-stdin-child-shell` puts
+the gated reader in a command string a child shell is handed
+(`exec <.env; bash -c 'git log --stdin'`): the child inherits the descriptor
+the exec opened. `allow-exec-redirect-dev-null` keeps `exec </dev/null; git log --stdin`
+open, so a gate cannot pass the refuse rows by refusing every `exec`
+redirection.
+
 Three further `name spelling` rows split the name with a backslash-newline
 inside a command string: `bash -c 'gi\<newline>t diff ...'`, the same
 through `script -qc`, and an extglob name split at its `(`

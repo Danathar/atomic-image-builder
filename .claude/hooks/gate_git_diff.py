@@ -3841,17 +3841,27 @@ def unsafe_reading_redirection(
     `</dev/null` is how a session says it has no stdin.
     """
     for target, twin in reading_redirections(segment, twins):
-        if target == "/dev/null":
-            continue
-        if (
-            brace_would_expand(target)
-            or twin.startswith("~")
-            or any(char in twin for char in GLOB)
-            or unsafe_operand(target)
-            or denied_read_shape(target)
-        ):
+        if unsafe_reading_target(target, twin):
             return target
     return None
+
+
+def unsafe_reading_target(target: str, twin: str) -> bool:
+    """Could an input redirection from `target` hand a command a denied file?
+
+    The rules unsafe_reading_redirection() applies to each target: anything
+    but `/dev/null` must stay inside the checkout, carry none of the deny
+    shapes, and be spelled out.
+    """
+    if target == "/dev/null":
+        return False
+    return (
+        brace_would_expand(target)
+        or twin.startswith("~")
+        or any(char in twin for char in GLOB)
+        or unsafe_operand(target)
+        or denied_read_shape(target)
+    )
 
 
 def shellcheck_refusal(
@@ -4351,6 +4361,249 @@ def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
             group = stack[position]
             del stack[position:]
             return group
+    return None
+
+
+# The input operators an `exec` that keeps the shell (no command, or a command
+# that fails under `shopt -s execfail`) opens a path with for every later
+# command of the shell: `<` and `<>` both open the file for reading.
+EXEC_READING_OPERATORS = frozenset({"<", "<>"})
+
+# The here-string operator. `exec <<<"$(<.env)"` makes the shell's standard
+# input the text its word expands to, so a target that expands at run time
+# can carry a denied file's contents to a later gated reader (#1024).
+EXEC_HERE_STRING = "<<<"
+
+
+def is_exec_invocation(invocation: Invocation) -> bool:
+    """Is `exec` among this invocation's words?
+
+    `exec` may stand behind `command`, `builtin` or any other wrapper word
+    (`command exec <f`), and a word whose masked twin holds a live `$` or
+    backtick may expand to `exec` or to nothing (`$X exec <.env`), so the
+    wrapper words and the words left are read together.
+
+    An exec with no command applies its redirections to the shell itself.
+    An exec whose command cannot run does too once `shopt -s execfail` is
+    set: bash then keeps the shell, and the redirections with it
+    (`shopt -s execfail; exec nosuchcmd <.env; git log --stdin`, and
+    `exec "" <.env`). Whether a command word follows is therefore not
+    weighed: every exec is read the same way, which can only over-refuse.
+    """
+    words = [wrapper_word(token, raw) or "" for token, raw in invocation.wrappers]
+    words += [wrapper_basename(word) for word in invocation.words]
+    return "exec" in words
+
+
+def expands_at_run_time(twin: str) -> bool:
+    """Does a redirection target's masked twin hold a live `$` or backtick?
+
+    The twin keeps those characters only where bash acts on them, so a target
+    like `$X`, `$(printf .env)` or `` `printf .env` `` names a file the scan
+    cannot read from the text. The direct form (`git log --stdin <$X`) is
+    refused by the substitution check on the gated segment; an exec segment
+    holds no gated word, so the target is refused here.
+    """
+    return "$" in twin or "`" in twin
+
+
+def text_scope(text: str) -> tuple[list[str], list[str], list[str]] | None:
+    """The (tokens, masked, raws) of a command text another command runs, read
+    the way typed_refusal() reads a command, or None when the text does not
+    split into words or its masked copy splits into a different number of
+    them (typed_refusal() refuses those on its own)."""
+    try:
+        text = join_continuations(strip_comments(text))
+        tokens = tokenize(text)
+        masked = tokenize(mask_quotes_stripped(text))
+        raws = raw_words(text)
+    except ValueError:
+        return None
+    if len(tokens) != len(masked):
+        return None
+    return tokens, masked, raws if len(raws) == len(tokens) else tokens
+
+
+def trap_text(words: list[str]) -> str | None:
+    """The action a `trap` builtin runs, or None when `words` is not a trap.
+
+    `trap [-lp] [--] ACTION SIGNAL...`: the first word after the options. A
+    lone signal operand (`trap - INT`, `trap -p INT`) is read as an action too,
+    which can only over-refuse.
+    """
+    if not words or bare(words[0]) != "trap":
+        return None
+    index = 1
+    while index < len(words) and bare(words[index]).startswith("-") and bare(words[index]) != "-":
+        index += 1
+        if bare(words[index - 1]) == "--":
+            break
+    return words[index] if index < len(words) else None
+
+
+def shell_string_texts(invocation: Invocation) -> Iterator[str]:
+    """The command strings an invocation hands to a child shell or program
+    that name a gated command (`bash -c 'git log --stdin'`, `script -qc
+    '...'`, `env -S '...'`), as gated_command_strings() reads them.
+
+    A program that only prints or matches its arguments hands them to
+    nothing (`echo 'git log --stdin'`), as in unlisted_program_command().
+    """
+    words = invocation.words
+    if not words:
+        return
+    program = wrapper_basename(invocation.name)
+    if plain_wrapper_spelling(invocation.raws[0], program) and (
+        program in ARGUMENT_ONLY_PROGRAMS
+        or (program in SEARCHER_PROGRAM_OPTIONS and not searcher_starts_a_program(program, words))
+    ):
+        return
+    for index in range(1, len(words)):
+        spend()
+        yield from gated_command_strings(words[index])
+
+
+Scope = tuple[list[str], list[str], list[str]]
+
+
+def inherited_scopes(
+    tokens: list[str], masked: list[str], raws: list[str]
+) -> tuple[list[Scope], list[Scope]]:
+    """The command texts a string runs that share this shell's descriptors,
+    as (scopes the shell runs itself, scopes any command in the string may
+    run), the string itself first in both.
+
+    - The text of an `eval` and the action of a `trap` run in this shell: a
+      DEBUG trap runs before every simple command and a RETURN trap when a
+      function or sourced file returns, so `trap 'exec <.env' DEBUG; git log
+      --stdin` opens the file for the git that follows, and an exec there
+      opens its file for the shell as a typed one does. Nested ones are read
+      too, down to EVAL_DEPTH_LIMIT.
+    - A command string a child shell or program is handed (`bash -c 'git log
+      --stdin'`, `script -qc`, `env -S`) runs in a child that inherits this
+      shell's descriptors, so a gated reader there reads the file an earlier
+      exec opened, but an exec there ends with the child. It is a scope for
+      the reader search only.
+    """
+    root = (tokens, masked, raws)
+    shell_scopes = [root]
+    reader_scopes = [root]
+    seen: set[tuple[str, bool]] = set()
+    queue: list[tuple[Scope, bool, int]] = [(root, True, 0)]
+    while queue:
+        (scope_tokens, scope_masked, scope_raws), here, depth = queue.pop()
+        found: list[tuple[str, Scope, bool]] = []
+        for positions in segment_positions(scope_tokens, scope_masked):
+            spend()
+            invocation = command_words(
+                [scope_tokens[index] for index in positions],
+                [scope_masked[index] for index in positions],
+                [scope_raws[index] for index in positions],
+            )
+            words = builtin_words(invocation)
+            # The text came out of a command raw_words() has already read, so
+            # it holds no stand-in character and raw_words() reads it too.
+            for text, inner_tokens, inner_masked, _ in evaluated_commands(words):
+                if len(inner_tokens) == len(inner_masked):
+                    inner_raws = raw_words(text)
+                    found.append(
+                        (
+                            text,
+                            (
+                                inner_tokens,
+                                inner_masked,
+                                inner_raws if len(inner_raws) == len(inner_tokens) else inner_tokens,
+                            ),
+                            here,
+                        )
+                    )
+            action = trap_text(words)
+            if action is not None and (inner := text_scope(action)) is not None:
+                found.append((action, inner, here))
+            for string in shell_string_texts(invocation):
+                if (inner := text_scope(string)) is not None:
+                    found.append((string, inner, False))
+        for text, inner, runs_here in found:
+            if (text, runs_here) in seen:
+                continue
+            seen.add((text, runs_here))
+            if depth + 1 >= EVAL_DEPTH_LIMIT:
+                raise OverBudget(
+                    f"the command nests eval, trap or shell strings more than "
+                    f"{EVAL_DEPTH_LIMIT} deep, further than this scan reads, so it is "
+                    "refused rather than left half-read; write the command it runs directly"
+                )
+            if runs_here:
+                shell_scopes.append(inner)
+            reader_scopes.append(inner)
+            queue.append((inner, runs_here, depth + 1))
+    return shell_scopes, reader_scopes
+
+
+def exec_reading_redirection(
+    tokens: list[str], masked: list[str], raws: list[str]
+) -> tuple[str, str] | None:
+    """An input redirection on an `exec` that could hand a denied file to a
+    gated reader in the same string, or None.
+
+    `exec <.env` opens the file as the shell's own standard input, and
+    `exec 3<.env` as descriptor 3, so every later command inherits it:
+    `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin <&3`
+    print the first line of the file exactly as `git log --stdin <.env`
+    does, with the redirection in a command of its own with no git in it
+    (#1024). So when the string also holds a command group_charges() holds
+    to the input rule, each `<` or `<>` target of any exec, whatever
+    its descriptor, is read with unsafe_reading_target(), and a `<` or `<>`
+    target that is a process substitution (`exec 3< <(cat .env)`) or a `<<<`
+    here-string target that expands at run time (`exec <<<"$(<.env)"`) is
+    refused outright. Where the exec
+    stands relative to the gated command is not weighed: that can only
+    over-refuse. Neither is whether the exec names a command: one that fails
+    to run keeps the shell, and its redirections, under `shopt -s execfail`.
+    An exec in the text of an `eval` or in the action of a `trap` is read
+    too (both run in this shell), and a gated reader in any of those texts or
+    in a command string handed to a child shell or program (`bash -c`,
+    `script -qc`, `env -S`), which inherits the descriptors; see
+    inherited_scopes().
+
+    Returned as (redirection, gated name).
+    """
+    shell_scopes, reader_scopes = inherited_scopes(tokens, masked, raws)
+    gated = next(
+        (
+            name
+            for scope in reader_scopes
+            for _, reads, name in group_charges(*scope)
+            if reads
+        ),
+        None,
+    )
+    if gated is None:
+        return None
+    for scope_tokens, scope_masked, scope_raws in shell_scopes:
+        for positions in segment_positions(scope_tokens, scope_masked):
+            spend()
+            segment = [scope_tokens[index] for index in positions]
+            twins = [scope_masked[index] for index in positions]
+            invocation = command_words(segment, twins, [scope_raws[index] for index in positions])
+            if not is_exec_invocation(invocation):
+                continue
+            for index, twin in enumerate(twins[:-1]):
+                target_twin = twins[index + 1]
+                if (
+                    twin in EXEC_READING_OPERATORS
+                    and (
+                        unsafe_reading_target(segment[index + 1], target_twin)
+                        or expands_at_run_time(target_twin)
+                        # `exec 3< <(cat .env)`: the substitution's output
+                        # is the descriptor's content, whatever it runs.
+                        or target_twin in PROCESS_SUBSTITUTION
+                    )
+                ) or (twin == EXEC_HERE_STRING and expands_at_run_time(target_twin)):
+                    descriptor = (
+                        segment[index - 1] if index and DESCRIPTOR.match(segment[index - 1]) else ""
+                    )
+                    return (f"{descriptor}{segment[index]}{segment[index + 1]}", gated)
     return None
 
 
@@ -5479,6 +5732,21 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             "rules in .claude/settings.json name, is refused there and so here (#1019); "
             "redirect from a file inside the checkout, spelled out in full (</dev/null "
             "and a here-string are not refused)"
+        )
+    opened = exec_reading_redirection(tokens, masked, raws)
+    if opened is not None:
+        redirection, gated = opened
+        return (
+            f"{redirection} is written on an exec that may keep the shell (it runs no command, or "
+            "its command fails under shopt -s execfail), and bash then opens that file for the shell itself, so every later command of the string "
+            f"inherits it: `{gated}` reads it on standard input, or through the "
+            "descriptor with <&3, exactly as it would with the redirection written on "
+            "the command itself, and git log --stdin prints the first line that is not "
+            "a revision. A file that leaves the checkout, or that carries one of the "
+            "shapes the Read(./cosign.key), Read(./.env) and Read(**/*.pem) deny rules "
+            "in .claude/settings.json name, is refused there and so here (#1024); "
+            "redirect the command itself from a file inside the checkout, spelled out "
+            "in full (exec </dev/null is not refused)"
         )
     return None
 

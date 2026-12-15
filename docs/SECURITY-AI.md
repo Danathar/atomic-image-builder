@@ -138,7 +138,25 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   is not the boundary (#772). A redirection after a group that holds no
   gated command (`{ echo hi; } >out.txt; git log -1`), and `2>&1` after one
   that does, are not refused, and the redirection after the `)` of a
-  `$(...)` or `<(...)` belongs to the command around it.
+  `$(...)` or `<(...)` belongs to the command around it. An `exec` that
+  keeps the shell (it runs no command, or its command fails under `shopt -s
+  execfail`; also behind `command` or `builtin`, and in the text of an
+  `eval`) opens its files for the shell itself, so every later command
+  inherits them. Every exec is read this way, whether or not a command
+  word follows: `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin
+  <&3` print the first line of the file like `git log --stdin <.env`, and
+  so do `eval 'exec <.env'; git log --stdin` and `eval exec '<.env'; git
+  log --stdin`. The action of a `trap` runs in this shell too (a DEBUG trap
+  before every simple command), so `trap 'exec <.env' DEBUG; git log
+  --stdin` is read the same way, and a gated reader in a command string a
+  child shell or program is handed (`exec <.env; bash -c 'git log
+  --stdin'`, `script -qc`, `env -S`) counts as a reader, because the child
+  inherits the descriptor. When
+  the string also holds a command held to the input rule, each `<` or `<>`
+  target of any `exec` is read under that rule and refused if it fails
+  it, whatever its descriptor (#1024); `exec </dev/null` is not refused.
+  The write side (`exec >.env`) truncates the file with no gated command
+  involved, like `: >.env`, and is left to Claude Code's own prompt.
   `tests/test_git_diff_gate.py` still fails if an allow row that could reach
   a grouped command is added, so the default mode keeps its prompt as well.
   Of the gated commands only podman takes a flag that names a file to write:
