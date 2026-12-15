@@ -218,6 +218,18 @@ with no gated command in it (`{ echo hi; } >out.txt; git log -1`) open, so a
 gate cannot pass the refuse rows by refusing every redirection after a
 closer.
 
+The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
+([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
+the shell's `coproc` keyword in front: `coproc git diff HEAD >.env`, `coproc
+{ git diff HEAD; } >.env`, the same with a coprocess name before the group,
+and `coproc { git log --stdin; } <.env`. bash runs the coprocess with the
+redirections written on it, so these write and read exactly as the forms
+without `coproc` do. A gate that takes `coproc` for the command name, or
+that opens a group only where a command name stands and not after
+`coproc`, lets them through. `allow-coproc` and
+`allow-grouped-coproc-descriptor` keep a coprocess with no redirection, and
+one with only a descriptor form after its group, open.
+
 Three further `name spelling` rows split the name with a backslash-newline
 inside a command string: `bash -c 'gi\<newline>t diff ...'`, the same
 through `script -qc`, and an extglob name split at its `(`

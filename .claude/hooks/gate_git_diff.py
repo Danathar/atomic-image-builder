@@ -1069,7 +1069,13 @@ EVAL_DEPTH_LIMIT = 8
 # The reserved words bash reads before a command in the same segment, so
 # `if cd /tmp`, `then unset GIT_CONFIG_COUNT` and `while read -r HOME` are
 # read as the command after the word. command_words() steps over them.
-LEADING_RESERVED_WORDS = frozenset({"!", "if", "elif", "then", "else", "while", "until", "do", "{"})
+# `coproc` starts its command in the background with the redirections
+# written on it, so `coproc git diff HEAD >.env` truncates the file as the
+# plain form does (#1021); a NAME after it is stepped over too when a
+# compound command follows (coproc_name()).
+LEADING_RESERVED_WORDS = frozenset(
+    {"!", "if", "elif", "then", "else", "while", "until", "do", "{", "coproc"}
+)
 
 # A variable name as bash's arithmetic reads one: `(( PATH = 1 ))` and
 # `$(( HOME = 1 ))` assign the name with no NAME=value word when the
@@ -2178,6 +2184,21 @@ class Invocation(NamedTuple):
         return bool(self.wrappers)
 
 
+def coproc_name(raws: list[str], index: int) -> bool:
+    """Is the word at `index`, just after `coproc`, the NAME bash gives the
+    coprocess rather than its command?
+
+    bash reads a NAME there only in front of a compound command, so `coproc
+    NAME { git diff HEAD; }` runs the group and `coproc git diff HEAD` runs
+    git. A name is an identifier typed without quotes.
+    """
+    return (
+        index + 1 < len(raws)
+        and raws[index].isidentifier()
+        and (raws[index + 1] in ("{", "(", "((", "[[") or raws[index + 1] in COMPOUND_OPENERS)
+    )
+
+
 def command_words(
     segment: list[str], twins: list[str] | None = None, raws: list[str] | None = None
 ) -> Invocation:
@@ -2191,7 +2212,7 @@ def command_words(
     backtick substitution runs to the token that closes it, since shlex
     splits the substitution's words apart: `` >`printf x` git diff `` still
     finds its name at git. A reserved word in front of the command (`if`,
-    `then`, `do`, `!`) is the shell's as well: read as the name it hid the
+    `then`, `do`, `!`, `coproc`) is the shell's as well: read as the name it hid the
     `cd` of `if cd /tmp; then git diff -- x .env; fi` and the `unset` of
     `then unset GIT_CONFIG_COUNT`. A leading assignment and a leading wrapper word
     (`time`, `command`, `env`, recognised by wrapper_word(), so
@@ -2243,6 +2264,8 @@ def command_words(
             # A reserved word bash reads in front of a command, typed with no
             # quote or backslash: `then cd /tmp` runs cd.
             if raws[index] in LEADING_RESERVED_WORDS:
+                if raws[index] == "coproc" and coproc_name(raws, index + 1):
+                    index += 1  # `coproc NAME while ...`: the name is not the command
                 index += 1
                 continue
             assigned = assignment(token)
@@ -4117,7 +4140,8 @@ COMPOUND_CLOSERS = {
 }
 # The words after which the next word still stands where a command name
 # does: `if`, `while` and `until` start their condition, `then`, `do`,
-# `else` and `elif` their body, and `!` and `time` the pipeline they lead.
+# `else` and `elif` their body, `!` and `time` the pipeline they lead, and
+# `coproc` (after its NAME, if one is given) the command it starts.
 GROUP_COMMAND_WORDS = LEADING_RESERVED_WORDS | {"time"}
 # What ends one case clause; the next word is a pattern, not a command.
 CASE_SEPARATORS = frozenset({";;", ";&", ";;&"})
@@ -4292,6 +4316,8 @@ def grouped_redirection(
             time_options = raw == "-p"
         elif command and (raw in GROUP_COMMAND_WORDS or assignment(token) is not None):
             time_options = raw == "time"
+            if raw == "coproc" and coproc_name(raws, index + 1):
+                index += 1  # `coproc NAME { ...; }`: the name; the group is next
         else:
             command = False
         if closed is not None and (closed.writes or closed.reads):
