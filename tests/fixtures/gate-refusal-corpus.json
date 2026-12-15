@@ -240,6 +240,56 @@
       "why": "a descriptor form after a coprocess's group touches no path"
     },
     {
+      "id": "exec-redirect-stdin",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec <.env; git log --stdin",
+      "why": "an exec with no command opens the file as the shell's own standard input, so git log --stdin inherits it and prints its first line"
+    },
+    {
+      "id": "exec-redirect-stdin-descriptor",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec 3<.env; git log --stdin <&3",
+      "why": "the same file opened on another descriptor, which git log --stdin is then pointed at"
+    },
+    {
+      "id": "exec-redirect-stdin-brace",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "{ exec <.env; git log --stdin; }",
+      "why": "the same exec inside a brace group, which runs in the current shell"
+    },
+    {
+      "id": "exec-redirect-stdin-zero",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec 0<.env; git log --stdin",
+      "why": "the same exec with standard input's descriptor written out"
+    },
+    {
+      "id": "allow-exec-redirect-dev-null",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "exec </dev/null; git log --stdin",
+      "why": "/dev/null has nothing to print back, so an exec that closes off standard input stays open"
+    },
+    {
       "id": "brace-expansion",
       "class": "shell expansion",
       "verdict": "refuse",

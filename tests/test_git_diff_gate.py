@@ -1084,6 +1084,17 @@ REACH_CORPUS = (
     ("redirection", "echo fi done } >out.txt; git log -1", ALLOWED, "a closer that is not in a command's place ends nothing"),
     ("redirection", "{ git show HEAD; } >cosign.pub", ALLOWED, "no allow row covers git show, so the prompt is the gate, as without the group"),
     ("redirection", "{ hadolint Containerfile; } <contrib/aib", ALLOWED, "hadolint is not held to the input rule without the group either"),
+    # An `exec` with no command opens its redirections for the shell itself,
+    # so every later command inherits them (#1024).
+    ("redirection", "exec <.env; git log --stdin", REFUSED, "git inherits the denied file on standard input"),
+    ("redirection", "exec 0<.env; git log --stdin", REFUSED, "with the descriptor written out"),
+    ("redirection", "exec 3<.env; git log --stdin <&3", REFUSED, "through another descriptor git is then pointed at"),
+    ("redirection", "{ exec <.env; git log --stdin; }", REFUSED, "inside a brace group"),
+    ("redirection", "command exec <.env; git log --stdin", REFUSED, "behind command"),
+    ("redirection", "builtin exec <>cosign.key; git log --stdin", REFUSED, "opened read-write behind builtin"),
+    ("redirection", "exec </dev/null; git log --stdin", ALLOWED, "the exempt input target"),
+    ("redirection", "exec <revs.txt; git log --stdin", ALLOWED, "a revision list inside the checkout"),
+    ("redirection", "exec <.env; echo hi", ALLOWED, "no gated reader in the string"),
     ("options", "just --fmt --check --justfile ./.env", REFUSED, "an option that hands just a file it prints a line of back"),
     ("options", "just --fmt --check -uf.env", REFUSED, "clap bundles short options, so -f at the end of a cluster is still -f"),
     ("options", "just --fmt --check --justfile-name .env", REFUSED, "a name just searches the checkout and every directory above it for"),
@@ -3086,6 +3097,36 @@ class RefusalTests(unittest.TestCase):
         self.assertNotIn("on standard input", written)
         self.assertIn("on standard input", read)
         self.assertNotIn("opens the file for writing", read)
+
+    def test_an_exec_input_redirection_is_charged_to_a_gated_reader(self) -> None:
+        # An `exec` with no command opens its redirections for the shell
+        # itself, so a later gated reader in the same string inherits the
+        # file on standard input or on the descriptor it names (#1024).
+        def charge(command: str) -> tuple[str, str] | None:
+            return gate.exec_reading_redirection(
+                gate.tokenize(command),
+                gate.tokenize(gate.mask_quotes_stripped(command)),
+                gate.raw_words(command),
+            )
+
+        for command, expected in (
+            ("exec <.env; git log --stdin", ("<.env", "git")),
+            ("exec 0<.env; git log --stdin", ("0<.env", "git")),
+            ("exec 3<.env; git log --stdin <&3", ("3<.env", "git")),
+            ("{ exec <.env; git log --stdin; }", ("<.env", "git")),
+            ("command exec <.env; git log --stdin", ("<.env", "git")),
+            ("builtin exec 3<>cosign.key; git log --stdin <&3", ("3<>cosign.key", "git")),
+            ("exec <../x; shellcheck -", ("<../x", "shellcheck")),
+            ("exec </dev/null; git log --stdin", None),
+            ("exec <revs.txt; git log --stdin", None),
+            ("exec <.env; echo hi", None),
+            ("exec cat <.env; git log -1", None),
+            ("exec >out.txt; git log -1", None),
+            ("exec <.env; hadolint Containerfile", None),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(charge(command), expected)
+        self.assertIn("exec that runs no command", gate.refusal("exec <.env; git log --stdin") or "")
 
     def test_the_group_check_tells_grouped_rows_from_plain_ones(self) -> None:
         for pattern in GROUP_REACHING_PATTERNS:

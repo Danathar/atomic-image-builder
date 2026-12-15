@@ -138,7 +138,16 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   is not the boundary (#772). A redirection after a group that holds no
   gated command (`{ echo hi; } >out.txt; git log -1`), and `2>&1` after one
   that does, are not refused, and the redirection after the `)` of a
-  `$(...)` or `<(...)` belongs to the command around it.
+  `$(...)` or `<(...)` belongs to the command around it. An `exec` that
+  runs no command (only redirections, also behind `command` or `builtin`)
+  opens its files for the shell itself, so every later command inherits
+  them: `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin
+  <&3` print the first line of the file like `git log --stdin <.env`. When
+  the string also holds a command held to the input rule, each `<` or `<>`
+  target of such an `exec` is read under that rule and refused if it fails
+  it, whatever its descriptor (#1024); `exec </dev/null` is not refused.
+  The write side (`exec >.env`) truncates the file with no gated command
+  involved, like `: >.env`, and is left to Claude Code's own prompt.
   `tests/test_git_diff_gate.py` still fails if an allow row that could reach
   a grouped command is added, so the default mode keeps its prompt as well.
   Of the gated commands only podman takes a flag that names a file to write:

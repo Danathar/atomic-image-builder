@@ -3841,17 +3841,27 @@ def unsafe_reading_redirection(
     `</dev/null` is how a session says it has no stdin.
     """
     for target, twin in reading_redirections(segment, twins):
-        if target == "/dev/null":
-            continue
-        if (
-            brace_would_expand(target)
-            or twin.startswith("~")
-            or any(char in twin for char in GLOB)
-            or unsafe_operand(target)
-            or denied_read_shape(target)
-        ):
+        if unsafe_reading_target(target, twin):
             return target
     return None
+
+
+def unsafe_reading_target(target: str, twin: str) -> bool:
+    """Could an input redirection from `target` hand a command a denied file?
+
+    The rules unsafe_reading_redirection() applies to each target: anything
+    but `/dev/null` must stay inside the checkout, carry none of the deny
+    shapes, and be spelled out.
+    """
+    if target == "/dev/null":
+        return False
+    return (
+        brace_would_expand(target)
+        or twin.startswith("~")
+        or any(char in twin for char in GLOB)
+        or unsafe_operand(target)
+        or denied_read_shape(target)
+    )
 
 
 def shellcheck_refusal(
@@ -4351,6 +4361,66 @@ def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
             group = stack[position]
             del stack[position:]
             return group
+    return None
+
+
+# The input operators an `exec` with no command opens a path with for every
+# later command of the shell: `<` and `<>` both open the file for reading.
+EXEC_READING_OPERATORS = frozenset({"<", "<>"})
+
+
+def exec_runs_no_command(invocation: Invocation) -> bool:
+    """Is this invocation an `exec` with no command, only redirections?
+
+    `exec` with no command applies its redirections to the shell itself.
+    It may stand behind `command` or `builtin` (`command exec <f`), so the
+    wrapper words and the words left are read together: `exec` must be
+    among them, and every other word must be an option or another wrapper
+    word. Counting any wrapper word, not only `command` and `builtin`, can
+    only over-refuse.
+    """
+    words = [wrapper_word(token, raw) or "" for token, raw in invocation.wrappers]
+    words += [wrapper_basename(word) for word in invocation.words]
+    return "exec" in words and all(
+        word.startswith("-") or word in COMMAND_WRAPPERS for word in words
+    )
+
+
+def exec_reading_redirection(
+    tokens: list[str], masked: list[str], raws: list[str]
+) -> tuple[str, str] | None:
+    """An input redirection on an `exec` with no command that could hand a
+    denied file to a gated reader in the same string, or None.
+
+    `exec <.env` opens the file as the shell's own standard input, and
+    `exec 3<.env` as descriptor 3, so every later command inherits it:
+    `exec <.env; git log --stdin` and `exec 3<.env; git log --stdin <&3`
+    print the first line of the file exactly as `git log --stdin <.env`
+    does, with the redirection in a command of its own with no git in it
+    (#1024). So when the string also holds a command group_charges() holds
+    to the input rule, each `<` or `<>` target of such an exec, whatever
+    its descriptor, is read with unsafe_reading_target(). Where the exec
+    stands relative to the gated command is not weighed: that can only
+    over-refuse.
+
+    Returned as (redirection, gated name).
+    """
+    gated = next((name for _, reads, name in group_charges(tokens, masked, raws) if reads), None)
+    if gated is None:
+        return None
+    for positions in segment_positions(tokens, masked):
+        spend()
+        segment = [tokens[index] for index in positions]
+        twins = [masked[index] for index in positions]
+        invocation = command_words(segment, twins, [raws[index] for index in positions])
+        if not exec_runs_no_command(invocation):
+            continue
+        for index, twin in enumerate(twins[:-1]):
+            if twin in EXEC_READING_OPERATORS and unsafe_reading_target(
+                segment[index + 1], twins[index + 1]
+            ):
+                descriptor = segment[index - 1] if index and DESCRIPTOR.match(segment[index - 1]) else ""
+                return (f"{descriptor}{segment[index]}{segment[index + 1]}", gated)
     return None
 
 
@@ -5479,6 +5549,21 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             "rules in .claude/settings.json name, is refused there and so here (#1019); "
             "redirect from a file inside the checkout, spelled out in full (</dev/null "
             "and a here-string are not refused)"
+        )
+    opened = exec_reading_redirection(tokens, masked, raws)
+    if opened is not None:
+        redirection, gated = opened
+        return (
+            f"{redirection} is written on an exec that runs no command, and bash then "
+            "opens that file for the shell itself, so every later command of the string "
+            f"inherits it: `{gated}` reads it on standard input, or through the "
+            "descriptor with <&3, exactly as it would with the redirection written on "
+            "the command itself, and git log --stdin prints the first line that is not "
+            "a revision. A file that leaves the checkout, or that carries one of the "
+            "shapes the Read(./cosign.key), Read(./.env) and Read(**/*.pem) deny rules "
+            "in .claude/settings.json name, is refused there and so here (#1024); "
+            "redirect the command itself from a file inside the checkout, spelled out "
+            "in full (exec </dev/null is not refused)"
         )
     return None
 
