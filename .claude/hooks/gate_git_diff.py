@@ -4381,9 +4381,39 @@ def exec_runs_no_command(invocation: Invocation) -> bool:
     """
     words = [wrapper_word(token, raw) or "" for token, raw in invocation.wrappers]
     words += [wrapper_basename(word) for word in invocation.words]
-    return "exec" in words and all(
-        word.startswith("-") or word in COMMAND_WRAPPERS for word in words
-    )
+    if "exec" not in words:
+        return False
+    # bash reads exec's options with getopt (`cla:`): a word ending in `a`
+    # (`-a`, `-la`) takes the next word as the name, which is no command, so
+    # `exec -a x <.env` still runs no command. A name attached to the option
+    # (`-aname`) takes no further word. Only exec's own options are read so.
+    seen_exec = False
+    skip_name = False
+    for word in words:
+        if skip_name:
+            skip_name = False
+            continue
+        if word == "exec":
+            seen_exec = True
+        elif word.startswith("-"):
+            option = bare(word)
+            if seen_exec and option.find("a", 1) == len(option) - 1 and len(option) > 1:
+                skip_name = True
+        elif word not in COMMAND_WRAPPERS:
+            return False
+    return True
+
+
+def expands_at_run_time(twin: str) -> bool:
+    """Does a redirection target's masked twin hold a live `$` or backtick?
+
+    The twin keeps those characters only where bash acts on them, so a target
+    like `$X`, `$(printf .env)` or `` `printf .env` `` names a file the scan
+    cannot read from the text. The direct form (`git log --stdin <$X`) is
+    refused by the substitution check on the gated segment; an exec segment
+    holds no gated word, so the target is refused here.
+    """
+    return "$" in twin or "`" in twin
 
 
 def exec_reading_redirection(
@@ -4416,8 +4446,9 @@ def exec_reading_redirection(
         if not exec_runs_no_command(invocation):
             continue
         for index, twin in enumerate(twins[:-1]):
-            if twin in EXEC_READING_OPERATORS and unsafe_reading_target(
-                segment[index + 1], twins[index + 1]
+            if twin in EXEC_READING_OPERATORS and (
+                unsafe_reading_target(segment[index + 1], twins[index + 1])
+                or expands_at_run_time(twins[index + 1])
             ):
                 descriptor = segment[index - 1] if index and DESCRIPTOR.match(segment[index - 1]) else ""
                 return (f"{descriptor}{segment[index]}{segment[index + 1]}", gated)
