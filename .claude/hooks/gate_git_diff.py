@@ -4439,10 +4439,9 @@ def exec_reading_redirection(
         for text, inner_tokens, inner_masked, _ in evaluated_commands(builtin_words(invocation)):
             if len(inner_tokens) != len(inner_masked):
                 continue
-            try:
-                inner_raws = raw_words(text)
-            except ValueError:
-                inner_raws = inner_tokens
+            # The text came out of a command raw_words() has already read, so
+            # it holds no stand-in character and raw_words() reads it too.
+            inner_raws = raw_words(text)
             scopes.append(
                 (inner_tokens, inner_masked, inner_raws if len(inner_raws) == len(inner_tokens) else inner_tokens)
             )

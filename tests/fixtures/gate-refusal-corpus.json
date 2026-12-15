@@ -280,6 +280,16 @@
       "why": "the same exec with standard input's descriptor written out"
     },
     {
+      "id": "exec-redirect-stdin-eval",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "eval 'exec <.env'; git log --stdin",
+      "why": "the same exec in the text of an eval, which runs in this shell"
+    },
+    {
       "id": "allow-exec-redirect-dev-null",
       "class": "redirection",
       "verdict": "allow",

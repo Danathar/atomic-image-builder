@@ -3164,6 +3164,9 @@ class RefusalTests(unittest.TestCase):
             ("eval \"eval 'exec 3<cosign.key'\"; git log --stdin <&3", ("3<cosign.key", "git")),
             ("eval 'exec <.env'; echo hi", None),
             ("eval 'exec <revs.txt'; git log --stdin", None),
+            # Eval text whose quoting cannot be matched to its words is left
+            # to the refusal of its own (typed_refusal), not read as a scope.
+            ("eval \"echo ');'; exec <.env\"; git log --stdin", None),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)
