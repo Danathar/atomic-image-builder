@@ -4364,56 +4364,30 @@ def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
     return None
 
 
-# The input operators an `exec` with no command opens a path with for every
-# later command of the shell: `<` and `<>` both open the file for reading.
+# The input operators an `exec` that keeps the shell (no command, or a command
+# that fails under `shopt -s execfail`) opens a path with for every later
+# command of the shell: `<` and `<>` both open the file for reading.
 EXEC_READING_OPERATORS = frozenset({"<", "<>"})
 
 
-def exec_runs_no_command(invocation: Invocation) -> bool:
-    """Is this invocation an `exec` with no command, only redirections?
+def is_exec_invocation(invocation: Invocation) -> bool:
+    """Is `exec` among this invocation's words?
 
-    `exec` with no command applies its redirections to the shell itself.
-    It may stand behind `command` or `builtin` (`command exec <f`), so the
-    wrapper words and the words left are read together: `exec` must be
-    among them, and every other word must be an option or another wrapper
-    word. Counting any wrapper word, not only `command` and `builtin`, can
-    only over-refuse.
+    `exec` may stand behind `command`, `builtin` or any other wrapper word
+    (`command exec <f`), and a word whose masked twin holds a live `$` or
+    backtick may expand to `exec` or to nothing (`$X exec <.env`), so the
+    wrapper words and the words left are read together.
 
-    A word whose masked twin holds a live `$` or backtick may expand to
-    nothing, and bash drops an empty unquoted expansion: `exec $X <.env` with
-    X unset, `exec $(true) <.env` and `` exec `true` <.env `` are an exec with
-    no command, and `$X exec <.env` is one too. Such a word is stepped over
-    as if it were not there rather than read as a command. A double-quoted
-    `"$X"` keeps its live `$` in the twin and is stepped over as well, which
-    can only over-refuse; a single-quoted `'$X'` is masked and stays a word.
+    An exec with no command applies its redirections to the shell itself.
+    An exec whose command cannot run does too once `shopt -s execfail` is
+    set: bash then keeps the shell, and the redirections with it
+    (`shopt -s execfail; exec nosuchcmd <.env; git log --stdin`, and
+    `exec "" <.env`). Whether a command word follows is therefore not
+    weighed: every exec is read the same way, which can only over-refuse.
     """
     words = [wrapper_word(token, raw) or "" for token, raw in invocation.wrappers]
-    twins = [""] * len(words)
     words += [wrapper_basename(word) for word in invocation.words]
-    twins += invocation.twins
-    if "exec" not in words:
-        return False
-    # bash reads exec's options with getopt (`cla:`): a word ending in `a`
-    # (`-a`, `-la`) takes the next word as the name, which is no command, so
-    # `exec -a x <.env` still runs no command. A name attached to the option
-    # (`-aname`) takes no further word. Only exec's own options are read so.
-    seen_exec = False
-    skip_name = False
-    for word, twin in zip(words, twins, strict=True):
-        if skip_name:
-            skip_name = False
-            continue
-        if expands_at_run_time(twin):
-            continue  # may expand to nothing, so it may run no command
-        if word == "exec":
-            seen_exec = True
-        elif word.startswith("-"):
-            option = bare(word)
-            if seen_exec and option.find("a", 1) == len(option) - 1 and len(option) > 1:
-                skip_name = True
-        elif word not in COMMAND_WRAPPERS:
-            return False
-    return True
+    return "exec" in words
 
 
 def expands_at_run_time(twin: str) -> bool:
@@ -4431,8 +4405,8 @@ def expands_at_run_time(twin: str) -> bool:
 def exec_reading_redirection(
     tokens: list[str], masked: list[str], raws: list[str]
 ) -> tuple[str, str] | None:
-    """An input redirection on an `exec` with no command that could hand a
-    denied file to a gated reader in the same string, or None.
+    """An input redirection on an `exec` that could hand a denied file to a
+    gated reader in the same string, or None.
 
     `exec <.env` opens the file as the shell's own standard input, and
     `exec 3<.env` as descriptor 3, so every later command inherits it:
@@ -4440,10 +4414,11 @@ def exec_reading_redirection(
     print the first line of the file exactly as `git log --stdin <.env`
     does, with the redirection in a command of its own with no git in it
     (#1024). So when the string also holds a command group_charges() holds
-    to the input rule, each `<` or `<>` target of such an exec, whatever
+    to the input rule, each `<` or `<>` target of any exec, whatever
     its descriptor, is read with unsafe_reading_target(). Where the exec
     stands relative to the gated command is not weighed: that can only
-    over-refuse.
+    over-refuse. Neither is whether the exec names a command: one that fails
+    to run keeps the shell, and its redirections, under `shopt -s execfail`.
 
     Returned as (redirection, gated name).
     """
@@ -4455,7 +4430,7 @@ def exec_reading_redirection(
         segment = [tokens[index] for index in positions]
         twins = [masked[index] for index in positions]
         invocation = command_words(segment, twins, [raws[index] for index in positions])
-        if not exec_runs_no_command(invocation):
+        if not is_exec_invocation(invocation):
             continue
         for index, twin in enumerate(twins[:-1]):
             if twin in EXEC_READING_OPERATORS and (
@@ -5597,8 +5572,8 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     if opened is not None:
         redirection, gated = opened
         return (
-            f"{redirection} is written on an exec that runs no command, and bash then "
-            "opens that file for the shell itself, so every later command of the string "
+            f"{redirection} is written on an exec that may keep the shell (it runs no command, or "
+            "its command fails under shopt -s execfail), and bash then opens that file for the shell itself, so every later command of the string "
             f"inherits it: `{gated}` reads it on standard input, or through the "
             "descriptor with <&3, exactly as it would with the redirection written on "
             "the command itself, and git log --stdin prints the first line that is not "

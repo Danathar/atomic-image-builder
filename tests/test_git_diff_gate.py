@@ -1105,9 +1105,13 @@ REACH_CORPUS = (
     ("redirection", "$X exec <.env; git log --stdin", REFUSED, "an empty expansion ahead of exec is dropped"),
     ("redirection", "exec $X -a x <.env; git log --stdin", REFUSED, "an empty expansion ahead of -a NAME"),
     ("redirection", "exec $X <revs.txt; git log --stdin", ALLOWED, "an expanding command word with a revision list inside the checkout"),
-    ("redirection", "exec 'true' <.env; git log --stdin", ALLOWED, "a quoted word is a command name, not an empty expansion"),
+    ("redirection", "exec 'true' <.env; git log --stdin", REFUSED, "a quoted word is a command name, and a command that fails under execfail keeps the shell"),
+    ("redirection", "exec cat <.env; git log --stdin", REFUSED, "any exec is charged, not only one with no command"),
+    ("redirection", "exec cat <revs.txt; git log --stdin", ALLOWED, "an exec with a command and a revision list inside the checkout"),
     ("redirection", "exec </dev/null; git log --stdin", ALLOWED, "the exempt input target"),
     ("redirection", "exec <revs.txt; git log --stdin", ALLOWED, "a revision list inside the checkout"),
+    ("redirection", "shopt -s execfail; exec nosuchcmd <.env; git log --stdin", REFUSED, "a failing exec command keeps the shell and its redirections under execfail"),
+    ("redirection", 'shopt -s execfail; exec "" <.env; git log --stdin', REFUSED, "an empty quoted command word fails the same way"),
     ("redirection", "exec <.env; echo hi", ALLOWED, "no gated reader in the string"),
     ("options", "just --fmt --check --justfile ./.env", REFUSED, "an option that hands just a file it prints a line of back"),
     ("options", "just --fmt --check -uf.env", REFUSED, "clap bundles short options, so -f at the end of a cluster is still -f"),
@@ -3136,7 +3140,7 @@ class RefusalTests(unittest.TestCase):
             ("exec <`printf .env`; git log --stdin", ("<`printf", "git")),
             ("exec -a x <.env; git log --stdin", ("<.env", "git")),
             ("exec -a x 3<cosign.key; git log --stdin <&3", ("3<cosign.key", "git")),
-            ("exec -a x git log --stdin <.env", None),
+            ("exec -a x git log --stdin <.env", ("<.env", "git")),
             ("exec $X <.env; git log --stdin", ("<.env", "git")),
             ("exec $(true) <.env; git log --stdin", ("<.env", "git")),
             ("exec `true` <.env; git log --stdin", ("<.env", "git")),
@@ -3145,13 +3149,16 @@ class RefusalTests(unittest.TestCase):
             ("exec </dev/null; git log --stdin", None),
             ("exec <revs.txt; git log --stdin", None),
             ("exec <.env; echo hi", None),
-            ("exec cat <.env; git log -1", None),
+            ("exec cat <.env; git log -1", ("<.env", "git")),
+            ("shopt -s execfail; exec nosuchcmd <.env; git log --stdin", ("<.env", "git")),
+            ('shopt -s execfail; exec "" <.env; git log --stdin', ("<.env", "git")),
+            ("exec cat <revs.txt; git log -1", None),
             ("exec >out.txt; git log -1", None),
             ("exec <.env; hadolint Containerfile", None),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)
-        self.assertIn("exec that runs no command", gate.refusal("exec <.env; git log --stdin") or "")
+        self.assertIn("exec that may keep the shell", gate.refusal("exec <.env; git log --stdin") or "")
 
     def test_the_group_check_tells_grouped_rows_from_plain_ones(self) -> None:
         for pattern in GROUP_REACHING_PATTERNS:
