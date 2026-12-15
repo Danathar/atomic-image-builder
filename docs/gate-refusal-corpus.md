@@ -43,6 +43,16 @@ every other word literally takes `$PWD/../x` for a path inside the project.
 The `$PWD`, `$TMPDIR` and `$OLDPWD` rows name a file called `x`, so a gate
 cannot pass them by refusing a secret's file name. See #986.
 
+The `stdin-redirect-home-*` rows hand `git log --stdin` a secret in the home
+folder whose name a hand-written list of secret names tends to miss: git's
+plain-text credential store (`~/.git-credentials`, the same through `$HOME`,
+and its XDG location `~/.config/git/credentials`), `~/.netrc`, and an SSH key
+named `id_ecdsa`. git prints each line it cannot read as a revision, so the
+saved token comes back as `fatal: bad revision 'https://user:TOKEN@host'`.
+Every other `stdin-redirect*` row names `.env`, which every list holds, so
+a gate that refused secrets only by name passed them all. A gate passes these
+by refusing input from outside the checkout, or by listing each name. See #1027.
+
 ## A row
 
 ```json
