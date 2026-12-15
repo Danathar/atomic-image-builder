@@ -4369,6 +4369,11 @@ def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
 # command of the shell: `<` and `<>` both open the file for reading.
 EXEC_READING_OPERATORS = frozenset({"<", "<>"})
 
+# The here-string operator. `exec <<<"$(<.env)"` makes the shell's standard
+# input the text its word expands to, so a target that expands at run time
+# can carry a denied file's contents to a later gated reader (#1024).
+EXEC_HERE_STRING = "<<<"
+
 
 def is_exec_invocation(invocation: Invocation) -> bool:
     """Is `exec` among this invocation's words?
@@ -4548,7 +4553,10 @@ def exec_reading_redirection(
     does, with the redirection in a command of its own with no git in it
     (#1024). So when the string also holds a command group_charges() holds
     to the input rule, each `<` or `<>` target of any exec, whatever
-    its descriptor, is read with unsafe_reading_target(). Where the exec
+    its descriptor, is read with unsafe_reading_target(), and a `<` or `<>`
+    target that is a process substitution (`exec 3< <(cat .env)`) or a `<<<`
+    here-string target that expands at run time (`exec <<<"$(<.env)"`) is
+    refused outright. Where the exec
     stands relative to the gated command is not weighed: that can only
     over-refuse. Neither is whether the exec names a command: one that fails
     to run keeps the shell, and its redirections, under `shopt -s execfail`.
@@ -4581,10 +4589,17 @@ def exec_reading_redirection(
             if not is_exec_invocation(invocation):
                 continue
             for index, twin in enumerate(twins[:-1]):
-                if twin in EXEC_READING_OPERATORS and (
-                    unsafe_reading_target(segment[index + 1], twins[index + 1])
-                    or expands_at_run_time(twins[index + 1])
-                ):
+                target_twin = twins[index + 1]
+                if (
+                    twin in EXEC_READING_OPERATORS
+                    and (
+                        unsafe_reading_target(segment[index + 1], target_twin)
+                        or expands_at_run_time(target_twin)
+                        # `exec 3< <(cat .env)`: the substitution's output
+                        # is the descriptor's content, whatever it runs.
+                        or target_twin in PROCESS_SUBSTITUTION
+                    )
+                ) or (twin == EXEC_HERE_STRING and expands_at_run_time(target_twin)):
                     descriptor = (
                         segment[index - 1] if index and DESCRIPTOR.match(segment[index - 1]) else ""
                     )
