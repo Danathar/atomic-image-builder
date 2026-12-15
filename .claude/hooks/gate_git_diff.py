@@ -4378,9 +4378,19 @@ def exec_runs_no_command(invocation: Invocation) -> bool:
     among them, and every other word must be an option or another wrapper
     word. Counting any wrapper word, not only `command` and `builtin`, can
     only over-refuse.
+
+    A word whose masked twin holds a live `$` or backtick may expand to
+    nothing, and bash drops an empty unquoted expansion: `exec $X <.env` with
+    X unset, `exec $(true) <.env` and `` exec `true` <.env `` are an exec with
+    no command, and `$X exec <.env` is one too. Such a word is stepped over
+    as if it were not there rather than read as a command. A double-quoted
+    `"$X"` keeps its live `$` in the twin and is stepped over as well, which
+    can only over-refuse; a single-quoted `'$X'` is masked and stays a word.
     """
     words = [wrapper_word(token, raw) or "" for token, raw in invocation.wrappers]
+    twins = [""] * len(words)
     words += [wrapper_basename(word) for word in invocation.words]
+    twins += invocation.twins
     if "exec" not in words:
         return False
     # bash reads exec's options with getopt (`cla:`): a word ending in `a`
@@ -4389,10 +4399,12 @@ def exec_runs_no_command(invocation: Invocation) -> bool:
     # (`-aname`) takes no further word. Only exec's own options are read so.
     seen_exec = False
     skip_name = False
-    for word in words:
+    for word, twin in zip(words, twins, strict=True):
         if skip_name:
             skip_name = False
             continue
+        if expands_at_run_time(twin):
+            continue  # may expand to nothing, so it may run no command
         if word == "exec":
             seen_exec = True
         elif word.startswith("-"):
