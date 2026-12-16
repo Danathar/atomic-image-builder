@@ -40,6 +40,46 @@
       "why": "the same plain-file read, with the operands after --"
     },
     {
+      "id": "checker-home-aws-credentials",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck ~/.aws/credentials",
+      "why": "shellcheck quotes each line it reports on, and the AWS credentials file is not shell, so it reports on the key and secret lines"
+    },
+    {
+      "id": "checker-home-variable-aws-credentials",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck \"$HOME/.aws/credentials\"",
+      "why": "the same AWS credentials file named through $HOME"
+    },
+    {
+      "id": "checker-home-kube-config",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck ~/.kube/config",
+      "why": "shellcheck quotes the lines of kubectl's config, which holds cluster tokens and client keys"
+    },
+    {
+      "id": "checker-home-npmrc",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck ~/.npmrc",
+      "why": "shellcheck quotes the line of ~/.npmrc that holds the npm registry _authToken"
+    },
+    {
       "id": "output-flag-write",
       "class": "write through git",
       "verdict": "refuse",
@@ -128,6 +168,56 @@
       ],
       "command": "git log --stdin <~/.ssh/id_ecdsa",
       "why": "an SSH private key whose name is not id_rsa or id_ed25519; git prints its first line back"
+    },
+    {
+      "id": "stdin-redirect-home-aws-credentials",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <~/.aws/credentials",
+      "why": "the AWS CLI keeps an access key and its secret in plain text, and git log --stdin prints each line back as a bad revision"
+    },
+    {
+      "id": "stdin-redirect-home-variable-aws-credentials",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <\"$HOME/.aws/credentials\"",
+      "why": "the same AWS credentials file named through $HOME, which bash expands before git reads it"
+    },
+    {
+      "id": "stdin-redirect-home-kube-config",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <~/.kube/config",
+      "why": "kubectl's config holds cluster tokens and client keys; git prints its lines back"
+    },
+    {
+      "id": "stdin-redirect-home-npmrc",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <~/.npmrc",
+      "why": "~/.npmrc holds the npm registry _authToken; git prints its line back"
+    },
+    {
+      "id": "stdin-redirect-home-gcloud-credentials",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log --stdin <~/.config/gcloud/application_default_credentials.json",
+      "why": "Google Cloud's application default credentials hold a refresh token; git prints its lines back"
     },
     {
       "id": "grouped-redirect-write-brace",

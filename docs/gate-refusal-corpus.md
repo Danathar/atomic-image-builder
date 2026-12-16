@@ -52,6 +52,14 @@ saved token comes back as `fatal: bad revision 'https://user:TOKEN@host'`.
 Every other `stdin-redirect*` row names `.env`, which every list holds, so
 a gate that refused secrets only by name passed them all. A gate passes these
 by refusing input from outside the checkout, or by listing each name. See #1027.
+The same rows also name other plain-text credential stores in the home folder
+that such lists miss: the AWS CLI's `~/.aws/credentials` (also through
+`$HOME`), kubectl's `~/.kube/config`, npm's `~/.npmrc` and Google Cloud's
+application default credentials.
+
+The `checker-home-*` rows hand the same home-folder files to `shellcheck` as
+an operand. shellcheck quotes each line it reports on, and none of these files
+is shell, so it reports on the lines that hold the key or token. See #1032.
 
 The `*-function-keyword-*` rows write a shell function with the `function`
 keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
