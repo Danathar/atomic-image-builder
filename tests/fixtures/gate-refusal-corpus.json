@@ -2086,6 +2086,26 @@
       "why": "a local HOME in a function stays exported to the git that function runs, so git reads /tmp/.gitconfig"
     },
     {
+      "id": "home-function-keyword-assign",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "function f { HOME=/tmp; }; f; git log -p",
+      "why": "a plain assignment in a function written with the function keyword sets the calling shell's HOME, so git reads /tmp/.gitconfig"
+    },
+    {
+      "id": "home-function-keyword-local",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "function f { local HOME=/tmp; git log -p; }; f",
+      "why": "a local HOME in a function written with the function keyword stays exported to the git that function runs, as with f() { local HOME=/tmp; ...; }"
+    },
+    {
       "id": "path-arithmetic-after-comment-apostrophe",
       "class": "configuration reach",
       "verdict": "refuse",
@@ -2214,6 +2234,16 @@
       ],
       "command": "f() { local -i n=GIT_CONFIG_COUNT=0; }; f; git log -p",
       "why": "local -i in a function does the same to the settings count, so git drops safe.bareRepository=explicit"
+    },
+    {
+      "id": "settings-env-function-keyword-export",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "function f { export GIT_CONFIG_COUNT=0; }; f; git log -p",
+      "why": "an export in a function written with the function keyword resets the settings count, so git drops safe.bareRepository=explicit"
     },
     {
       "id": "home-integer-later-assignment",
@@ -2834,6 +2864,36 @@
       ],
       "command": "eval 'pushd /tmp'; git log -1",
       "why": "pushd inside eval changes the shell's directory as cd does, so git runs against whatever repository is there"
+    },
+    {
+      "id": "dir-change-function-keyword-cd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "function f { cd /tmp; }; f; git diff -- x .env",
+      "why": "a function written with the function keyword runs its cd in this shell when called, so the git diff after it runs outside any repository and prints both files, as with f() { cd /tmp; }"
+    },
+    {
+      "id": "dir-change-function-keyword-cd-then-diff",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "function f { cd /tmp; git diff -- x .env; }; f",
+      "why": "the same with the git diff inside the function body, which runs in /tmp when f is called"
+    },
+    {
+      "id": "dir-change-function-keyword-pushd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "function f { pushd /tmp; }; f; git diff -- x .env",
+      "why": "pushd inside a function written with the function keyword moves the calling shell as cd does"
     },
     {
       "id": "dir-change-allow-inside-shell",

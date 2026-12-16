@@ -53,6 +53,13 @@ Every other `stdin-redirect*` row names `.env`, which every list holds, so
 a gate that refused secrets only by name passed them all. A gate passes these
 by refusing input from outside the checkout, or by listing each name. See #1027.
 
+The `*-function-keyword-*` rows write a shell function with the `function`
+keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
+ordinary bash. A gate that reads `function f { cd /tmp` as one command named
+`function` never sees the `cd`, `pushd`, `HOME=` or `export GIT_CONFIG_COUNT=`
+in the body, so calling `f` moves the shell or swaps the home folder under the
+allow-listed `git diff` or `git log` that follows. See #1029.
+
 ## A row
 
 ```json
