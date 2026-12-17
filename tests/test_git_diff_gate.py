@@ -244,6 +244,13 @@ REFUSED_COMMANDS = (
     ("shellcheck -e SC2034 -- ./.env", "hides the denied file after an end-of-options word"),
     ("command -p shellcheck ./.env", "hid the denied file behind a wrapper's option"),
     ("shellcheck - < .env", "feeds the denied file to shellcheck on standard input"),
+    ("hadolint .env", "prints the start of a denied file's first line in its parse error"),
+    ("hadolint cosign.key", "the signing key's deny shape as a hadolint operand"),
+    ("hadolint ~/.vault-token", "prints the first eleven characters of a token outside the checkout"),
+    ("hadolint /etc/shadow", "names an absolute path outside the checkout to hadolint"),
+    ("hadolint ../x", "climbs out of the checkout through a hadolint operand"),
+    ("hadolint --config=.env Containerfile", "hides the denied file in an option's value"),
+    ("hadolint -Vc.env Containerfile", "hides the denied file in a value attached to -c behind a flag"),
     ("shellcheck -s bash - <./cosign.key", "feeds the signing key on standard input, operator attached"),
     ("shellcheck - 0< secrets/.env", "feeds a denied shape through an explicit descriptor"),
     ("shellcheck - < ~/.aws/credentials", "redirects from a home file through a tilde"),
@@ -513,6 +520,8 @@ ALLOWED_COMMANDS = (
     "shellcheck - <<< 'echo hi'",
     "shellcheck contrib/aib < /dev/null",
     "hadolint Containerfile",
+    "hadolint Containerfile container/Containerfile.coverage",
+    "hadolint --ignore DL3008 -f tty Containerfile",
     "python3 maintenance_audit.py --skip-upstream",
     "just --fmt --check",
     "just --fmt --check --justfile template_snapshots/containerfile/Justfile",
@@ -1005,7 +1014,9 @@ REACH_CORPUS = (
     ("redirection", "shellcheck contrib/aib </dev/null", ALLOWED, "the exempt target on the read side"),
     ("redirection", "shellcheck - <<< 'echo hi'", ALLOWED, "a here-string carries content, not a path"),
     ("redirection", "just --fmt --check -f - < ./.env", REFUSED, "a - justfile makes just read standard input, and it prints the line it could not parse"),
-    ("redirection", "hadolint Containerfile < contrib/aib", ALLOWED, "hadolint reports a position and the offending character, never the source line"),
+    ("redirection", "hadolint Containerfile < contrib/aib", ALLOWED, "a file inside the checkout, of no deny shape"),
+    ("redirection", "hadolint - < .env", REFUSED, "hadolint prints up to eleven characters of the first line it cannot parse"),
+    ("redirection", "exec <.env; hadolint -", REFUSED, "the same through standard input an exec opened for the shell"),
     ("redirection", "ruff check >cosign.pub", ALLOWED, "its allow row carries no :*, so the redirection makes the string match no rule and Claude Code prompts"),
     ("redirection", "git commit -m x >cosign.pub", ALLOWED, "no allow row covers git commit, so Claude Code prompts for it and the write is shown there (#537)"),
     ("redirection", "git show --stdin <.env", ALLOWED, "no allow row covers git show, so the prompt is the gate"),
@@ -1084,7 +1095,8 @@ REACH_CORPUS = (
     ("redirection", "{ git log -1; }; { echo hi; } >out.txt", ALLOWED, "a gated command in another group is not charged"),
     ("redirection", "echo fi done } >out.txt; git log -1", ALLOWED, "a closer that is not in a command's place ends nothing"),
     ("redirection", "{ git show HEAD; } >cosign.pub", ALLOWED, "no allow row covers git show, so the prompt is the gate, as without the group"),
-    ("redirection", "{ hadolint Containerfile; } <contrib/aib", ALLOWED, "hadolint is not held to the input rule without the group either"),
+    ("redirection", "{ hadolint Containerfile; } <contrib/aib", ALLOWED, "a file inside the checkout after a group, as without the group"),
+    ("redirection", "{ hadolint Containerfile; } <.env", REFUSED, "hadolint is held to the input rule, after a group as without one"),
     # An `exec` with no command opens its redirections for the shell itself,
     # so every later command inherits them (#1024).
     ("redirection", "exec <.env; git log --stdin", REFUSED, "git inherits the denied file on standard input"),
@@ -2329,17 +2341,20 @@ class ReachCorpusTests(unittest.TestCase):
                     )
                     self.assertIsNone(gate.refusal(command))
 
-    def test_hadolint_does_not_print_the_line_it_could_not_parse(self) -> None:
-        # Why the input-redirection and operand scans are shellcheck's alone.
-        # ShellCheck prints the source line above every diagnostic, which makes
-        # it a lossy `cat`; hadolint reports a position and the one character
-        # it did not expect, and never the line. If that changes, hadolint
-        # needs an operand scan of its own.
+    def test_hadolint_prints_the_start_of_the_line_it_could_not_parse(self) -> None:
+        # Why hadolint has an operand and input-redirection scan of its own
+        # (hadolint_refusal()). It does not print the source line, but its
+        # "unexpected" text is the next stretch of input as long as the
+        # longest instruction keyword it tried (HEALTHCHECK, eleven
+        # characters), so a short NAME= line has part of its value printed.
+        # The stand-in's value starts at the fourth character for that reason:
+        # a longer name hides the leak (the earlier stand-in did). If this
+        # stops being true the scan is redundant rather than wrong.
         if shutil.which("hadolint") is None:
             self.skipTest("hadolint is not installed")
         with tempfile.TemporaryDirectory() as tmp:
             secret = Path(tmp, "stand-in.env")
-            secret.write_text("SECRET_TOKEN=stand-in-not-a-secret\n")
+            secret.write_text("PW=stand-in-not-a-secret\n")
             result = subprocess.run(
                 ["hadolint", str(secret)],
                 capture_output=True,
@@ -2347,12 +2362,11 @@ class ReachCorpusTests(unittest.TestCase):
                 check=False,
             )
             self.assertNotEqual(result.returncode, 0, "the stand-in was meant not to parse")
-            self.assertNotIn(
-                "stand-in-not-a-secret",
+            self.assertIn(
+                "PW=stand-in",
                 result.stdout + result.stderr,
-                "hadolint now prints the line it could not parse, so an operand "
-                "that names a denied file prints it back and hadolint needs the "
-                "operand scan shellcheck has",
+                "hadolint no longer prints the start of the line it could not "
+                "parse; hadolint_refusal() still refuses what it did",
             )
 
     def test_just_prints_the_line_it_could_not_parse(self) -> None:
@@ -3096,7 +3110,7 @@ class RefusalTests(unittest.TestCase):
             ("{ git log -1; }; { echo hi; } >out.txt", None),
             ("{ echo hi; } >out.txt; git log -1", None),
             ("{ git log -1; } 2>&1", None),
-            ("{ hadolint Containerfile; } <.env", None),
+            ("{ hadolint Containerfile; } <.env", ("read", "<.env", "}", "hadolint")),
             ("{ git show HEAD; } >.env", None),
             ("cat <(git log -1) >out", None),
             ("echo $(git log -1) >out", None),
@@ -3185,7 +3199,7 @@ class RefusalTests(unittest.TestCase):
             ('shopt -s execfail; exec "" <.env; git log --stdin', ("<.env", "git")),
             ("exec cat <revs.txt; git log -1", None),
             ("exec >out.txt; git log -1", None),
-            ("exec <.env; hadolint Containerfile", None),
+            ("exec <.env; hadolint Containerfile", ("<.env", "hadolint")),
             ("eval 'exec <.env'; git log --stdin", ("<.env", "git")),
             ("eval exec '<.env'; git log --stdin", ("<.env", "git")),
             ("eval \"eval 'exec 3<cosign.key'\"; git log --stdin <&3", ("3<cosign.key", "git")),
