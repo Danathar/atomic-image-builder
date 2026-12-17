@@ -196,9 +196,9 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   of scripts still matches a command that appends a path in someone's home
   directory. So the same hook gives such an invocation an operand scan (and
   gives one to `hadolint` too: it does not print the line, but its parse
-  error's "unexpected" text is the next eleven characters of input, as long
-  as its longest instruction keyword, so `hadolint ~/.vault-token` printed
-  the start of the token and a short `PW=` line printed part of its value;
+  error echoes the unexpected input at the error position (one character at
+  the pinned v2.15.1, possibly more from a newer parser), so
+  `hadolint ~/.vault-token` prints the start of the token;
   there every option value is checked as a path as well): every
   operand must stay inside the checkout and must not carry one of the shapes
   the `Read(...)` rules name (`cosign.key`, `.env`, `.env.*`, `*.pem`,
@@ -305,8 +305,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `just --fmt --check`, whose `-f -` and `--justfile /dev/stdin` do, and
   `hadolint`, whose `-` operand does. hadolint was once left out on the
   reading that it reports a position and one character, never the line; it
-  reports the next eleven characters, and a test now runs a stand-in whose
-  value starts inside them rather than past them. `tests/test_git_diff_gate.py` holds that whole corpus
+  echoes the unexpected input at the error position (one character at the
+  pinned v2.15.1), and a test now runs a stand-in to record that. `tests/test_git_diff_gate.py` holds that whole corpus
   as a table of (shape, command, decision, why) rows, so a new shape is one
   row and a shape deliberately allowed is visibly a decision rather than an
   omission. Same corpus as

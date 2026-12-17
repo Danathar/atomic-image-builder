@@ -246,7 +246,7 @@ REFUSED_COMMANDS = (
     ("shellcheck - < .env", "feeds the denied file to shellcheck on standard input"),
     ("hadolint .env", "prints the start of a denied file's first line in its parse error"),
     ("hadolint cosign.key", "the signing key's deny shape as a hadolint operand"),
-    ("hadolint ~/.vault-token", "prints the first eleven characters of a token outside the checkout"),
+    ("hadolint ~/.vault-token", "prints the start of a token outside the checkout"),
     ("hadolint /etc/shadow", "names an absolute path outside the checkout to hadolint"),
     ("hadolint ../x", "climbs out of the checkout through a hadolint operand"),
     ("hadolint --config=.env Containerfile", "hides the denied file in an option's value"),
@@ -1015,7 +1015,7 @@ REACH_CORPUS = (
     ("redirection", "shellcheck - <<< 'echo hi'", ALLOWED, "a here-string carries content, not a path"),
     ("redirection", "just --fmt --check -f - < ./.env", REFUSED, "a - justfile makes just read standard input, and it prints the line it could not parse"),
     ("redirection", "hadolint Containerfile < contrib/aib", ALLOWED, "a file inside the checkout, of no deny shape"),
-    ("redirection", "hadolint - < .env", REFUSED, "hadolint prints up to eleven characters of the first line it cannot parse"),
+    ("redirection", "hadolint - < .env", REFUSED, "hadolint echoes the unexpected input at the first line it cannot parse"),
     ("redirection", "exec <.env; hadolint -", REFUSED, "the same through standard input an exec opened for the shell"),
     ("redirection", "ruff check >cosign.pub", ALLOWED, "its allow row carries no :*, so the redirection makes the string match no rule and Claude Code prompts"),
     ("redirection", "git commit -m x >cosign.pub", ALLOWED, "no allow row covers git commit, so Claude Code prompts for it and the write is shown there (#537)"),
@@ -2344,12 +2344,12 @@ class ReachCorpusTests(unittest.TestCase):
     def test_hadolint_prints_the_start_of_the_line_it_could_not_parse(self) -> None:
         # Why hadolint has an operand and input-redirection scan of its own
         # (hadolint_refusal()). It does not print the source line, but its
-        # "unexpected" text is the next stretch of input as long as the
-        # longest instruction keyword it tried (HEALTHCHECK, eleven
-        # characters), so a short NAME= line has part of its value printed.
-        # The stand-in's value starts at the fourth character for that reason:
-        # a longer name hides the leak (the earlier stand-in did). If this
-        # stops being true the scan is redundant rather than wrong.
+        # parse error echoes the unexpected input at the error position: one
+        # character at the pinned v2.15.1 ("unexpected 'P'"), not the value.
+        # A newer parser may echo more, which is why operands are still
+        # refused rather than judged by how little the pinned binary prints.
+        # If it stops printing even that character the scan is redundant
+        # rather than wrong.
         if shutil.which("hadolint") is None:
             self.skipTest("hadolint is not installed")
         with tempfile.TemporaryDirectory() as tmp:
@@ -2362,11 +2362,19 @@ class ReachCorpusTests(unittest.TestCase):
                 check=False,
             )
             self.assertNotEqual(result.returncode, 0, "the stand-in was meant not to parse")
+            output = result.stdout + result.stderr
             self.assertIn(
-                "PW=stand-in",
-                result.stdout + result.stderr,
-                "hadolint no longer prints the start of the line it could not "
-                "parse; hadolint_refusal() still refuses what it did",
+                "unexpected 'P'",
+                output,
+                "hadolint no longer echoes the first character of the line it "
+                "could not parse; hadolint_refusal() still refuses what it did",
+            )
+            self.assertNotIn(
+                "PW=stand",
+                output,
+                "hadolint now echoes more than one character of the line it "
+                "could not parse: the refusal is more needed, not less, but "
+                "this record and the wording in gate_git_diff.py are stale",
             )
 
     def test_just_prints_the_line_it_could_not_parse(self) -> None:

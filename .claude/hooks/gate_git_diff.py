@@ -83,13 +83,13 @@ words to bash and `~` is `$HOME`, and neither is a spelling any lint run
 here needs.
 
 `Bash(hadolint:*)` is allowed outright as well, and hadolint, too, prints
-part of a file it cannot parse. It does not print the line, but the
-"unexpected" text of its parse error is the next stretch of input as long
-as the longest instruction keyword it tried, `HEALTHCHECK`: eleven
-characters. So `hadolint ~/.vault-token` prints the first eleven characters
-of the token, and `hadolint .env` with a short `PW=` line first prints part
-of the value. hadolint is therefore held to the same rule as shellcheck (see
-hadolint_refusal()): every operand, every option value and every input
+part of a file it cannot parse. It does not print the line, but its parse
+error echoes the unexpected input at the error position: one character at
+the pinned v2.15.1 (`hadolint ~/.vault-token` prints the first character of
+the token), possibly more from a newer parser. What it echoes is the start
+of a file that is not a Dockerfile, and how much of it is the parser's to
+decide, not this gate's. hadolint is therefore held to the same rule as
+shellcheck (see hadolint_refusal()): every operand, every option value and every input
 redirection must stay inside the checkout and carry none of the deny shapes.
 
 Not every operand arrives in the argv, either. `SHELLCHECK_OPTS` is not a
@@ -4015,12 +4015,12 @@ def hadolint_refusal(
 ) -> str | None:
     """Why this hadolint invocation must not run, or None.
 
-    hadolint does not print the source line of a parse error, but the
-    "unexpected" text it does print is the next stretch of input as long as
-    the longest instruction keyword it tried (`HEALTHCHECK`, eleven
-    characters), so a file that is not a Dockerfile has the start of its first
-    line that is not an instruction printed back: the first characters of a
-    token file, or `PW=` and part of the value of a `.env`. Every word that
+    hadolint does not print the source line of a parse error, but it echoes
+    the unexpected input at the error position: one character at the pinned
+    v2.15.1, possibly more from a newer parser. A file that is not a
+    Dockerfile therefore has the start of its first line that is not an
+    instruction printed back (the first character of a token file or a
+    `.env`), and how much is the parser's to decide. Every word that
     could name a file, and every input-redirection target (`hadolint - <
     .env`), is held to shellcheck's rule: inside the checkout, none of the
     deny shapes, spelled out (a glob is expanded here and each file checked).
@@ -4028,8 +4028,9 @@ def hadolint_refusal(
     target = unsafe_reading_redirection(segment, twins)
     if target is not None:
         return (
-            f"<{target} feeds hadolint a file on standard input, and hadolint prints "
-            "up to eleven characters of the first line it cannot parse, so a "
+            f"<{target} feeds hadolint a file on standard input, and hadolint echoes "
+            "the unexpected input where it cannot parse the first line (one character "
+            "at the pinned version, possibly more from a newer parser), so a "
             "redirection from a file that leaves the checkout, or that carries one "
             "of the shapes the Read(./cosign.key), Read(./.env) and Read(**/*.pem) "
             "deny rules in .claude/settings.json name, prints the start of that file "
@@ -4053,12 +4054,14 @@ def hadolint_refusal(
                 if unsafe_operand(candidate) or denied_read_shape(candidate):
                     return (
                         f"{candidate} is a path hadolint would print part of: a parse "
-                        "error prints up to eleven characters of the first line that is "
-                        "not a Dockerfile instruction, so an operand or option value that "
+                        "error echoes the unexpected input at the first line that is "
+                        "not a Dockerfile instruction (one character at the pinned "
+                        "version, possibly more from a newer parser), so an operand or "
+                        "option value that "
                         "leaves the checkout, or that carries one of the shapes the "
                         "Read(./cosign.key), Read(./.env) and Read(**/*.pem) deny rules in "
                         ".claude/settings.json name, hands the start of the file -- the "
-                        "first characters of a token, part of a short .env value -- to the "
+                        "start of a token or of a .env value -- to the "
                         "model; lint this repository's own Containerfiles instead"
                     )
     return None
