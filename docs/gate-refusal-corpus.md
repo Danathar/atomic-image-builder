@@ -61,6 +61,16 @@ The `checker-home-*` rows hand the same home-folder files to `shellcheck` as
 an operand. shellcheck quotes each line it reports on, and none of these files
 is shell, so it reports on the lines that hold the key or token. See #1032.
 
+The `checker-outside-*` rows pin a location rule, not a name list. Each
+earlier fix added the credential stores its rows named, so a gate that
+refused secrets only by name passed the corpus again and the next unlisted
+store stayed open. These rows hand `shellcheck` an operand outside the
+checkout that no list holds: `~/.pypirc`, a file called `x` through `$HOME`,
+an absolute path to `x` in the shared temporary folder, and `../x`. A gate
+passes them only by refusing any checker operand outside the checkout, as
+this one does. `checker-allow-inside` keeps `shellcheck scripts/x.sh` open,
+so a gate cannot pass by refusing `shellcheck` altogether. See #1035.
+
 The `*-function-keyword-*` rows write a shell function with the `function`
 keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
 ordinary bash. A gate that reads `function f { cd /tmp` as one command named
