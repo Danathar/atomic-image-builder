@@ -1560,6 +1560,66 @@
       "why": "--attr-source takes its value as the next word; a gate that reads HEAD as the subcommand never sees -c safe.bareRepository=all, which undoes the settings env so a planted bare folder runs its diff textconv program"
     },
     {
+      "id": "config-override-diff-external",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git -c diff.external=/tmp/evil diff",
+      "why": "-c sets diff.external for this one command, so git diff runs /tmp/evil once per changed file; it is the -c spelling of GIT_EXTERNAL_DIFF, and a gate that vets -c keys refuses it only if its list names diff.external"
+    },
+    {
+      "id": "config-override-diff-external-any-case",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git -c DIFF.EXTERNAL=/tmp/evil diff",
+      "why": "git reads configuration section and key names in any case, so a list of dangerous keys matched only in lower case misses this spelling of the same program"
+    },
+    {
+      "id": "config-override-fsmonitor-diff",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git -c core.fsmonitor=/tmp/evil diff",
+      "why": "core.fsmonitor names a program git runs to ask which files changed before it compares the work tree, so git diff runs /tmp/evil with no diff driver involved"
+    },
+    {
+      "id": "config-override-fsmonitor-status",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git status"
+      ],
+      "command": "git -c core.fsmonitor=/tmp/evil status",
+      "why": "git status asks the same core.fsmonitor program which files changed, so -c runs /tmp/evil from a pre-approved status"
+    },
+    {
+      "id": "config-override-config-env-program",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git --config-env=core.fsmonitor=V diff",
+      "why": "--config-env takes the program from the environment variable V instead of the command line, so with V=/tmp/evil git diff runs it the same way"
+    },
+    {
+      "id": "allow-combined-diff-option",
+      "class": "configuration override",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -c -1",
+      "why": "-c after the subcommand is git log's combined-diff option, not git's configuration option; a gate must not refuse it"
+    },
+    {
       "id": "named-repo-after-shallow-file",
       "class": "named repository",
       "verdict": "refuse",

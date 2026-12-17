@@ -372,6 +372,19 @@ list names `safe.`; this repository's gate refuses every `-c` and
 `--config-env`. Git rejects the attached `-csafe...` and abbreviated
 `--conf=...` spellings itself, so they have no rows.
 
+The `config-override-diff-external*`, `config-override-fsmonitor-*` and
+`config-override-config-env-program` rows
+([#1036](https://github.com/Danathar/atomic-image-builder/issues/1036)) name
+a program instead of undoing a setting. `git -c diff.external=prog diff`
+runs `prog` once per changed file, and `core.fsmonitor` names a program git
+runs to ask which files changed, during `git diff` and `git status` alike.
+Before these rows a gate passed the corpus by refusing only `safe.` keys,
+and two did, so a pre-approved `git diff` or `git status` ran any program
+in bypass and auto modes. A gate passes them by refusing every `-c` and
+`--config-env`, as this one does, or by listing each key that names a
+program, in any case. `allow-combined-diff-option` keeps `git log -c`,
+where `-c` follows the subcommand and is log's combined-diff option, open.
+
 The `configuration removal` rows
 ([#885](https://github.com/Danathar/atomic-image-builder/issues/885)) undo
 the same setting from the other side: they take the `GIT_CONFIG_*`
