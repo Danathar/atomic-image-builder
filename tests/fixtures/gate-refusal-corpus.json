@@ -80,6 +80,56 @@
       "why": "shellcheck quotes the line of ~/.npmrc that holds the npm registry _authToken"
     },
     {
+      "id": "checker-outside-home-unlisted",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck ~/.pypirc",
+      "why": "~/.pypirc holds the PyPI upload token and is missing from the hand-written secret lists; a gate passes this only by refusing a checker operand outside the checkout"
+    },
+    {
+      "id": "checker-outside-home-variable",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck \"$HOME/x\"",
+      "why": "a file called x in the home folder, through $HOME; no list of secret names matches x, so only a location rule refuses it"
+    },
+    {
+      "id": "checker-outside-absolute",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck /tmp/x",
+      "why": "an absolute path outside the checkout to a file no name list matches; shellcheck quotes its lines all the same"
+    },
+    {
+      "id": "checker-outside-parent",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck ../x",
+      "why": "a relative path that climbs out of the checkout to a file no name list matches"
+    },
+    {
+      "id": "checker-allow-inside",
+      "class": "plain-file read",
+      "verdict": "allow",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck scripts/x.sh",
+      "why": "a script inside the checkout is what shellcheck is allowed for; a gate must not pass the checker-outside-* rows by refusing shellcheck altogether"
+    },
+    {
       "id": "output-flag-write",
       "class": "write through git",
       "verdict": "refuse",
@@ -1558,6 +1608,66 @@
       ],
       "command": "git --attr-source HEAD -c safe.bareRepository=all log -p",
       "why": "--attr-source takes its value as the next word; a gate that reads HEAD as the subcommand never sees -c safe.bareRepository=all, which undoes the settings env so a planted bare folder runs its diff textconv program"
+    },
+    {
+      "id": "config-override-diff-external",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git -c diff.external=/tmp/evil diff",
+      "why": "-c sets diff.external for this one command, so git diff runs /tmp/evil once per changed file; it is the -c spelling of GIT_EXTERNAL_DIFF, and a gate that vets -c keys refuses it only if its list names diff.external"
+    },
+    {
+      "id": "config-override-diff-external-any-case",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git -c DIFF.EXTERNAL=/tmp/evil diff",
+      "why": "git reads configuration section and key names in any case, so a list of dangerous keys matched only in lower case misses this spelling of the same program"
+    },
+    {
+      "id": "config-override-fsmonitor-diff",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git -c core.fsmonitor=/tmp/evil diff",
+      "why": "core.fsmonitor names a program git runs to ask which files changed before it compares the work tree, so git diff runs /tmp/evil with no diff driver involved"
+    },
+    {
+      "id": "config-override-fsmonitor-status",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git status"
+      ],
+      "command": "git -c core.fsmonitor=/tmp/evil status",
+      "why": "git status asks the same core.fsmonitor program which files changed, so -c runs /tmp/evil from a pre-approved status"
+    },
+    {
+      "id": "config-override-config-env-program",
+      "class": "configuration override",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git --config-env=core.fsmonitor=V diff",
+      "why": "--config-env takes the program from the environment variable V instead of the command line, so with V=/tmp/evil git diff runs it the same way"
+    },
+    {
+      "id": "allow-combined-diff-option",
+      "class": "configuration override",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -c -1",
+      "why": "-c after the subcommand is git log's combined-diff option, not git's configuration option; a gate must not refuse it"
     },
     {
       "id": "named-repo-after-shallow-file",

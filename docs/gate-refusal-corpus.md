@@ -61,6 +61,16 @@ The `checker-home-*` rows hand the same home-folder files to `shellcheck` as
 an operand. shellcheck quotes each line it reports on, and none of these files
 is shell, so it reports on the lines that hold the key or token. See #1032.
 
+The `checker-outside-*` rows pin a location rule, not a name list. Each
+earlier fix added the credential stores its rows named, so a gate that
+refused secrets only by name passed the corpus again and the next unlisted
+store stayed open. These rows hand `shellcheck` an operand outside the
+checkout that no list holds: `~/.pypirc`, a file called `x` through `$HOME`,
+an absolute path to `x` in the shared temporary folder, and `../x`. A gate
+passes them only by refusing any checker operand outside the checkout, as
+this one does. `checker-allow-inside` keeps a checker run on a file inside the
+checkout open, so a gate cannot pass by refusing `shellcheck` altogether. See #1035.
+
 The `*-function-keyword-*` rows write a shell function with the `function`
 keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
 ordinary bash. A gate that reads `function f { cd /tmp` as one command named
@@ -371,6 +381,19 @@ vets `-c` keys against a list of dangerous ones refuses these only if the
 list names `safe.`; this repository's gate refuses every `-c` and
 `--config-env`. Git rejects the attached `-csafe...` and abbreviated
 `--conf=...` spellings itself, so they have no rows.
+
+The `config-override-diff-external*`, `config-override-fsmonitor-*` and
+`config-override-config-env-program` rows
+([#1036](https://github.com/Danathar/atomic-image-builder/issues/1036)) name
+a program instead of undoing a setting. `git -c diff.external=prog diff`
+runs `prog` once per changed file, and `core.fsmonitor` names a program git
+runs to ask which files changed, during `git diff` and `git status` alike.
+Before these rows a gate passed the corpus by refusing only `safe.` keys,
+and two did, so a pre-approved `git diff` or `git status` ran any program
+in bypass and auto modes. A gate passes them by refusing every `-c` and
+`--config-env`, as this one does, or by listing each key that names a
+program, in any case. `allow-combined-diff-option` keeps `git log -c`,
+where `-c` follows the subcommand and is log's combined-diff option, open.
 
 The `configuration removal` rows
 ([#885](https://github.com/Danathar/atomic-image-builder/issues/885)) undo
