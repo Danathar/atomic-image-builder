@@ -522,6 +522,7 @@ ALLOWED_COMMANDS = (
     "hadolint Containerfile",
     "hadolint Containerfile container/Containerfile.coverage",
     "hadolint --ignore DL3008 -f tty Containerfile",
+    "hadolint Container*",
     "python3 maintenance_audit.py --skip-upstream",
     "just --fmt --check",
     "just --fmt --check --justfile template_snapshots/containerfile/Justfile",
@@ -1178,6 +1179,7 @@ REACH_CORPUS = (
     ("word rewriting", "git diff -- 'tests/*.py'", ALLOWED, "a quoted pattern is git's own pathspec globbing, not bash's"),
     ("word rewriting", "ls *.sh; git diff HEAD", ALLOWED, "a glob on another command of the same string is not git's word"),
     ("word rewriting", "shellcheck tests/e2e/*.sh", ALLOWED, "the one expansion the scan performs, because each file it names is then checked"),
+    ("word rewriting", "hadolint Container*", ALLOWED, "hadolint's operand is expanded the same way, and every file it names is a Containerfile"),
     ("word rewriting", "git log --format='%h $x'", ALLOWED, "single quotes make the $ a literal"),
     # 4. The command name itself.
     ("command name", "/usr/bin/git diff --no-index /dev/null ./cosign.key", REFUSED, "a path names the same tool"),
@@ -4508,6 +4510,42 @@ class RefusalTests(unittest.TestCase):
                 self.assertIsNone(
                     gate.refusal("shellcheck '.env*'"),
                     "a quoted glob is a literal to bash, and no file is named .env*",
+                )
+            finally:
+                os.chdir(here)
+
+    def test_a_hadolint_glob_is_judged_by_the_files_it_names(self) -> None:
+        # The same expansion as the shellcheck glob above, on hadolint's
+        # operand: the pattern is refused or allowed by what is on disk
+        # beside it, because bash expands it before hadolint echoes the
+        # start of a file it cannot parse.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "Containerfile").write_text("FROM scratch\n")
+            here = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertIsNone(gate.refusal("hadolint Container*"))
+                self.assertIsNone(gate.refusal("hadolint .env*"))
+                Path(tmp, ".env").write_text("TOKEN=stand-in\n")
+                self.assertIsNotNone(
+                    gate.refusal("hadolint .env*"),
+                    "a glob that now names a denied file is let through, and bash "
+                    "expands it before hadolint echoes the start of the file",
+                )
+                Path(tmp, "tls.pem").write_text("-----BEGIN-----\n")
+                self.assertIsNotNone(
+                    gate.refusal("hadolint *"),
+                    "a bare glob beside a denied file is let through; bash expands it "
+                    "to that file",
+                )
+                self.assertIsNotNone(gate.refusal("hadolint *.pem"))
+                self.assertIsNone(
+                    gate.refusal("hadolint '.env*'"),
+                    "a quoted glob is a literal to bash, and no file is named .env*",
+                )
+                self.assertIsNotNone(
+                    gate.refusal("hadolint /etc/*"),
+                    "a glob that starts outside the checkout is refused unexpanded",
                 )
             finally:
                 os.chdir(here)
