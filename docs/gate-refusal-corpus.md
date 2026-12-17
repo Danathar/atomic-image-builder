@@ -68,8 +68,8 @@ store stayed open. These rows hand `shellcheck` an operand outside the
 checkout that no list holds: `~/.pypirc`, a file called `x` through `$HOME`,
 an absolute path to `x` in the shared temporary folder, and `../x`. A gate
 passes them only by refusing any checker operand outside the checkout, as
-this one does. `checker-allow-inside` keeps `shellcheck scripts/x.sh` open,
-so a gate cannot pass by refusing `shellcheck` altogether. See #1035.
+this one does. `checker-allow-inside` keeps a checker run on a file inside the
+checkout open, so a gate cannot pass by refusing `shellcheck` altogether. See #1035.
 
 The `*-function-keyword-*` rows write a shell function with the `function`
 keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
