@@ -194,7 +194,12 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   the linter and earns an `SC2034` with the line above it. No permission
   pattern closes that, since those match by prefix: a rule naming a directory
   of scripts still matches a command that appends a path in someone's home
-  directory. So the same hook gives such an invocation an operand scan: every
+  directory. So the same hook gives such an invocation an operand scan (and
+  gives one to `hadolint` too: it does not print the line, but its parse
+  error echoes the unexpected input at the error position (one character at
+  the pinned v2.15.1, possibly more from a newer parser), so
+  `hadolint ~/.vault-token` prints the start of the token;
+  there every option value is checked as a path as well): every
   operand must stay inside the checkout and must not carry one of the shapes
   the `Read(...)` rules name (`cosign.key`, `.env`, `.env.*`, `*.pem`,
   `id_rsa`, `id_ed25519`), matched on the basename wherever the file sits, and
@@ -294,12 +299,14 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   only for a terminal and a tool-run command has a pipe (which is why
   `PAGER=cat git log` is unprompted); `GIT_SSH_COMMAND` and `GIT_EDITOR` reach
   no subcommand the allow list covers; and an input redirection
-  is checked for the three commands that print a line of it back --
+  is checked for the four commands that print some of it back --
   `git`, whose `--stdin` reads revisions from it, `shellcheck`, whose `-`
-  operand reads standard input, and
-  `just --fmt --check`, whose `-f -` and `--justfile /dev/stdin` do --
-  while `hadolint` reports a position and the character it did not expect,
-  never the line, which a test runs rather than assumes. `tests/test_git_diff_gate.py` holds that whole corpus
+  operand reads standard input,
+  `just --fmt --check`, whose `-f -` and `--justfile /dev/stdin` do, and
+  `hadolint`, whose `-` operand does. hadolint was once left out on the
+  reading that it reports a position and one character, never the line; it
+  echoes the unexpected input at the error position (one character at the
+  pinned v2.15.1), and a test now runs a stand-in to record that. `tests/test_git_diff_gate.py` holds that whole corpus
   as a table of (shape, command, decision, why) rows, so a new shape is one
   row and a shape deliberately allowed is visibly a decision rather than an
   omission. Same corpus as

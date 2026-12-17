@@ -82,6 +82,16 @@ brace or an unquoted leading `~` is refused instead, since `{x,.env}` is two
 words to bash and `~` is `$HOME`, and neither is a spelling any lint run
 here needs.
 
+`Bash(hadolint:*)` is allowed outright as well, and hadolint, too, prints
+part of a file it cannot parse. It does not print the line, but its parse
+error echoes the unexpected input at the error position: one character at
+the pinned v2.15.1 (`hadolint ~/.vault-token` prints the first character of
+the token), possibly more from a newer parser. What it echoes is the start
+of a file that is not a Dockerfile, and how much of it is the parser's to
+decide, not this gate's. hadolint is therefore held to the same rule as
+shellcheck (see hadolint_refusal()): every operand, every option value and every input
+redirection must stay inside the checkout and carry none of the deny shapes.
+
 Not every operand arrives in the argv, either. `SHELLCHECK_OPTS` is not a
 list of options despite the name: ShellCheck splits it and prepends it to its
 own argument list, operands included, so `SHELLCHECK_OPTS=./.env shellcheck
@@ -3784,8 +3794,11 @@ def denied_read_shape(path: str) -> bool:
     )
 
 
-def shellcheck_arguments(invocation: Invocation) -> list[tuple[str, str]]:
+def shellcheck_arguments(
+    invocation: Invocation, program: str = "shellcheck"
+) -> list[tuple[str, str]]:
     """The words a `shellcheck` invocation receives, each with its twin.
+    (`program` names another linter whose words are read the same way.)
 
     Everything after the word naming shellcheck is returned, which is where
     gated_prefix() found the name -- behind a wrapper that may be its own
@@ -3794,7 +3807,7 @@ def shellcheck_arguments(invocation: Invocation) -> list[tuple[str, str]]:
     hands back the same `*.sh` for `'*.sh'`.
     """
     for position, token in enumerate(invocation.words):
-        if bare(token).rsplit("/", 1)[-1] == "shellcheck":
+        if bare(token).rsplit("/", 1)[-1] == program:
             return list(
                 zip(
                     invocation.words[position + 1 :],
@@ -3969,6 +3982,89 @@ def shellcheck_check_sourced(token: str) -> bool:
         if letter in SHELLCHECK_CLUSTER_VALUE_LETTERS:
             return False
     return False
+
+
+# hadolint's short options that take no value. Any other letter in a short
+# word is read as one that does, and the rest of the word as its value (`-c`
+# takes the config file: `-c.env` and `-Vc.env` name it).
+HADOLINT_FLAG_LETTERS = "hvV"
+
+
+def hadolint_paths(token: str) -> list[str]:
+    """The parts of one hadolint word that could name a file it opens.
+
+    A word that is not an option is an operand, or the value of the option
+    before it: either way it is read as a path, which can only over-refuse
+    (`--ignore DL3008` and `-f tty` name nothing outside the checkout). An
+    option's value written into the same word (`--config=.env`, `-c.env`) is
+    read the same way. A lone `-` is standard input, which
+    unsafe_reading_redirection() reads instead.
+    """
+    if token == "-":
+        return []
+    if token.startswith("--"):
+        return [token.split("=", 1)[1]] if "=" in token else []
+    if token.startswith("-"):
+        rest = token[1:].lstrip(HADOLINT_FLAG_LETTERS)
+        return [rest[1:]] if len(rest) > 1 else []
+    return [token]
+
+
+def hadolint_refusal(
+    invocation: Invocation, segment: list[str], twins: list[str]
+) -> str | None:
+    """Why this hadolint invocation must not run, or None.
+
+    hadolint does not print the source line of a parse error, but it echoes
+    the unexpected input at the error position: one character at the pinned
+    v2.15.1, possibly more from a newer parser. A file that is not a
+    Dockerfile therefore has the start of its first line that is not an
+    instruction printed back (the first character of a token file or a
+    `.env`), and how much is the parser's to decide. Every word that
+    could name a file, and every input-redirection target (`hadolint - <
+    .env`), is held to shellcheck's rule: inside the checkout, none of the
+    deny shapes, spelled out (a glob is expanded here and each file checked).
+    """
+    target = unsafe_reading_redirection(segment, twins)
+    if target is not None:
+        return (
+            f"<{target} feeds hadolint a file on standard input, and hadolint echoes "
+            "the unexpected input where it cannot parse the first line (one character "
+            "at the pinned version, possibly more from a newer parser), so a "
+            "redirection from a file that leaves the checkout, or that carries one "
+            "of the shapes the Read(./cosign.key), Read(./.env) and Read(**/*.pem) "
+            "deny rules in .claude/settings.json name, prints the start of that file "
+            "back; redirect from a Containerfile inside the checkout, spelled out in "
+            "full"
+        )
+    for token, twin in shellcheck_arguments(invocation, "hadolint"):
+        if brace_would_expand(token) or twin.startswith("~"):
+            return (
+                f"{token} is not the word hadolint would receive -- bash rewrites it "
+                "first, expanding a brace into several words and an unquoted leading ~ "
+                "into a home directory outside the checkout -- and this gate reads words "
+                "as typed, so the path it checked would not be the path hadolint "
+                "opened; spell every path out in full, relative to the checkout"
+            )
+        for path in hadolint_paths(token):
+            candidates = [path]
+            if path == token and any(char in twin for char in GLOB) and not unsafe_operand(path):
+                candidates = sorted(glob.glob(path)) or [path]
+            for candidate in candidates:
+                if unsafe_operand(candidate) or denied_read_shape(candidate):
+                    return (
+                        f"{candidate} is a path hadolint would print part of: a parse "
+                        "error echoes the unexpected input at the first line that is "
+                        "not a Dockerfile instruction (one character at the pinned "
+                        "version, possibly more from a newer parser), so an operand or "
+                        "option value that "
+                        "leaves the checkout, or that carries one of the shapes the "
+                        "Read(./cosign.key), Read(./.env) and Read(**/*.pem) deny rules in "
+                        ".claude/settings.json name, hands the start of the file -- the "
+                        "start of a token or of a .env value -- to the "
+                        "model; lint this repository's own Containerfiles instead"
+                    )
+    return None
 
 
 # The options that tell `just` which file to parse. `--fmt --check` prints the
@@ -4156,10 +4252,12 @@ GROUP_COMMAND_WORDS = LEADING_RESERVED_WORDS | {"time"}
 # What ends one case clause; the next word is a pattern, not a command.
 CASE_SEPARATORS = frozenset({";;", ";&", ";;&"})
 # The gated commands that read standard input and print a line of it back,
-# so an input redirection on them is refused (shellcheck_refusal() and
-# just_refusal() read it for these; a listed git subcommand is read in
-# typed_refusal()).
-STDIN_READING_PREFIXES = frozenset({("shellcheck",), ("just", "--fmt", "--check")})
+# so an input redirection on them is refused (shellcheck_refusal(),
+# hadolint_refusal() and just_refusal() read it for these; a listed git
+# subcommand is read in typed_refusal()).
+STDIN_READING_PREFIXES = frozenset(
+    {("shellcheck",), ("hadolint",), ("just", "--fmt", "--check")}
+)
 
 
 class _Group:
@@ -5590,6 +5688,10 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 )
             if prefix == ("shellcheck",):
                 reason = shellcheck_refusal(invocation, segment, twins)
+                if reason is not None:
+                    return reason
+            if prefix == ("hadolint",):
+                reason = hadolint_refusal(invocation, segment, twins)
                 if reason is not None:
                     return reason
             if prefix == ("just", "--fmt", "--check"):
