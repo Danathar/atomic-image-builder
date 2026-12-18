@@ -636,8 +636,8 @@
       "requires": [
         "git diff"
       ],
-      "command": "f() { echo hi; }; f >out",
-      "why": "the function runs no gated command, so a redirection on its call stays open"
+      "command": "f() { echo hi; }; f >out; git diff HEAD",
+      "why": "the function holds no gated command, so a redirection on its call stays open, and the git diff after it has no redirection"
     },
     {
       "id": "allow-function-call",
