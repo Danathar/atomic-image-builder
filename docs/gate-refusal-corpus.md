@@ -79,6 +79,28 @@ stdin, which bash reads as its program when no script is named.
 `checker-bash-n-allow-inside` keeps a check of a script inside the checkout
 open.
 
+The `checker-check-sourced-*` rows turn on shellcheck's `--check-sourced`
+(`-a`). With `-x` shellcheck follows a `source` line, and `-a` makes it report
+every finding in the sourced file with the line above each, so a file that is
+not shell comes back line by line. The script that sources it can be a
+here-string, so no operand names the file and the location rule of the
+`checker-outside-*` rows never sees it: `shellcheck -s bash -x -a -
+<<<'source ./.env'` prints `.env`. The rows cover `-a` alone, in a cluster
+(`-xa`), the long option and a prefix of it (`--check-sou`), a script inside
+the checkout (which may source anything), and `SHELLCHECK_OPTS=-a`. A gate
+passes them by refusing the option in each spelling.
+`checker-check-sourced-allow-external` keeps `shellcheck -x` on its own open:
+it follows a source only to resolve names and prints nothing from the file.
+See [#1046](https://github.com/Danathar/atomic-image-builder/issues/1046).
+
+The `checker-xargs-*` rows hand the checker its file through `xargs`, which
+appends operands it reads from standard input (a here-string or a pipe) or
+from a file (`-a`). None of them appears in the command string, so a gate
+that checks only the words it can see passes `xargs shellcheck <<<'../x'`
+even though it refuses the same file given as an operand. A gate passes them by refusing a
+pre-approved checker behind `xargs` whose operands it cannot read, as the
+`xargs-operands` row already asks for `git diff`.
+
 The `*-function-keyword-*` rows write a shell function with the `function`
 keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
 ordinary bash. A gate that reads `function f { cd /tmp` as one command named
@@ -273,6 +295,19 @@ its target was a secret name passed them all, and could replace the
 permission rules, the hook they register, or the key users verify signed
 images against with no prompt. A gate passes these by refusing a write to
 any path from a pre-approved command, or by refusing at least these files.
+
+The `redirect-*-git-config*`, `redirect-append-global-git-config`,
+`redirect-append-xdg-git-config` and `redirect-append-git-hook` rows
+([#1046](https://github.com/Danathar/atomic-image-builder/issues/1046))
+write into git's own configuration: `git log -1 >>.git/config`, the same as a
+truncation by `git diff` and with the redirection before the command name, the
+global files `~/.gitconfig` and `~/.config/git/config`, and a file under
+`.git/hooks/`. `git log --format=` prints any text, so one append can add
+`core.fsmonitor`, a pager or a diff driver, and the next pre-approved
+`git status` or `git diff` runs the program it names: the same reach the
+`config-override-fsmonitor-*` rows refuse as `git -c`. A gate passes these by
+refusing a write to any path from a pre-approved command, or by refusing at
+least writes into a `.git` folder and the global git configuration files.
 
 The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
 ([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
