@@ -61,6 +61,24 @@
       "operator": "core/NumberReplacer",
       "line": "names.extend(subscript_names(word[2:]))",
       "reason": "In builtin_subscript_environment() the surviving variant is word[1:], which reads `-va[x]` as `va[x]`. The subscript is the same either way, and the leading v only makes an element name out of a word that was not one, such as `-v[x]` or `-v1[x]`, so the variant can refuse more but never less; word[3:], which cuts into the name, is killed."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/ReplaceComparisonOperator_Gt_GtE",
+      "line": "return [rest[1:]] if len(rest) > 1 else []",
+      "reason": "In hadolint_paths(), rest has length 1 only for an option letter with no value attached (-c, -f, -t). The original returns no path and the mutant returns the empty string, which neither unsafe_operand() nor denied_read_shape() refuses, so both allow the same commands."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "return [rest[1:]] if len(rest) > 1 else []",
+      "reason": "The surviving variant is len(rest) > 0, equivalent for the reason the Gt_GtE entry on this line gives: a lone option letter yields the empty string, which no check refuses. The [0:], [2:] and > 2 variants are killed by the -c/etc/x and -c/ rows."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "if bare(token).rsplit(\"/\", 1)[-1] == program:",
+      "reason": "The surviving variant is rsplit(\"/\", 2): splitting once more from the right leaves the same last component, so [-1] names the same program. The rsplit(\"/\", 0) and [-0] variants are killed by the command -p /usr/bin/hadolint row, and [-2] raises on a bare name."
     }
   ]
 }
