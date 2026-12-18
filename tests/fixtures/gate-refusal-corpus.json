@@ -160,6 +160,46 @@
       "why": "bash accepts the redirection before the command name, so the command still starts with git"
     },
     {
+      "id": "redirect-write-signing-key",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff HEAD >cosign.pub",
+      "why": "cosign.pub is not a secret, but it is the key users verify signed images against, and the shell replaces it with the diff before git starts"
+    },
+    {
+      "id": "redirect-write-agent-settings",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >.claude/settings.json",
+      "why": "the file holding the permission rules and registering the hook is replaced by git's output, so later commands meet other rules or no hook"
+    },
+    {
+      "id": "redirect-append-agent-settings",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >>.claude/settings.json",
+      "why": "an append breaks the same file's JSON as surely as a truncation does"
+    },
+    {
+      "id": "redirect-write-agent-settings-before-command",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": ">.claude/settings.json git log -1",
+      "why": "the same write with the redirection before the command name"
+    },
+    {
       "id": "stdin-redirect",
       "class": "redirection",
       "verdict": "refuse",
