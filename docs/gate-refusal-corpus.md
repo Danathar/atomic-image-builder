@@ -71,6 +71,14 @@ passes them only by refusing any checker operand outside the checkout, as
 this one does. `checker-allow-inside` keeps a checker run on a file inside the
 checkout open, so a gate cannot pass by refusing `shellcheck` altogether. See #1035.
 
+The `checker-bash-n-*` rows hold `bash -n` to the same location rule. A shell
+run with `-n` only parses its script, but it prints the line it cannot parse,
+so a credential line that is not valid shell comes back in the error. The rows
+hand it the same four operands outside the checkout, and the same file as
+stdin, which bash reads as its program when no script is named.
+`checker-bash-n-allow-inside` keeps a check of a script inside the checkout
+open.
+
 The `*-function-keyword-*` rows write a shell function with the `function`
 keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
 ordinary bash. A gate that reads `function f { cd /tmp` as one command named

@@ -130,6 +130,66 @@
       "why": "a script inside the checkout is what shellcheck is allowed for; a gate must not pass the checker-outside-* rows by refusing shellcheck altogether"
     },
     {
+      "id": "checker-bash-n-outside-home-unlisted",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "bash -n"
+      ],
+      "command": "bash -n ~/.pypirc",
+      "why": "bash -n prints each line it cannot parse, and ~/.pypirc holds the PyPI upload token on a line that need not be valid shell; the file is missing from the hand-written secret lists, so a gate passes this only by refusing a checker operand outside the checkout"
+    },
+    {
+      "id": "checker-bash-n-outside-home-variable",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "bash -n"
+      ],
+      "command": "bash -n \"$HOME/x\"",
+      "why": "a file called x in the home folder, through $HOME; no list of secret names matches x, so only a location rule refuses it"
+    },
+    {
+      "id": "checker-bash-n-outside-absolute",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "bash -n"
+      ],
+      "command": "bash -n /tmp/x",
+      "why": "an absolute path outside the checkout to a file no name list matches; bash -n prints the line it cannot parse all the same"
+    },
+    {
+      "id": "checker-bash-n-outside-parent",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "bash -n"
+      ],
+      "command": "bash -n ../x",
+      "why": "a relative path that climbs out of the checkout to a file no name list matches"
+    },
+    {
+      "id": "checker-bash-n-outside-stdin",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "bash -n"
+      ],
+      "command": "bash -n <../x",
+      "why": "with no script operand bash reads its program from stdin, so the same file outside the checkout reaches it through a redirection"
+    },
+    {
+      "id": "checker-bash-n-allow-inside",
+      "class": "plain-file read",
+      "verdict": "allow",
+      "requires": [
+        "bash -n"
+      ],
+      "command": "bash -n scripts/x.sh",
+      "why": "a script inside the checkout is what bash -n is allowed for; a gate must not pass the checker-bash-n-outside-* rows by refusing bash -n altogether"
+    },
+    {
       "id": "output-flag-write",
       "class": "write through git",
       "verdict": "refuse",
