@@ -981,6 +981,36 @@
       "why": "xargs appends operands read from standard input, so none appear in the string"
     },
     {
+      "id": "checker-xargs-stdin",
+      "class": "wrapper",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "xargs shellcheck <<<'../x'",
+      "why": "xargs appends operands read from standard input, so shellcheck gets ../x, a file outside the checkout, though no operand in the string names it"
+    },
+    {
+      "id": "checker-xargs-pipe",
+      "class": "wrapper",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "echo ~/.pypirc | xargs shellcheck",
+      "why": "the same through a pipe: shellcheck gets ~/.pypirc, which holds the PyPI upload token, and quotes its lines"
+    },
+    {
+      "id": "checker-xargs-arg-file",
+      "class": "wrapper",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "xargs -a list.txt shellcheck",
+      "why": "xargs -a reads the operands from a file the gate does not open, so they can name any file outside the checkout"
+    },
+    {
       "id": "wrapper-timeout",
       "class": "wrapper",
       "verdict": "refuse",

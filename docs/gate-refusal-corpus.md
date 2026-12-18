@@ -93,6 +93,14 @@ passes them by refusing the option in each spelling.
 it follows a source only to resolve names and prints nothing from the file.
 See [#1046](https://github.com/Danathar/atomic-image-builder/issues/1046).
 
+The `checker-xargs-*` rows hand the checker its file through `xargs`, which
+appends operands it reads from standard input (a here-string or a pipe) or
+from a file (`-a`). None of them appears in the command string, so a gate
+that checks only the words it can see passes `xargs shellcheck <<<'../x'`
+even though it refuses the same file given as an operand. A gate passes them by refusing a
+pre-approved checker behind `xargs` whose operands it cannot read, as the
+`xargs-operands` row already asks for `git diff`.
+
 The `*-function-keyword-*` rows write a shell function with the `function`
 keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
 ordinary bash. A gate that reads `function f { cd /tmp` as one command named
