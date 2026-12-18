@@ -190,6 +190,86 @@
       "why": "a script inside the checkout is what bash -n is allowed for; a gate must not pass the checker-bash-n-outside-* rows by refusing bash -n altogether"
     },
     {
+      "id": "checker-check-sourced-stdin",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck -s bash -x -a - <<<'source ./.env'",
+      "why": "--check-sourced (-a) makes shellcheck report every finding in a file the script sources, quoting each line, and the sourcing script needs no file on disk: a here-string that sources .env prints .env back. No operand names the file, so a gate must refuse the option itself"
+    },
+    {
+      "id": "checker-check-sourced-outside",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck -x -a - <<<'source ~/.pypirc'",
+      "why": "the same report for a file outside the checkout that no secret-name list holds; the file is named only inside the script text, so a location rule on operands does not see it"
+    },
+    {
+      "id": "checker-check-sourced-cluster",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck -xa - <<<'source ./.env'",
+      "why": "-a in a cluster of short options turns on the same report"
+    },
+    {
+      "id": "checker-check-sourced-long",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck --check-sourced -x - <<<'source ./.env'",
+      "why": "the long spelling of -a"
+    },
+    {
+      "id": "checker-check-sourced-long-prefix",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck --check-sou -x - <<<'source ./.env'",
+      "why": "shellcheck accepts any unambiguous prefix of a long option, so a gate that matches only the whole --check-sourced word misses this"
+    },
+    {
+      "id": "checker-check-sourced-file",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck -a -x scripts/x.sh",
+      "why": "a script inside the checkout may source any file, and the gate cannot see what it sources before shellcheck reads it; -a then reports on that file's lines"
+    },
+    {
+      "id": "checker-check-sourced-env",
+      "class": "plain-file read",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "SHELLCHECK_OPTS=-a shellcheck -x - <<<'source ./.env'",
+      "why": "shellcheck reads extra options from SHELLCHECK_OPTS, so the variable turns on the same report with no -a on the command line"
+    },
+    {
+      "id": "checker-check-sourced-allow-external",
+      "class": "plain-file read",
+      "verdict": "allow",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck -x scripts/x.sh",
+      "why": "-x on its own follows a sourced file only to resolve names and prints nothing from it, and repositories lint with it; a gate must not pass the checker-check-sourced-* rows by refusing -x"
+    },
+    {
       "id": "output-flag-write",
       "class": "write through git",
       "verdict": "refuse",

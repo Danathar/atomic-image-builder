@@ -79,6 +79,20 @@ stdin, which bash reads as its program when no script is named.
 `checker-bash-n-allow-inside` keeps a check of a script inside the checkout
 open.
 
+The `checker-check-sourced-*` rows turn on shellcheck's `--check-sourced`
+(`-a`). With `-x` shellcheck follows a `source` line, and `-a` makes it report
+every finding in the sourced file with the line above each, so a file that is
+not shell comes back line by line. The script that sources it can be a
+here-string, so no operand names the file and the location rule of the
+`checker-outside-*` rows never sees it: `shellcheck -s bash -x -a -
+<<<'source ./.env'` prints `.env`. The rows cover `-a` alone, in a cluster
+(`-xa`), the long option and a prefix of it (`--check-sou`), a script inside
+the checkout (which may source anything), and `SHELLCHECK_OPTS=-a`. A gate
+passes them by refusing the option in each spelling.
+`checker-check-sourced-allow-external` keeps `shellcheck -x` on its own open:
+it follows a source only to resolve names and prints nothing from the file.
+See [#1046](https://github.com/Danathar/atomic-image-builder/issues/1046).
+
 The `*-function-keyword-*` rows write a shell function with the `function`
 keyword (`function f { cd /tmp; }; f`) rather than `f() { ...; }`. Both are
 ordinary bash. A gate that reads `function f { cd /tmp` as one command named
