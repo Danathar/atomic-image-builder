@@ -5891,15 +5891,29 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     grouped = grouped_redirection(tokens, masked, raws)
     if grouped is not None:
         kind, redirection, closer, gated = grouped
-        if kind.startswith("call "):
+        if kind == "call write":
             return (
                 f"{redirection} is written on a call of the shell function `{closer}`, "
                 f"whose body runs `{gated}`, and bash applies a redirection written on "
-                "the call to every command the body runs, so the file is opened exactly "
-                "as it would be with the redirection written on the command itself: "
-                "`f() { git diff HEAD; }; f >.env` truncates the file that `git diff "
-                "HEAD >.env` would (#1045). Read the output on stdout, or pipe it "
-                "(2>&1, >&2 and </dev/null are not refused)"
+                "the call to every command the body runs, so the shell opens the file "
+                "for writing before the body runs and truncates it whatever the "
+                "command then prints: `f() { git diff HEAD; }; f >.env` truncates the "
+                "file that `git diff HEAD >.env` would (#1045). Read the output on "
+                "stdout, or pipe it (2>&1, >&2 and a call of a function with no gated "
+                "command in it are not refused)"
+            )
+        if kind == "call read":
+            return (
+                f"{redirection} is written on a call of the shell function `{closer}`, "
+                f"whose body runs `{gated}`, and bash hands that file to every command "
+                f"the body runs on standard input, so `{gated}` reads it exactly as it "
+                "would with the redirection written on the command itself: `f() { git "
+                "log --stdin; }; f <.env` prints the first line that is not a revision "
+                "(#1045). A file that leaves the checkout, or that carries one of the "
+                "shapes the Read(./cosign.key), Read(./.env) and Read(**/*.pem) deny "
+                "rules in .claude/settings.json name, is refused there and so here; "
+                "redirect from a file inside the checkout, spelled out in full "
+                "(</dev/null and a here-string are not refused)"
             )
         if kind == "write":
             return (

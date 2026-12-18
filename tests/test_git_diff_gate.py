@@ -3186,6 +3186,18 @@ class RefusalTests(unittest.TestCase):
         self.assertIn("a call of the shell function `f`", reason)
         self.assertIn("runs `git`", reason)
 
+    def test_a_function_call_refusal_gives_the_reason_for_its_kind(self) -> None:
+        # A write on a call is refused for truncating the file and a read for
+        # handing it to the body on standard input, as the group reasons are;
+        # the write wording on a read points the model at the wrong fix (#1045).
+        written = gate.refusal("f() { git diff HEAD; }; f >.env") or ""
+        read = gate.refusal("f() { git log --stdin; }; f <.env") or ""
+        self.assertIn("opens the file for writing", written)
+        self.assertNotIn("on standard input", written)
+        self.assertIn("on standard input", read)
+        self.assertNotIn("truncates", read)
+        self.assertNotIn("opens the file for writing", read)
+
     def test_a_grouped_refusal_gives_the_reason_for_its_kind(self) -> None:
         # A write after a group is refused for truncating the file and a read
         # for handing it to the command on standard input; the other reason

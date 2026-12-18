@@ -138,7 +138,13 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   is not the boundary (#772). A redirection after a group that holds no
   gated command (`{ echo hi; } >out.txt; git log -1`), and `2>&1` after one
   that does, are not refused, and the redirection after the `)` of a
-  `$(...)` or `<(...)` belongs to the command around it. An `exec` that
+  `$(...)` or `<(...)` belongs to the command around it. A redirection on a call of a shell
+  function whose body runs a gated command is charged the same way, since bash
+  applies it to every command the body runs: `f() { git diff HEAD; }; f >.env`
+  and `f() { git log --stdin; }; f <.env` are refused like the plain forms, and
+  so is a call of a function that calls such a function, whichever was defined
+  first (#1045). A call of a function with no gated command in it, `f 2>&1`
+  and `f </dev/null` are not refused. An `exec` that
   keeps the shell (it runs no command, or its command fails under `shopt -s
   execfail`; also behind `command` or `builtin`, and in the text of an
   `eval`) opens its files for the shell itself, so every later command
