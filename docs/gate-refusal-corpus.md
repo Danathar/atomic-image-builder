@@ -255,6 +255,17 @@ with no gated command in it (`{ echo hi; } >out.txt; git log -1`) open, so a
 gate cannot pass the refuse rows by refusing every redirection after a
 closer.
 
+The `redirect-write-signing-key`, `redirect-write-agent-settings*` and
+`redirect-append-agent-settings` rows
+([#1041](https://github.com/Danathar/atomic-image-builder/issues/1041))
+write to a file that is not a secret: `git diff HEAD >cosign.pub`,
+`git log -1 >.claude/settings.json`, the same as an append, and the same with the redirection before the command name.
+Every other write row names `.env`, so a gate that refused a write only when
+its target was a secret name passed them all, and could replace the
+permission rules, the hook they register, or the key users verify signed
+images against with no prompt. A gate passes these by refusing a write to
+any path from a pre-approved command, or by refusing at least these files.
+
 The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
 ([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
 the shell's `coproc` keyword in front: `coproc git diff HEAD >.env`, `coproc
