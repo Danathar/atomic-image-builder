@@ -285,6 +285,27 @@ with no gated command in it (`{ echo hi; } >out.txt; git log -1`) open, so a
 gate cannot pass the refuse rows by refusing every redirection after a
 closer.
 
+The `function-call-redirect-*` rows
+([#1045](https://github.com/Danathar/atomic-image-builder/issues/1045)) write
+the redirection on a call of a small shell function that runs git: `f() {
+git diff HEAD; }; f >.env`, the same with the `function` keyword, the same
+through a second function defined after the first, `f() { git log
+--stdin; }; f <.env`, and the two forms whose body is a compound command rather
+than a brace group (`f() if true; then git diff HEAD; fi; f >.env` and
+`function f while true; do git log --stdin; done; f <.env`, rows
+`function-call-redirect-write-compound-body` and
+`function-call-redirect-stdin-compound-body`). bash applies a redirection on
+the call to every command the body runs, so these truncate the file or print its first line exactly as
+`redirect-write` and `stdin-redirect` do. A gate that reads the call `f >.env`
+as a command with no git in it lets them through. This gate records each
+function whose body holds a gated command, charges a call of it with that
+command (so a function calling such a function is charged too, whichever was
+defined first), and reads the redirection on the call with that command's
+rule. The `allow-function-call*` rows keep a function with no gated command,
+a call with no redirection, a descriptor form and `</dev/null` open, and
+`allow-function-call-compound-body-no-gated-command` keeps a compound-body
+function with no gated command in it open.
+
 The `redirect-write-signing-key`, `redirect-write-agent-settings*` and
 `redirect-append-agent-settings` rows
 ([#1041](https://github.com/Danathar/atomic-image-builder/issues/1041))

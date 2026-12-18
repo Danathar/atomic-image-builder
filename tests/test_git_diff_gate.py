@@ -3153,9 +3153,50 @@ class RefusalTests(unittest.TestCase):
             ("coproc NAME ( git log --stdin ) <.env", ("read", "<.env", ")", "git")),
             ("coproc NAME while true; do git diff HEAD; done >.env", ("write", ">.env", "done", "git")),
             ("coproc { echo hi; } >out.txt; git log -1", None),
+            # A call of a function whose body runs a gated command is charged
+            # with that command, through a second function defined later
+            # too (#1045).
+            ("f() { git diff HEAD; }; f >.env", ("call write", ">.env", "f", "git")),
+            ("function f { git diff HEAD; }; f >.env", ("call write", ">.env", "f", "git")),
+            ("function f() ( git log --stdin ); f <.env", ("call read", "<.env", "f", "git")),
+            ("f() { git log --stdin; }; f <.env", ("call read", "<.env", "f", "git")),
+            ("f() { g; }; g() { git diff HEAD; }; f >.env", ("call write", ">.env", "f", "git")),
+            ("f() { podman images; }; f 2>x", ("call write", "2>x", "f", "podman images")),
+            # A function whose body is a compound command rather than a
+            # brace group is a function all the same.
+            ("f() if true; then git diff HEAD; fi; f >.env", ("call write", ">.env", "f", "git")),
+            ("function f while true; do git log --stdin; done; f <.env", ("call read", "<.env", "f", "git")),
+            ("f() if true; then git diff HEAD; fi; f", None),
+            ("f() if true; then echo hi; fi; f >out", None),
+            ("f() { git diff HEAD; }; { f; } >.env", ("write", ">.env", "}", "git")),
+            ("f() { git diff HEAD; } >.env", ("write", ">.env", "}", "git")),
+            ("f() { echo hi; }; f >out", None),
+            ("f() { git diff HEAD; }; f", None),
+            ("f() { git diff HEAD; }; f 2>&1", None),
+            ("f() { git log --stdin; }; f </dev/null", None),
+            ("f() { git log -1; }; g >out", None),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)
+
+    def test_a_function_call_refusal_names_the_function(self) -> None:
+        # A redirection on a function call is not written after a closer, so
+        # the reason names the call and the command its body runs (#1045).
+        reason = gate.refusal("f() { git diff HEAD; }; f >.env") or ""
+        self.assertIn("a call of the shell function `f`", reason)
+        self.assertIn("runs `git`", reason)
+
+    def test_a_function_call_refusal_gives_the_reason_for_its_kind(self) -> None:
+        # A write on a call is refused for truncating the file and a read for
+        # handing it to the body on standard input, as the group reasons are;
+        # the write wording on a read points the model at the wrong fix (#1045).
+        written = gate.refusal("f() { git diff HEAD; }; f >.env") or ""
+        read = gate.refusal("f() { git log --stdin; }; f <.env") or ""
+        self.assertIn("opens the file for writing", written)
+        self.assertNotIn("on standard input", written)
+        self.assertIn("on standard input", read)
+        self.assertNotIn("truncates", read)
+        self.assertNotIn("opens the file for writing", read)
 
     def test_a_grouped_refusal_gives_the_reason_for_its_kind(self) -> None:
         # A write after a group is refused for truncating the file and a read
