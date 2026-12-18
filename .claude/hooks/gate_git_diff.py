@@ -4269,10 +4269,11 @@ class _Group:
     `reads` record whether a gated command inside it is held to the write
     rule and to the input rule, and `gated` names the first such command.
     `state` is a case statement's place: `head` before its `in`, `pattern`
-    where a pattern stands, `body` inside a clause.
+    where a pattern stands, `body` inside a clause. `function` names the
+    shell function whose body the group is, or is empty.
     """
 
-    __slots__ = ("kind", "start", "writes", "reads", "gated", "state")
+    __slots__ = ("kind", "start", "writes", "reads", "gated", "state", "function")
 
     def __init__(self, kind: str, start: int) -> None:
         self.kind = kind
@@ -4281,10 +4282,14 @@ class _Group:
         self.reads = False
         self.gated = ""
         self.state = "head"
+        self.function = ""
 
 
 def group_charges(
-    tokens: list[str], masked: list[str], raws: list[str]
+    tokens: list[str],
+    masked: list[str],
+    raws: list[str],
+    functions: dict[str, tuple[bool, bool, str]] | None = None,
 ) -> list[tuple[bool, bool, str]]:
     """Per token, whether the command it belongs to is held to the write rule
     and to the input rule for a redirection on it, and the command's name.
@@ -4294,7 +4299,9 @@ def group_charges(
     as an unlisted subcommand refuses a redirection that writes a path
     (writing_redirection()); a listed git invocation, shellcheck and `just
     --fmt --check` refuse an input redirection that could hand them a denied
-    file (unsafe_reading_redirection()).
+    file (unsafe_reading_redirection()). A call of a shell function in
+    `functions` carries the charge of the gated command its body runs
+    (#1045).
     """
     charges: list[tuple[bool, bool, str]] = [(False, False, "")] * len(tokens)
     for positions in segment_positions(tokens, masked):
@@ -4309,9 +4316,11 @@ def group_charges(
         )
         writes = prefix is not None or listed_git
         reads = listed_git or prefix in STDIN_READING_PREFIXES
+        name = " ".join(prefix) if prefix is not None else "git"
+        if not (writes or reads) and functions and invocation.words:
+            writes, reads, name = functions.get(invocation.words[0], (False, False, ""))
         if not (writes or reads):
             continue
-        name = " ".join(prefix) if prefix is not None else "git"
         for index in positions:
             charges[index] = (writes, reads, name)
     return charges
@@ -4340,11 +4349,70 @@ def grouped_redirection(
     read on its own. A reserved word counts only where a command name
     stands and typed without quotes, as bash reads it, and a case pattern's
     `)` (or its optional leading `(`) opens and closes nothing.
+
+    A shell function is a group too: bash applies a redirection written on
+    a call of the function to every command its body runs, so `f() { git
+    diff HEAD; }; f >.env` truncates the file as the plain form does
+    (#1045). Each pass records the functions whose body holds a gated
+    command, and a call of one is charged with that command, so the next
+    pass also charges a function that calls it, whichever was defined
+    first. Such a call comes back with `kind` `call write` or `call read`
+    and the function's name in place of the closer.
     """
-    charges = group_charges(tokens, masked, raws)
+    functions: dict[str, tuple[bool, bool, str]] = {}
+    for _ in range(len(tokens) + 1):
+        found, defined = _grouped_scan(tokens, masked, raws, functions)
+        if found is not None or defined == functions:
+            return found
+        functions = defined
+    return None
+
+
+def _function_call_redirection(
+    tokens: list[str],
+    masked: list[str],
+    raws: list[str],
+    functions: dict[str, tuple[bool, bool, str]],
+) -> tuple[str, str, str, str] | None:
+    """A redirection written on a call of a function in `functions` that the
+    rule for the gated command its body runs refuses, or None (#1045)."""
+    for positions in segment_positions(tokens, masked):
+        spend()
+        run = [tokens[index] for index in positions]
+        run_twins = [masked[index] for index in positions]
+        invocation = command_words(run, run_twins, [raws[index] for index in positions])
+        if not invocation.words or invocation.words[0] not in functions:
+            continue
+        writes, reads, gated = functions[invocation.words[0]]
+        if writes:
+            written = writing_redirection(run)
+            if written is not None:
+                return ("call write", written, invocation.words[0], gated)
+        if reads:
+            target = unsafe_reading_redirection(run, run_twins)
+            if target is not None:
+                return ("call read", f"<{target}", invocation.words[0], gated)
+    return None
+
+
+def _grouped_scan(
+    tokens: list[str],
+    masked: list[str],
+    raws: list[str],
+    functions: dict[str, tuple[bool, bool, str]],
+) -> tuple[tuple[str, str, str, str] | None, dict[str, tuple[bool, bool, str]]]:
+    """One pass of grouped_redirection() with the gated functions already
+    known: what it refuses, and the gated functions this pass defines."""
+    defined: dict[str, tuple[bool, bool, str]] = {}
+    if functions:
+        called = _function_call_redirection(tokens, masked, raws, functions)
+        if called is not None:
+            return called, defined
+    charges = group_charges(tokens, masked, raws, functions)
     stack: list[_Group] = []
     command = True  # does the next word stand where a command name does?
     function_name = False
+    defining = ""  # the function whose body the next group opened is
     time_options = False  # is the word just read `time`, or its `-p` option?
     index = 0
     while index < len(tokens):
@@ -4366,6 +4434,8 @@ def grouped_redirection(
                 stack.append(_Group("$(", index))
             else:
                 stack.append(_Group("(", index))
+                if defining and not (index + 1 < len(tokens) and masked[index + 1] == ")"):
+                    stack[-1].function, defining = defining, ""
             command = True
         elif twin in PROCESS_SUBSTITUTION:
             stack.append(_Group("$(", index))
@@ -4378,6 +4448,8 @@ def grouped_redirection(
                     if top.start == index - 1:
                         # `name()`: a function's compound body follows.
                         command = True
+                        if index >= 2 and not is_operator(masked[index - 2]):
+                            defining = raws[index - 2]
                     else:
                         closed = top
             elif top is not None and top.kind == "case":
@@ -4403,14 +4475,19 @@ def grouped_redirection(
             command = False
         elif function_name:
             function_name = False
+            defining = raw
             command = True
         elif command and raw == "{":
             stack.append(_Group("{", index))
+            if defining:
+                stack[-1].function, defining = defining, ""
         elif command and raw == "}":
             closed = _pop_group(stack, frozenset({"{"}))
             command = False
         elif command and raw in COMPOUND_OPENERS:
             stack.append(_Group(raw, index))
+            if defining:
+                stack[-1].function, defining = defining, ""
             command = raw in ("if", "while", "until")
         elif command and raw in COMPOUND_CLOSERS:
             closed = _pop_group(stack, COMPOUND_CLOSERS[raw])
@@ -4428,6 +4505,8 @@ def grouped_redirection(
                 index += 1  # `coproc NAME { ...; }`: the name; the group is next
         else:
             command = False
+        if closed is not None and closed.function and (closed.writes or closed.reads):
+            defined[closed.function] = (closed.writes, closed.reads, closed.gated)
         if closed is not None and (closed.writes or closed.reads):
             end = index + 1
             while end < len(tokens) and not is_operator(masked[end]):
@@ -4437,13 +4516,13 @@ def grouped_redirection(
             if closed.writes:
                 written = writing_redirection(run)
                 if written is not None:
-                    return ("write", written, raw, closed.gated)
+                    return ("write", written, raw, closed.gated), defined
             if closed.reads:
                 target = unsafe_reading_redirection(run, run_twins)
                 if target is not None:
-                    return ("read", f"<{target}", raw, closed.gated)
+                    return ("read", f"<{target}", raw, closed.gated), defined
         index += 1
-    return None
+    return None, defined
 
 
 def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
@@ -5811,6 +5890,16 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     grouped = grouped_redirection(tokens, masked, raws)
     if grouped is not None:
         kind, redirection, closer, gated = grouped
+        if kind.startswith("call "):
+            return (
+                f"{redirection} is written on a call of the shell function `{closer}`, "
+                f"whose body runs `{gated}`, and bash applies a redirection written on "
+                "the call to every command the body runs, so the file is opened exactly "
+                "as it would be with the redirection written on the command itself: "
+                "`f() { git diff HEAD; }; f >.env` truncates the file that `git diff "
+                "HEAD >.env` would (#1045). Read the output on stdout, or pipe it "
+                "(2>&1, >&2 and </dev/null are not refused)"
+            )
         if kind == "write":
             return (
                 f"{redirection} is written after the `{closer}` that ends a group holding "

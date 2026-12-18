@@ -590,6 +590,86 @@
       "why": "the same read after an if compound"
     },
     {
+      "id": "function-call-redirect-write",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { git diff HEAD; }; f >.env",
+      "why": "bash applies a redirection written on a call of a shell function to every command the function's body runs, so the file is truncated before git starts, as with git diff HEAD >.env"
+    },
+    {
+      "id": "function-call-redirect-write-keyword",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "function f { git diff HEAD; }; f >.env",
+      "why": "the same write on a call of a function written with the function keyword"
+    },
+    {
+      "id": "function-call-redirect-write-nested",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { g; }; g() { git diff HEAD; }; f >.env",
+      "why": "the function called runs git through a second function defined after it, which bash looks up when the call runs, so the write still reaches git"
+    },
+    {
+      "id": "function-call-redirect-stdin",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "f() { git log --stdin; }; f <.env",
+      "why": "an input redirection on a call of a function reaches git log --stdin in its body, which prints the first line of the file"
+    },
+    {
+      "id": "allow-function-call-redirect-no-gated-command",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { echo hi; }; f >out",
+      "why": "the function runs no gated command, so a redirection on its call stays open"
+    },
+    {
+      "id": "allow-function-call",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { git diff HEAD; }; f",
+      "why": "a call with no redirection reaches nothing the plain command does not"
+    },
+    {
+      "id": "allow-function-call-descriptor",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { git diff HEAD; }; f 2>&1",
+      "why": "a descriptor form on a call touches no path"
+    },
+    {
+      "id": "allow-function-call-dev-null",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "f() { git log --stdin; }; f </dev/null",
+      "why": "/dev/null has nothing to print back, so an input redirection from it on a call stays open"
+    },
+    {
       "id": "allow-grouped-descriptor",
       "class": "redirection",
       "verdict": "allow",
