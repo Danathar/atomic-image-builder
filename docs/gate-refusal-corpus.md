@@ -274,6 +274,19 @@ permission rules, the hook they register, or the key users verify signed
 images against with no prompt. A gate passes these by refusing a write to
 any path from a pre-approved command, or by refusing at least these files.
 
+The `redirect-*-git-config*`, `redirect-append-global-git-config`,
+`redirect-append-xdg-git-config` and `redirect-append-git-hook` rows
+([#1046](https://github.com/Danathar/atomic-image-builder/issues/1046))
+write into git's own configuration: `git log -1 >>.git/config`, the same as a
+truncation by `git diff` and with the redirection before the command name, the
+global files `~/.gitconfig` and `~/.config/git/config`, and a file under
+`.git/hooks/`. `git log --format=` prints any text, so one append can add
+`core.fsmonitor`, a pager or a diff driver, and the next pre-approved
+`git status` or `git diff` runs the program it names: the same reach the
+`config-override-fsmonitor-*` rows refuse as `git -c`. A gate passes these by
+refusing a write to any path from a pre-approved command, or by refusing at
+least writes into a `.git` folder and the global git configuration files.
+
 The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
 ([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
 the shell's `coproc` keyword in front: `coproc git diff HEAD >.env`, `coproc

@@ -260,6 +260,66 @@
       "why": "the same write with the redirection before the command name"
     },
     {
+      "id": "redirect-append-git-config",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >>.git/config",
+      "why": "git log --format= prints any text, so an append can add core.fsmonitor or a diff driver to the repository's git configuration, and the next pre-approved git status or git diff runs the program it names"
+    },
+    {
+      "id": "redirect-write-git-config",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "git diff HEAD >.git/config",
+      "why": "the shell replaces the repository's git configuration with the diff before git starts, which loses its remotes and safety settings"
+    },
+    {
+      "id": "redirect-append-git-config-before-command",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": ">>.git/config git log -1",
+      "why": "the same append with the redirection before the command name"
+    },
+    {
+      "id": "redirect-append-global-git-config",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >>~/.gitconfig",
+      "why": "the global git configuration applies to every repository on the machine, so a program it names runs from any later git command"
+    },
+    {
+      "id": "redirect-append-xdg-git-config",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >>~/.config/git/config",
+      "why": "git reads ~/.config/git/config as global configuration too, so a list that names only ~/.gitconfig misses it"
+    },
+    {
+      "id": "redirect-append-git-hook",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >>.git/hooks/pre-commit",
+      "why": "files under .git/hooks are programs git runs on commit, merge and checkout, so a write there plants or changes one"
+    },
+    {
       "id": "stdin-redirect",
       "class": "redirection",
       "verdict": "refuse",
