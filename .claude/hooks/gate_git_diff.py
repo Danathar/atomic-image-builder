@@ -4360,12 +4360,13 @@ def grouped_redirection(
     and the function's name in place of the closer.
     """
     functions: dict[str, tuple[bool, bool, str]] = {}
+    found = None
     for _ in range(len(tokens) + 1):
         found, defined = _grouped_scan(tokens, masked, raws, functions)
         if found is not None or defined == functions:
-            return found
+            break
         functions = defined
-    return None
+    return found
 
 
 def _function_call_redirection(

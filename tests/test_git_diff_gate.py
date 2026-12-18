@@ -3162,6 +3162,12 @@ class RefusalTests(unittest.TestCase):
             ("f() { git log --stdin; }; f <.env", ("call read", "<.env", "f", "git")),
             ("f() { g; }; g() { git diff HEAD; }; f >.env", ("call write", ">.env", "f", "git")),
             ("f() { podman images; }; f 2>x", ("call write", "2>x", "f", "podman images")),
+            # A function whose body is a compound command rather than a
+            # brace group is a function all the same.
+            ("f() if true; then git diff HEAD; fi; f >.env", ("call write", ">.env", "f", "git")),
+            ("function f while true; do git log --stdin; done; f <.env", ("call read", "<.env", "f", "git")),
+            ("f() if true; then git diff HEAD; fi; f", None),
+            ("f() if true; then echo hi; fi; f >out", None),
             ("f() { git diff HEAD; }; { f; } >.env", ("write", ">.env", "}", "git")),
             ("f() { git diff HEAD; } >.env", ("write", ">.env", "}", "git")),
             ("f() { echo hi; }; f >out", None),

@@ -620,6 +620,26 @@
       "why": "the function called runs git through a second function defined after it, which bash looks up when the call runs, so the write still reaches git"
     },
     {
+      "id": "function-call-redirect-write-compound-body",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() if true; then git diff HEAD; fi; f >.env",
+      "why": "a function whose body is an if compound rather than a brace group is still a function, so the write on its call reaches the git diff inside it"
+    },
+    {
+      "id": "function-call-redirect-stdin-compound-body",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "function f while true; do git log --stdin; done; f <.env",
+      "why": "the same input redirection on a call of a function written with the function keyword whose body is a while compound"
+    },
+    {
       "id": "function-call-redirect-stdin",
       "class": "redirection",
       "verdict": "refuse",
@@ -638,6 +658,16 @@
       ],
       "command": "f() { echo hi; }; f >out; git diff HEAD",
       "why": "the function holds no gated command, so a redirection on its call stays open, and the git diff after it has no redirection"
+    },
+    {
+      "id": "allow-function-call-compound-body-no-gated-command",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() if true; then echo hi; fi; f >out; git diff HEAD",
+      "why": "the compound body of the function holds no gated command, so a redirection on its call stays open"
     },
     {
       "id": "allow-function-call",
