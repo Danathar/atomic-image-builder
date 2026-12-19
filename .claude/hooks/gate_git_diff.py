@@ -4405,16 +4405,45 @@ def grouped_redirection(
     the commands its text runs, so a redirection written on it comes back
     as `eval write` or `eval read` with `eval` in place of the closer, and a
     call in its text of a function defined before it is charged as a typed
-    one is (#1050).
+    one is (#1050). A function defined in an eval's text is defined in this
+    shell, so it is recorded as a typed definition is and a call of it after
+    the eval is charged the same way: `eval 'f() { git diff HEAD; }'; f
+    >.env` truncates the file as the plain form does (#1052).
     """
     functions: dict[str, tuple[bool, bool, str]] = {}
-    found = None
-    for _ in range(len(tokens) + 1):
+    while True:
+        # Each pass resolves one more link of a chain of functions, and a chain
+        # defined inside one eval's text takes a single outer token, so the
+        # number of passes is not bounded by the tokens (#1053). A pass only
+        # adds to what is known (see _merge_functions()), so the loop ends once
+        # a pass finds nothing new; spend() ends it early on a command crafted
+        # to keep it reading.
+        spend()
         found, defined = _grouped_scan(tokens, masked, raws, functions)
-        if found is not None or defined == functions:
-            break
-        functions = defined
-    return found
+        if found is not None:
+            return found
+        merged = _merge_functions(functions, defined)
+        if merged == functions:
+            return None
+        functions = merged
+
+
+def _merge_functions(
+    known: dict[str, tuple[bool, bool, str]],
+    defined: dict[str, tuple[bool, bool, str]],
+) -> dict[str, tuple[bool, bool, str]]:
+    """`known` with what a pass of _grouped_scan() defined added to it.
+
+    A function's charge only gains: it writes or reads once any pass found it
+    do so, and keeps the gated name first found. That makes each pass's result
+    a superset of the last over a set of names the command fixes, so
+    grouped_redirection() cannot loop for ever.
+    """
+    merged = dict(known)
+    for name, (writes, reads, gated) in defined.items():
+        old_writes, old_reads, old_gated = merged.get(name, (False, False, ""))
+        merged[name] = (old_writes or writes, old_reads or reads, old_gated or gated)
+    return merged
 
 
 def _function_call_redirection(
@@ -4468,14 +4497,30 @@ def _grouped_scan(
     masked: list[str],
     raws: list[str],
     functions: dict[str, tuple[bool, bool, str]],
+    depth: int = 0,
 ) -> tuple[tuple[str, str, str, str] | None, dict[str, tuple[bool, bool, str]]]:
     """One pass of grouped_redirection() with the gated functions already
-    known: what it refuses, and the gated functions this pass defines."""
+    known: what it refuses, and the gated functions this pass defines.
+
+    The text of each `eval` is read for definitions too, down to
+    EVAL_DEPTH_LIMIT, since eval runs it in this shell (#1052). `depth`
+    counts the evals this text sits inside.
+    """
     defined: dict[str, tuple[bool, bool, str]] = {}
-    called = _function_call_redirection(tokens, masked, raws, functions)
+    called = _function_call_redirection(tokens, masked, raws, functions, depth)
     if called is not None:
         return called, defined
-    charges = group_charges(tokens, masked, raws, functions)
+    for positions in segment_positions(tokens, masked):
+        spend()
+        invocation = command_words(
+            [tokens[index] for index in positions],
+            [masked[index] for index in positions],
+            [raws[index] for index in positions],
+        )
+        scope = eval_scope(builtin_words(invocation), depth)
+        if scope is not None:
+            defined.update(_grouped_scan(*scope, functions, depth + 1)[1])
+    charges = group_charges(tokens, masked, raws, functions, depth)
     stack: list[_Group] = []
     command = True  # does the next word stand where a command name does?
     function_name = False

@@ -322,6 +322,22 @@ command line. `allow-eval-descriptor` and
 `allow-eval-redirect-no-gated-command` keep `2>&1` and an eval with no gated
 command in its text open.
 
+The `eval-defined-function-call-redirect-*` rows
+([#1052](https://github.com/Danathar/atomic-image-builder/issues/1052)) define
+the function inside the eval's text and call it after the eval
+(`eval 'f() { git diff HEAD; }'; f >.env`, the same with `f <.env` and
+`git log --stdin`, and `... eval f >.env`). eval runs its text in this shell,
+so f is defined there for the commands after it, and each truncates the file
+or prints its first line as the plain form does. A gate that reads function
+definitions only from the typed command line lets them through. They name
+`eval` in `wraps` so the string is read as a command line.
+`allow-eval-defined-function-call-descriptor` keeps `2>&1` on such a call open.
+The `eval-defined-function-chain-call-redirect-write` row names ten
+functions defined in one eval's text, each calling the one before it. The
+text is a single token of the typed line, so the gate reads passes until one
+finds no new gated function rather than one pass per token; a chain of any
+length is charged.
+
 The `redirect-write-signing-key`, `redirect-write-agent-settings*` and
 `redirect-append-agent-settings` rows
 ([#1041](https://github.com/Danathar/atomic-image-builder/issues/1041))
