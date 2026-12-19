@@ -3202,6 +3202,14 @@ class RefusalTests(unittest.TestCase):
             ("eval 'g() { git diff HEAD; }'; f() { g; }; f >.env", ("call write", ">.env", "f", "git")),
             ("eval 'f() { git diff HEAD; }'; f 2>&1", None),
             ("eval 'f() { echo hi; }'; f >out", None),
+            # A group is charged through an eval in it that calls a gated
+            # function; a quoted `}` in eval text does not end the body it
+            # sits in, since eval text is read with its quotes; and a body
+            # that runs only a command held to the write rule leaves its
+            # call free to read a file on standard input.
+            ("f() { git diff HEAD; }; { eval f; } >.env", ("write", ">.env", "}", "git")),
+            ("eval \"f() { true; '}'; git diff HEAD; }\"; f >.env", ("call write", ">.env", "f", "git")),
+            ("f() { podman ps; }; f <.env", None),
             # A chain of functions defined inside one eval's text takes one
             # outer token however long it is, so the passes that resolve a
             # link each must not stop at the token count (#1053).
