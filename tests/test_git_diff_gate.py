@@ -3175,6 +3175,24 @@ class RefusalTests(unittest.TestCase):
             ("f() { git diff HEAD; }; f 2>&1", None),
             ("f() { git log --stdin; }; f </dev/null", None),
             ("f() { git log -1; }; g >out", None),
+            # An eval is a group of the commands its text runs: a
+            # redirection written on it is charged with them, and a call in
+            # its text of a function defined before it is read as a typed
+            # one (#1050).
+            ("eval git diff HEAD >.env", ("eval write", ">.env", "eval", "git")),
+            ("eval 'git diff HEAD' >.env", ("eval write", ">.env", "eval", "git")),
+            ("eval 'git log --stdin' <.env", ("eval read", "<.env", "eval", "git")),
+            ("eval \"eval 'git diff HEAD'\" >.env", ("eval write", ">.env", "eval", "git")),
+            ("f() { git diff HEAD; }; eval f >.env", ("eval write", ">.env", "eval", "git")),
+            ("f() { git diff HEAD; }; eval 'f >.env'", ("call write", ">.env", "f", "git")),
+            ("f() { git log --stdin; }; eval 'f <.env'", ("call read", "<.env", "f", "git")),
+            ("{ eval 'git diff HEAD'; } >.env", ("write", ">.env", "}", "git")),
+            ("f() { eval 'git diff HEAD'; }; f >.env", ("call write", ">.env", "f", "git")),
+            ("eval 'git diff HEAD' 2>&1", None),
+            ("eval 'git log --stdin' </dev/null", None),
+            ("eval echo hi >out", None),
+            ("f() { echo hi; }; eval 'f >out'", None),
+            ("eval 'git diff HEAD'", None),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)
@@ -3197,6 +3215,18 @@ class RefusalTests(unittest.TestCase):
         self.assertIn("on standard input", read)
         self.assertNotIn("truncates", read)
         self.assertNotIn("opens the file for writing", read)
+
+    def test_an_eval_redirection_refusal_gives_the_reason_for_its_kind(self) -> None:
+        # A redirection written on eval is refused for what the commands its
+        # text runs would do with it, with the reason for its kind (#1050).
+        written = gate.refusal("eval git diff HEAD >.env") or ""
+        read = gate.refusal("eval 'git log --stdin' <.env") or ""
+        self.assertIn("written on an eval whose text runs `git`", written)
+        self.assertIn("truncates", written)
+        self.assertNotIn("on standard input", written)
+        self.assertIn("written on an eval whose text runs `git`", read)
+        self.assertIn("on standard input", read)
+        self.assertNotIn("truncates", read)
 
     def test_a_grouped_refusal_gives_the_reason_for_its_kind(self) -> None:
         # A write after a group is refused for truncating the file and a read
