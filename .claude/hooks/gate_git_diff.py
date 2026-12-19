@@ -4411,13 +4411,39 @@ def grouped_redirection(
     >.env` truncates the file as the plain form does (#1052).
     """
     functions: dict[str, tuple[bool, bool, str]] = {}
-    found = None
-    for _ in range(len(tokens) + 1):
+    while True:
+        # Each pass resolves one more link of a chain of functions, and a chain
+        # defined inside one eval's text takes a single outer token, so the
+        # number of passes is not bounded by the tokens (#1053). A pass only
+        # adds to what is known (see _merge_functions()), so the loop ends once
+        # a pass finds nothing new; spend() ends it early on a command crafted
+        # to keep it reading.
+        spend()
         found, defined = _grouped_scan(tokens, masked, raws, functions)
-        if found is not None or defined == functions:
-            break
-        functions = defined
-    return found
+        if found is not None:
+            return found
+        merged = _merge_functions(functions, defined)
+        if merged == functions:
+            return None
+        functions = merged
+
+
+def _merge_functions(
+    known: dict[str, tuple[bool, bool, str]],
+    defined: dict[str, tuple[bool, bool, str]],
+) -> dict[str, tuple[bool, bool, str]]:
+    """`known` with what a pass of _grouped_scan() defined added to it.
+
+    A function's charge only gains: it writes or reads once any pass found it
+    do so, and keeps the gated name first found. That makes each pass's result
+    a superset of the last over a set of names the command fixes, so
+    grouped_redirection() cannot loop for ever.
+    """
+    merged = dict(known)
+    for name, (writes, reads, gated) in defined.items():
+        old_writes, old_reads, old_gated = merged.get(name, (False, False, ""))
+        merged[name] = (old_writes or writes, old_reads or reads, old_gated or gated)
+    return merged
 
 
 def _function_call_redirection(

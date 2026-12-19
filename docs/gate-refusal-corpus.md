@@ -332,6 +332,11 @@ or prints its first line as the plain form does. A gate that reads function
 definitions only from the typed command line lets them through. They name
 `eval` in `wraps` so the string is read as a command line.
 `allow-eval-defined-function-call-descriptor` keeps `2>&1` on such a call open.
+The `eval-defined-function-chain-call-redirect-write` row names ten
+functions defined in one eval's text, each calling the one before it. The
+text is a single token of the typed line, so the gate reads passes until one
+finds no new gated function rather than one pass per token; a chain of any
+length is charged.
 
 The `redirect-write-signing-key`, `redirect-write-agent-settings*` and
 `redirect-append-agent-settings` rows

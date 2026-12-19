@@ -3202,6 +3202,13 @@ class RefusalTests(unittest.TestCase):
             ("eval 'g() { git diff HEAD; }'; f() { g; }; f >.env", ("call write", ">.env", "f", "git")),
             ("eval 'f() { git diff HEAD; }'; f 2>&1", None),
             ("eval 'f() { echo hi; }'; f >out", None),
+            # A chain of functions defined inside one eval's text takes one
+            # outer token however long it is, so the passes that resolve a
+            # link each must not stop at the token count (#1053).
+            (
+                "eval 'f1() { git diff HEAD; }; f2() { f1; }; f3() { f2; }; f4() { f3; }; f5() { f4; }; f6() { f5; }; f7() { f6; }; f8() { f7; }; f9() { f8; }; f10() { f9; }'; f10 >.env",
+                ("call write", ">.env", "f10", "git"),
+            ),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)
