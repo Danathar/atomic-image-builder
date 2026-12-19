@@ -79,6 +79,82 @@
       "operator": "core/NumberReplacer",
       "line": "if bare(token).rsplit(\"/\", 1)[-1] == program:",
       "reason": "The surviving variant is rsplit(\"/\", 2): splitting once more from the right leaves the same last component, so [-1] names the same program. The rsplit(\"/\", 0) and [-0] variants are killed by the command -p /usr/bin/hadolint row, and [-2] raises on a bare name."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "words: list[str], depth: int = 0",
+      "function": "eval_scope",
+      "reason": "Every caller passes depth, so the default is never read and no input can reach the changed value."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "words: list[str], functions: dict[str, tuple[bool, bool, str]], depth: int = 0",
+      "reason": "Every caller passes depth, so the default is never read and no input can reach the changed value."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "depth: int = 0,",
+      "function": "_function_call_redirection",
+      "reason": "Every caller passes depth, so the default is never read and no input can reach the changed value."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "depth: int = 0,",
+      "function": "group_charges",
+      "reason": "depth only bounds how far group_charges() follows eval inside eval before it raises OverBudget. typed_refusal() reads the same eval texts with evaluated_commands() and refuses a chain past EVAL_DEPTH_LIMIT before grouped_redirection() or exec_reading_redirection() runs, so a depth that starts at -1 here changes no outcome. Tried with chains of 7 to 9 evals in a group, a subshell, a substitution, a function body, a definition inside eval text, a trap action and bash -c text. The 0 to 1 variant is killed by test_the_depth_limit_is_the_last_depth_read."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "depth: int = 0,",
+      "function": "_grouped_scan",
+      "reason": "depth only bounds how far _grouped_scan() follows eval inside eval before it raises OverBudget. typed_refusal() reads the same eval texts with evaluated_commands() and refuses a chain past EVAL_DEPTH_LIMIT before grouped_redirection() or exec_reading_redirection() runs, so a depth that starts at -1 here changes no outcome. Tried with chains of 7 to 9 evals in a group, a subshell, a substitution, a function body, a definition inside eval text, a trap action and bash -c text. The 0 to 1 variant is killed by test_the_depth_limit_is_the_last_depth_read."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/ReplaceBinaryOperator_Add_Sub",
+      "line": "charges = group_charges(*scope, functions, depth + 1)",
+      "reason": "depth only bounds how far eval_charge() follows eval inside eval before it raises OverBudget. typed_refusal() reads the same eval texts with evaluated_commands() and refuses a chain past EVAL_DEPTH_LIMIT before grouped_redirection() or exec_reading_redirection() runs, so a depth that shrinks here changes no outcome. Tried with chains of 7 to 9 evals in a group, a subshell, a substitution, a function body, a definition inside eval text, a trap action and bash -c text."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "charges = group_charges(*scope, functions, depth + 1)",
+      "reason": "depth only bounds how far eval_charge() follows eval inside eval before it raises OverBudget. typed_refusal() reads the same eval texts with evaluated_commands() and refuses a chain past EVAL_DEPTH_LIMIT before grouped_redirection() or exec_reading_redirection() runs, so a depth that does not grow here changes no outcome. Tried with chains of 7 to 9 evals in a group, a subshell, a substitution, a function body, a definition inside eval text, a trap action and bash -c text. The depth + 2 variant is killed by test_the_depth_limit_is_the_last_depth_read."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/ReplaceBinaryOperator_Add_Sub",
+      "line": "inner = _function_call_redirection(*scope, functions, depth + 1)",
+      "reason": "depth only bounds how far _function_call_redirection() follows eval inside eval before it raises OverBudget. typed_refusal() reads the same eval texts with evaluated_commands() and refuses a chain past EVAL_DEPTH_LIMIT before grouped_redirection() or exec_reading_redirection() runs, so a depth that shrinks here changes no outcome. Tried with chains of 7 to 9 evals in a group, a subshell, a substitution, a function body, a definition inside eval text, a trap action and bash -c text."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "inner = _function_call_redirection(*scope, functions, depth + 1)",
+      "reason": "depth only bounds how far _function_call_redirection() follows eval inside eval before it raises OverBudget. typed_refusal() reads the same eval texts with evaluated_commands() and refuses a chain past EVAL_DEPTH_LIMIT before grouped_redirection() or exec_reading_redirection() runs, so a depth that does not grow here changes no outcome. Tried with chains of 7 to 9 evals in a group, a subshell, a substitution, a function body, a definition inside eval text, a trap action and bash -c text. The depth + 2 variant is killed by test_the_depth_limit_is_the_last_depth_read."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/ReplaceBinaryOperator_Add_Sub",
+      "line": "defined.update(_grouped_scan(*scope, functions, depth + 1)[1])",
+      "reason": "depth only bounds how far _grouped_scan() follows eval inside eval before it raises OverBudget. typed_refusal() reads the same eval texts with evaluated_commands() and refuses a chain past EVAL_DEPTH_LIMIT before grouped_redirection() or exec_reading_redirection() runs, so a depth that shrinks here changes no outcome. Tried with chains of 7 to 9 evals in a group, a subshell, a substitution, a function body, a definition inside eval text, a trap action and bash -c text."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/NumberReplacer",
+      "line": "defined.update(_grouped_scan(*scope, functions, depth + 1)[1])",
+      "reason": "depth only bounds how far _grouped_scan() follows eval inside eval before it raises OverBudget. typed_refusal() reads the same eval texts with evaluated_commands() and refuses a chain past EVAL_DEPTH_LIMIT before grouped_redirection() or exec_reading_redirection() runs, so a depth that does not grow here changes no outcome. Tried with chains of 7 to 9 evals in a group, a subshell, a substitution, a function body, a definition inside eval text, a trap action and bash -c text. The depth + 2 variant is killed by test_the_depth_limit_is_the_last_depth_read."
+    },
+    {
+      "module": ".claude/hooks/gate_git_diff.py",
+      "operator": "core/ReplaceFalseWithTrue",
+      "line": "old_writes, old_reads, old_gated = merged.get(name, (False, False, \"\"))",
+      "reason": "The surviving variant starts a new name's writes at True. _grouped_scan() records a function only when its body writes or reads, and every command group_charges() holds to the input rule is held to the write rule too, so a recorded function always writes and the start value is overwritten. The reads variant is killed by the f() { podman ps; }; f <.env row."
     }
   ]
 }
