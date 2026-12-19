@@ -4290,6 +4290,7 @@ def group_charges(
     masked: list[str],
     raws: list[str],
     functions: dict[str, tuple[bool, bool, str]] | None = None,
+    depth: int = 0,
 ) -> list[tuple[bool, bool, str]]:
     """Per token, whether the command it belongs to is held to the write rule
     and to the input rule for a redirection on it, and the command's name.
@@ -4301,7 +4302,8 @@ def group_charges(
     --fmt --check` refuse an input redirection that could hand them a denied
     file (unsafe_reading_redirection()). A call of a shell function in
     `functions` carries the charge of the gated command its body runs
-    (#1045).
+    (#1045), and an `eval` carries the charge of every command its text runs
+    (eval_charge(), #1050). `depth` counts the evals this text sits inside.
     """
     charges: list[tuple[bool, bool, str]] = [(False, False, "")] * len(tokens)
     for positions in segment_positions(tokens, masked):
@@ -4320,10 +4322,52 @@ def group_charges(
         if not (writes or reads) and functions and invocation.words:
             writes, reads, name = functions.get(invocation.words[0], (False, False, ""))
         if not (writes or reads):
+            writes, reads, name = eval_charge(builtin_words(invocation), functions or {}, depth)
+        if not (writes or reads):
             continue
         for index in positions:
             charges[index] = (writes, reads, name)
     return charges
+
+
+def eval_scope(
+    words: list[str], depth: int = 0
+) -> tuple[list[str], list[str], list[str]] | None:
+    """The text `words` hands eval to run, as (tokens, masked, raws), or None
+    when `words` is not an eval or its text cannot be matched to its words
+    (typed_refusal() refuses that text on its own)."""
+    for text, tokens, masked, _ in evaluated_commands(words, depth):
+        raws = raw_words(text)
+        return (
+            (tokens, masked, raws if len(raws) == len(tokens) else tokens)
+            if len(tokens) == len(masked)
+            else None
+        )
+    return None
+
+
+def eval_charge(
+    words: list[str], functions: dict[str, tuple[bool, bool, str]], depth: int = 0
+) -> tuple[bool, bool, str]:
+    """The charge an `eval` carries for a redirection written on it: the
+    rules of every gated command its text runs, and the first one's name.
+
+    bash opens a redirection written on eval before eval reads its text, and
+    every command the text runs inherits it, as the commands inside a group
+    do: `eval git diff HEAD >.env` and `eval 'git log --stdin' <.env`
+    truncate or print the file exactly as the plain forms do (#1050). A call
+    of a function in `functions` and an eval inside the text are charged
+    too, down to EVAL_DEPTH_LIMIT.
+    """
+    scope = eval_scope(words, depth)
+    if scope is None:
+        return (False, False, "")
+    charges = group_charges(*scope, functions, depth + 1)
+    return (
+        any(writes for writes, _, _ in charges),
+        any(reads for _, reads, _ in charges),
+        next((name for _, _, name in charges if name), ""),
+    )
 
 
 def grouped_redirection(
@@ -4357,7 +4401,11 @@ def grouped_redirection(
     command, and a call of one is charged with that command, so the next
     pass also charges a function that calls it, whichever was defined
     first. Such a call comes back with `kind` `call write` or `call read`
-    and the function's name in place of the closer.
+    and the function's name in place of the closer. An `eval` is a group of
+    the commands its text runs, so a redirection written on it comes back
+    as `eval write` or `eval read` with `eval` in place of the closer, and a
+    call in its text of a function defined before it is charged as a typed
+    one is (#1050).
     """
     functions: dict[str, tuple[bool, bool, str]] = {}
     found = None
@@ -4374,25 +4422,44 @@ def _function_call_redirection(
     masked: list[str],
     raws: list[str],
     functions: dict[str, tuple[bool, bool, str]],
+    depth: int = 0,
 ) -> tuple[str, str, str, str] | None:
     """A redirection written on a call of a function in `functions` that the
-    rule for the gated command its body runs refuses, or None (#1045)."""
+    rule for the gated command its body runs refuses, or None (#1045).
+
+    An `eval` is read the same way (#1050): a redirection written on the
+    eval itself is held to the rules of the commands its text runs
+    (eval_charge()), and comes back as `eval write` or `eval read` with
+    `eval` in place of the function's name; and its text is read for a
+    call of a function defined before it, since eval runs the text in this
+    shell, where `f() { git diff HEAD; }; eval 'f >.env'` finds f.
+    """
     for positions in segment_positions(tokens, masked):
         spend()
         run = [tokens[index] for index in positions]
         run_twins = [masked[index] for index in positions]
         invocation = command_words(run, run_twins, [raws[index] for index in positions])
-        if not invocation.words or invocation.words[0] not in functions:
-            continue
-        writes, reads, gated = functions[invocation.words[0]]
+        name, kind = (invocation.words or [""])[0], "call"
+        if name in functions:
+            writes, reads, gated = functions[name]
+        else:
+            words = builtin_words(invocation)
+            scope = eval_scope(words, depth)
+            if scope is None:
+                continue
+            inner = _function_call_redirection(*scope, functions, depth + 1)
+            if inner is not None:
+                return inner
+            writes, reads, gated = eval_charge(words, functions, depth)
+            name, kind = "eval", "eval"
         if writes:
             written = writing_redirection(run)
             if written is not None:
-                return ("call write", written, invocation.words[0], gated)
+                return (f"{kind} write", written, name, gated)
         if reads:
             target = unsafe_reading_redirection(run, run_twins)
             if target is not None:
-                return ("call read", f"<{target}", invocation.words[0], gated)
+                return (f"{kind} read", f"<{target}", name, gated)
     return None
 
 
@@ -4405,10 +4472,9 @@ def _grouped_scan(
     """One pass of grouped_redirection() with the gated functions already
     known: what it refuses, and the gated functions this pass defines."""
     defined: dict[str, tuple[bool, bool, str]] = {}
-    if functions:
-        called = _function_call_redirection(tokens, masked, raws, functions)
-        if called is not None:
-            return called, defined
+    called = _function_call_redirection(tokens, masked, raws, functions)
+    if called is not None:
+        return called, defined
     charges = group_charges(tokens, masked, raws, functions)
     stack: list[_Group] = []
     command = True  # does the next word stand where a command name does?
@@ -5913,6 +5979,28 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "shapes the Read(./cosign.key), Read(./.env) and Read(**/*.pem) deny "
                 "rules in .claude/settings.json name, is refused there and so here; "
                 "redirect from a file inside the checkout, spelled out in full "
+                "(</dev/null and a here-string are not refused)"
+            )
+        if kind == "eval write":
+            return (
+                f"{redirection} is written on an eval whose text runs `{gated}`, and bash "
+                "opens a redirection written on eval before eval reads its text, so every "
+                "command the text runs writes to that file and the shell truncates it "
+                "whatever the command then prints: `eval git diff HEAD >.env` and `eval "
+                "'git diff HEAD' >.env` truncate the file that `git diff HEAD >.env` "
+                "would (#1050). Read the output on stdout, or pipe it (2>&1, >&2 and an "
+                "eval with no gated command in its text are not refused)"
+            )
+        if kind == "eval read":
+            return (
+                f"{redirection} is written on an eval whose text runs `{gated}`, and bash "
+                "hands that file to every command the text runs on standard input, so "
+                f"`{gated}` reads it exactly as it would with the redirection written on "
+                "the command itself: `eval 'git log --stdin' <.env` prints the first line "
+                "that is not a revision (#1050). A file that leaves the checkout, or that "
+                "carries one of the shapes the Read(./cosign.key), Read(./.env) and "
+                "Read(**/*.pem) deny rules in .claude/settings.json name, is refused there "
+                "and so here; redirect from a file inside the checkout, spelled out in full "
                 "(</dev/null and a here-string are not refused)"
             )
         if kind == "write":

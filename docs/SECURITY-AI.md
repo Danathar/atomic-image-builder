@@ -144,7 +144,13 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   and `f() { git log --stdin; }; f <.env` are refused like the plain forms, and
   so is a call of a function that calls such a function, whichever was defined
   first (#1045). A call of a function with no gated command in it, `f 2>&1`
-  and `f </dev/null` are not refused. An `exec` that
+  and `f </dev/null` are not refused. An `eval` is charged the same way with
+  the commands its text runs, since bash opens a redirection written on it
+  before the text runs: `eval git diff HEAD >.env`,
+  `eval 'git diff HEAD' >.env` and `eval 'git log --stdin' <.env` are refused, and so is a call in
+  the text of a function defined before it (`f() { git diff HEAD; }; eval
+  'f >.env'`, `... eval f >.env`) (#1050). An eval with no gated command in
+  its text and `eval ... 2>&1` are not refused. An `exec` that
   keeps the shell (it runs no command, or its command fails under `shopt -s
   execfail`; also behind `command` or `builtin`, and in the text of an
   `eval`) opens its files for the shell itself, so every later command

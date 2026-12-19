@@ -700,6 +700,88 @@
       "why": "/dev/null has nothing to print back, so an input redirection from it on a call stays open"
     },
     {
+      "id": "eval-redirect-write",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "eval git diff HEAD >.env",
+      "why": "bash opens a redirection written on eval before eval runs its text, so the file is truncated before git starts, as with git diff HEAD >.env"
+    },
+    {
+      "id": "eval-redirect-write-quoted",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "eval",
+      "command": "eval 'git diff HEAD' >.env",
+      "why": "the same write with the text eval runs written as one quoted string"
+    },
+    {
+      "id": "eval-redirect-stdin",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "eval",
+      "command": "eval 'git log --stdin' <.env",
+      "why": "an input redirection on eval reaches git log --stdin in its text, which prints the first line of the file"
+    },
+    {
+      "id": "eval-redirect-write-grouped",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "{ eval git diff HEAD; } >.env",
+      "why": "a group holding an eval of git diff is a group holding git diff, so the write after its closer reaches git"
+    },
+    {
+      "id": "eval-function-call-redirect-write",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { git diff HEAD; }; eval 'f >.env'",
+      "why": "eval runs its text in this shell, where f is defined, so the write on the call of f inside the text reaches the git diff in its body"
+    },
+    {
+      "id": "eval-function-call-redirect-write-on-eval",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { git diff HEAD; }; eval f >.env",
+      "why": "the same write written on the eval whose text calls f"
+    },
+    {
+      "id": "allow-eval-descriptor",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git diff"
+      ],
+      "command": "eval git diff HEAD 2>&1",
+      "why": "a descriptor form on eval touches no path"
+    },
+    {
+      "id": "allow-eval-redirect-no-gated-command",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git diff"
+      ],
+      "command": "eval echo hi >out; git diff HEAD",
+      "why": "the text the eval runs holds no gated command, so a redirection on it stays open, and the git diff after it has no redirection"
+    },
+    {
       "id": "allow-grouped-descriptor",
       "class": "redirection",
       "verdict": "allow",

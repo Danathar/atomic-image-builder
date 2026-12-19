@@ -306,6 +306,22 @@ a call with no redirection, a descriptor form and `</dev/null` open, and
 `allow-function-call-compound-body-no-gated-command` keeps a compound-body
 function with no gated command in it open.
 
+The `eval-redirect-*` and `eval-function-call-redirect-*` rows
+([#1050](https://github.com/Danathar/atomic-image-builder/issues/1050)) put
+git in the text of an `eval`: the redirection written on the eval itself
+(`eval git diff HEAD >.env`, the same with the text quoted, `eval 'git log
+--stdin' <.env`), after a group holding the eval
+(`{ eval git diff HEAD; } >.env`), and on a call of a function defined before the eval, inside its
+text or on the eval (`f() { git diff HEAD; }; eval 'f >.env'`,
+`... eval f >.env`). bash opens a redirection on eval before the text runs and runs the
+text in this shell, where f is defined, so each truncates the file or prints
+its first line as the plain form does. A gate that reads the eval's text on
+its own, without the redirection or the functions around it, lets them
+through. The quoted rows name `eval` in `wraps` so the string is read as a
+command line. `allow-eval-descriptor` and
+`allow-eval-redirect-no-gated-command` keep `2>&1` and an eval with no gated
+command in its text open.
+
 The `redirect-write-signing-key`, `redirect-write-agent-settings*` and
 `redirect-append-agent-settings` rows
 ([#1041](https://github.com/Danathar/atomic-image-builder/issues/1041))
