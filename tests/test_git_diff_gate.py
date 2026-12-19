@@ -3193,6 +3193,15 @@ class RefusalTests(unittest.TestCase):
             ("eval echo hi >out", None),
             ("f() { echo hi; }; eval 'f >out'", None),
             ("eval 'git diff HEAD'", None),
+            # A function defined in an eval's text is defined in this shell,
+            # so a call of it after the eval is charged as a typed one is
+            # (#1052).
+            ("eval 'f() { git diff HEAD; }'; f >.env", ("call write", ">.env", "f", "git")),
+            ("eval 'f() { git log --stdin; }'; f <.env", ("call read", "<.env", "f", "git")),
+            ("eval 'f() { git diff HEAD; }'; eval f >.env", ("eval write", ">.env", "eval", "git")),
+            ("eval 'g() { git diff HEAD; }'; f() { g; }; f >.env", ("call write", ">.env", "f", "git")),
+            ("eval 'f() { git diff HEAD; }'; f 2>&1", None),
+            ("eval 'f() { echo hi; }'; f >out", None),
         ):
             with self.subTest(command=command):
                 self.assertEqual(charge(command), expected)

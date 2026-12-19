@@ -782,6 +782,50 @@
       "why": "the text the eval runs holds no gated command, so a redirection on it stays open, and the git diff after it has no redirection"
     },
     {
+      "id": "eval-defined-function-call-redirect-write",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "eval",
+      "command": "eval 'f() { git diff HEAD; }'; f >.env",
+      "why": "eval runs its text in this shell, so f is defined after it and the write on the call of f reaches the git diff in its body"
+    },
+    {
+      "id": "eval-defined-function-call-redirect-stdin",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "eval",
+      "command": "eval 'f() { git log --stdin; }'; f <.env",
+      "why": "the input redirection on the call of a function eval defined reaches git log --stdin in its body, which prints the first line of the file"
+    },
+    {
+      "id": "eval-defined-function-call-redirect-write-on-eval",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "eval",
+      "command": "eval 'f() { git diff HEAD; }'; eval f >.env",
+      "why": "the same write written on a second eval whose text calls the function the first eval defined"
+    },
+    {
+      "id": "allow-eval-defined-function-call-descriptor",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "eval",
+      "command": "eval 'f() { git diff HEAD; }'; f 2>&1",
+      "why": "a descriptor form on the call of a function eval defined touches no path"
+    },
+    {
       "id": "allow-grouped-descriptor",
       "class": "redirection",
       "verdict": "allow",

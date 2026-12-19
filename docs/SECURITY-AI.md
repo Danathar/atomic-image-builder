@@ -149,8 +149,10 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   before the text runs: `eval git diff HEAD >.env`,
   `eval 'git diff HEAD' >.env` and `eval 'git log --stdin' <.env` are refused, and so is a call in
   the text of a function defined before it (`f() { git diff HEAD; }; eval
-  'f >.env'`, `... eval f >.env`) (#1050). An eval with no gated command in
-  its text and `eval ... 2>&1` are not refused. An `exec` that
+  'f >.env'`, `... eval f >.env`) (#1050), and a call after the eval of a
+  function defined in its text (`eval 'f() { git diff HEAD; }'; f >.env`)
+  (#1052). An eval with no gated command in its text and `eval ... 2>&1` are
+  not refused. An `exec` that
   keeps the shell (it runs no command, or its command fails under `shopt -s
   execfail`; also behind `command` or `builtin`, and in the text of an
   `eval`) opens its files for the shell itself, so every later command

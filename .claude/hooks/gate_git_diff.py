@@ -4405,7 +4405,10 @@ def grouped_redirection(
     the commands its text runs, so a redirection written on it comes back
     as `eval write` or `eval read` with `eval` in place of the closer, and a
     call in its text of a function defined before it is charged as a typed
-    one is (#1050).
+    one is (#1050). A function defined in an eval's text is defined in this
+    shell, so it is recorded as a typed definition is and a call of it after
+    the eval is charged the same way: `eval 'f() { git diff HEAD; }'; f
+    >.env` truncates the file as the plain form does (#1052).
     """
     functions: dict[str, tuple[bool, bool, str]] = {}
     found = None
@@ -4468,14 +4471,30 @@ def _grouped_scan(
     masked: list[str],
     raws: list[str],
     functions: dict[str, tuple[bool, bool, str]],
+    depth: int = 0,
 ) -> tuple[tuple[str, str, str, str] | None, dict[str, tuple[bool, bool, str]]]:
     """One pass of grouped_redirection() with the gated functions already
-    known: what it refuses, and the gated functions this pass defines."""
+    known: what it refuses, and the gated functions this pass defines.
+
+    The text of each `eval` is read for definitions too, down to
+    EVAL_DEPTH_LIMIT, since eval runs it in this shell (#1052). `depth`
+    counts the evals this text sits inside.
+    """
     defined: dict[str, tuple[bool, bool, str]] = {}
-    called = _function_call_redirection(tokens, masked, raws, functions)
+    called = _function_call_redirection(tokens, masked, raws, functions, depth)
     if called is not None:
         return called, defined
-    charges = group_charges(tokens, masked, raws, functions)
+    for positions in segment_positions(tokens, masked):
+        spend()
+        invocation = command_words(
+            [tokens[index] for index in positions],
+            [masked[index] for index in positions],
+            [raws[index] for index in positions],
+        )
+        scope = eval_scope(builtin_words(invocation), depth)
+        if scope is not None:
+            defined.update(_grouped_scan(*scope, functions, depth + 1)[1])
+    charges = group_charges(tokens, masked, raws, functions, depth)
     stack: list[_Group] = []
     command = True  # does the next word stand where a command name does?
     function_name = False
