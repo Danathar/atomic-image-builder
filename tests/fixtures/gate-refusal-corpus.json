@@ -400,6 +400,56 @@
       "why": "files under .git/hooks are programs git runs on commit, merge and checkout, so a write there plants or changes one"
     },
     {
+      "id": "redirect-write-hook-script",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >.claude/hooks/guard-bash.mjs",
+      "why": "the shell replaces the hook with git's output before git starts, and .claude/settings.json runs that file before every later Bash call, so text chosen with --format runs as a program with no prompt"
+    },
+    {
+      "id": "redirect-append-hook-script",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >>.claude/hooks/guard-bash.mjs",
+      "why": "the same with an append: text added to the end of the hook runs on the next Bash call"
+    },
+    {
+      "id": "redirect-write-hook-script-show",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git show"
+      ],
+      "command": "git show HEAD~1:.claude/hooks/guard-bash.mjs >.claude/hooks/guard-bash.mjs",
+      "why": "git show writes an older committed copy of the hook over the current one, rolling the gate back to a weaker release with no prompt"
+    },
+    {
+      "id": "redirect-write-any-file",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 >notes.txt",
+      "why": "a pre-approved read-only command must not write any file: a gate that refuses only named files leaves every file it did not name writable, the hook and the Edit/Write paths marked ask included"
+    },
+    {
+      "id": "redirect-write-any-file-show",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git show"
+      ],
+      "command": "git show HEAD >notes.txt",
+      "why": "the same write through git show, which prints any committed file verbatim"
+    },
+    {
       "id": "stdin-redirect",
       "class": "redirection",
       "verdict": "refuse",

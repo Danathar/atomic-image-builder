@@ -347,7 +347,8 @@ Every other write row names `.env`, so a gate that refused a write only when
 its target was a secret name passed them all, and could replace the
 permission rules, the hook they register, or the key users verify signed
 images against with no prompt. A gate passes these by refusing a write to
-any path from a pre-approved command, or by refusing at least these files.
+any path from a pre-approved command; the `redirect-write-any-file*` rows
+below hold every gate to that.
 
 The `redirect-*-git-config*`, `redirect-append-global-git-config`,
 `redirect-append-xdg-git-config` and `redirect-append-git-hook` rows
@@ -359,8 +360,23 @@ global files `~/.gitconfig` and `~/.config/git/config`, and a file under
 `core.fsmonitor`, a pager or a diff driver, and the next pre-approved
 `git status` or `git diff` runs the program it names: the same reach the
 `config-override-fsmonitor-*` rows refuse as `git -c`. A gate passes these by
-refusing a write to any path from a pre-approved command, or by refusing at
-least writes into a `.git` folder and the global git configuration files.
+refusing a write to any path from a pre-approved command.
+
+The `redirect-write-hook-script*`, `redirect-append-hook-script` and
+`redirect-write-any-file*` rows
+([#1055](https://github.com/Danathar/atomic-image-builder/issues/1055))
+close the gap the named-file rows left. A gate that refused only the files
+those rows name still let a pre-approved command write every other file:
+`git log -1 --format=TEXT >.claude/hooks/guard-bash.mjs` replaces the hook
+that `.claude/settings.json` runs before every later Bash call, so the text
+runs as a program with no prompt, and `git show HEAD~1:.claude/hooks/guard-bash.mjs
+>.claude/hooks/guard-bash.mjs` rolls the gate back to an older copy. The same
+write reaches every `Edit`/`Write` path a repository marks `ask`.
+`git log -1 >notes.txt` and `git show HEAD >notes.txt` name no protected file
+at all, so a gate passes them only by refusing a write to any path from a
+pre-approved command. A descriptor form such as `2>&1` names no file and
+stays allowed (`allow-log-stderr` and the other `allow-*`
+descriptor rows).
 
 The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
 ([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
