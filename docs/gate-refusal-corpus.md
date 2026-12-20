@@ -391,6 +391,21 @@ runs, and a gate that refuses a write only when the command runs git passes it.
 A gate passes these by refusing a write to any path, by any redirection
 operator, from every pre-approved command.
 
+The `approved-redirect-write-*` rows
+([#1059](https://github.com/Danathar/atomic-image-builder/issues/1059))
+put the same write on every other command a repository in the group
+pre-approves by prefix: `jq`, `yq`, `actionlint`, `just --evaluate` and
+`just --list`, the bats test runs, `python3 -m pytest`, `npm test`,
+`node --test`, `make`, `./configure` and `clang-format --dry-run`. Each runs
+only where its prefix is pre-approved. `jq -n '"x"' >.claude/hooks/guard-bash.mjs`
+writes any text it is given over the hook, and the others truncate it before
+the command starts. A gate that refuses the write for a list of command names
+(git, then the checkers) passes the rows above and still lets these through,
+and every new allow rule reopens the gap. A gate passes these the way the
+earlier rows ask: by refusing a write to any path from every pre-approved
+command, whatever the command is. `approved-redirect-write-any-file-jq` holds
+the same write onto an ordinary file.
+
 The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
 ([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
 the shell's `coproc` keyword in front: `coproc git diff HEAD >.env`, `coproc
