@@ -450,6 +450,56 @@
       "why": "the same write through git show, which prints any committed file verbatim"
     },
     {
+      "id": "redirect-readwrite-hook-script",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 1<>.claude/hooks/guard-bash.mjs",
+      "why": "<> opens the file for reading and writing on the descriptor named before it, here stdout, so git writes its output over the start of the hook without truncating it, and text chosen with --format then runs before every later Bash call; a gate that reads every operator starting with < as an input redirection lets it through"
+    },
+    {
+      "id": "redirect-readwrite-any-file",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 1<>notes.txt",
+      "why": "the same read-write open onto a file no rule names, so a gate passes it only by treating <> as a write"
+    },
+    {
+      "id": "redirect-readwrite-stderr",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 2<>notes.txt",
+      "why": "<> creates the file if it is missing whichever descriptor it opens, and anything git prints on stderr lands in it"
+    },
+    {
+      "id": "checker-redirect-write-hook-script",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck --version >.claude/hooks/guard-bash.mjs",
+      "why": "the shell truncates the hook before shellcheck starts, whatever it then prints: a hook that no longer parses exits 1, which Claude Code treats as a non-blocking error so every later Bash call runs unchecked, and shellcheck -f json on a clean script prints [], a program that exits 0"
+    },
+    {
+      "id": "checker-redirect-write-any-file",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck --version >notes.txt",
+      "why": "a pre-approved command must not write any file, not only git: a gate that refuses a write only when the command runs git leaves every other pre-approved command free to write any path"
+    },
+    {
       "id": "stdin-redirect",
       "class": "redirection",
       "verdict": "refuse",
