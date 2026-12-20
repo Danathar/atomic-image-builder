@@ -450,6 +450,56 @@
       "why": "the same write through git show, which prints any committed file verbatim"
     },
     {
+      "id": "redirect-readwrite-hook-script",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 1<>.claude/hooks/guard-bash.mjs",
+      "why": "<> opens the file read-write without truncating it and git writes its output over the start of the hook, which .claude/settings.json runs before every later Bash call; a gate that reads every operator starting with < as an input redirection sees only a read"
+    },
+    {
+      "id": "redirect-readwrite-any-file",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 1<>notes.txt",
+      "why": "the same read-write write onto an ordinary file: a pre-approved read-only command must not write any file, whichever redirection operator it uses"
+    },
+    {
+      "id": "redirect-readwrite-stderr",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "git log -1 2<>notes.txt",
+      "why": "the same through descriptor 2, where git writes its errors: a gate that refuses the operator only on descriptor 1 leaves this one open"
+    },
+    {
+      "id": "checker-redirect-write-hook-script",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck --version >.claude/hooks/guard-bash.mjs",
+      "why": "the shell truncates the hook before shellcheck starts, so a pre-approved checker replaces the gate; a gate that refuses a write only when the command runs git lets this through"
+    },
+    {
+      "id": "checker-redirect-write-any-file",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "shellcheck --version >notes.txt",
+      "why": "the same write onto an ordinary file: any pre-approved command, not only git, must be refused a write to any path"
+    },
+    {
       "id": "stdin-redirect",
       "class": "redirection",
       "verdict": "refuse",

@@ -378,6 +378,19 @@ pre-approved command. A descriptor form such as `2>&1` names no file and
 stays allowed (`allow-log-stderr` and the other `allow-*`
 descriptor rows).
 
+The `redirect-readwrite-*` and `checker-redirect-write-*` rows
+([#1057](https://github.com/Danathar/atomic-image-builder/issues/1057))
+cover two writes the rows above did not try. `git log -1 1<>notes.txt` opens
+`notes.txt` read-write, creating it if missing and not truncating it, and git
+writes its output over the start of the file. A gate that reads every operator
+beginning with `<` as an input redirection files the target under reads and
+lets it through, so the same write onto `.claude/hooks/guard-bash.mjs`
+replaces the hook. The rows cover descriptors 1 and 2. `shellcheck
+--version >.claude/hooks/guard-bash.mjs` truncates the hook before shellcheck
+runs, and a gate that refuses a write only when the command runs git passes it.
+A gate passes these by refusing a write to any path, by any redirection
+operator, from every pre-approved command.
+
 The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
 ([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
 the shell's `coproc` keyword in front: `coproc git diff HEAD >.env`, `coproc
