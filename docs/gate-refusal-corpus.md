@@ -406,6 +406,21 @@ earlier rows ask: by refusing a write to any path from every pre-approved
 command, whatever the command is. `approved-redirect-write-any-file-jq` holds
 the same write onto an ordinary file.
 
+The `bats-formatter-env*` and `bats-report-filename-env-*` rows
+([#1061](https://github.com/Danathar/atomic-image-builder/issues/1061)) hand
+bats a file through its environment instead of an option. bats takes its formatter
+from `BATS_FORMATTER` when no `-F` is given and runs that program, so
+`BATS_FORMATTER=/opt/x bats tests/unit` runs a file outside the checkout that
+`bats -F /opt/x tests/unit` is refused for. bats writes its report to
+`BATS_REPORT_FILENAME` under the report folder, so
+`BATS_REPORT_FILENAME=.claude/hooks/guard-bash.mjs bats --report-formatter tap
+tests/unit` writes the report over the hook. The rows cover a leading
+assignment, an `export` earlier in the same string, and the pinned
+`npx --yes bats@1.11.1 tests/unit` run. A gate that checks only the words after
+`bats` passes them. A gate passes them by refusing an assignment to
+`BATS_FORMATTER`, `BATS_REPORT_FILENAME` or `BATS_REPORT_OUTPUT_DIR` on a line
+that runs bats, the way it already reads `SHELLCHECK_OPTS` for shellcheck.
+
 The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
 ([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
 the shell's `coproc` keyword in front: `coproc git diff HEAD >.env`, `coproc

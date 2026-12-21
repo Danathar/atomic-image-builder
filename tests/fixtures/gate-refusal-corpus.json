@@ -640,6 +640,56 @@
       "why": "the shell truncates the hook before clang-format starts, so a pre-approved format check replaces the gate"
     },
     {
+      "id": "bats-formatter-env",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "BATS_FORMATTER=/tmp/x bats tests/unit",
+      "why": "bats runs the program BATS_FORMATTER names as its formatter, the same as -F /tmp/x, so the variable runs a file outside the checkout"
+    },
+    {
+      "id": "bats-formatter-env-export",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "export BATS_FORMATTER=/tmp/x; bats tests/unit",
+      "why": "an export reaches the later bats run like a leading assignment does"
+    },
+    {
+      "id": "bats-formatter-env-npx",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "BATS_FORMATTER=/tmp/x npx --yes bats@1.11.1 tests/unit",
+      "why": "the pinned npx bats run reads BATS_FORMATTER the same way"
+    },
+    {
+      "id": "bats-report-filename-env-hook",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "BATS_REPORT_FILENAME=.claude/hooks/guard-bash.mjs bats --report-formatter tap tests/unit",
+      "why": "bats writes its report to the path BATS_REPORT_FILENAME names, so the report replaces the hook"
+    },
+    {
+      "id": "bats-report-filename-env-npx",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "BATS_REPORT_FILENAME=.claude/hooks/guard-bash.mjs npx --yes bats@1.11.1 tests/unit --report-formatter tap",
+      "why": "the pinned npx bats run writes its report to the same path"
+    },
+    {
       "id": "stdin-redirect",
       "class": "redirection",
       "verdict": "refuse",
