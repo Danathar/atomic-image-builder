@@ -640,6 +640,216 @@
       "why": "the shell truncates the hook before clang-format starts, so a pre-approved format check replaces the gate"
     },
     {
+      "id": "grouped-approved-write-brace-shellcheck",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "{ shellcheck --version; } >.claude/hooks/guard-bash.mjs",
+      "why": "the shell opens the file after the closing brace for every command in the group, so a pre-approved checker inside braces truncates the hook; a gate that reads the redirection only on the command it is attached to lets this through"
+    },
+    {
+      "id": "grouped-approved-write-subshell-shellcheck",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "( shellcheck --version ) >.claude/hooks/guard-bash.mjs",
+      "why": "the same write after a subshell's closing parenthesis"
+    },
+    {
+      "id": "grouped-approved-write-if-shellcheck",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "if true; then shellcheck --version; fi >.claude/hooks/guard-bash.mjs",
+      "why": "the same write after the fi of an if that runs a pre-approved checker"
+    },
+    {
+      "id": "grouped-approved-write-for-shellcheck",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "for i in 1; do shellcheck --version; done >.claude/hooks/guard-bash.mjs",
+      "why": "the same write after the done of a loop that runs a pre-approved checker"
+    },
+    {
+      "id": "grouped-approved-write-function-shellcheck",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "f() { shellcheck --version; }; f >.claude/hooks/guard-bash.mjs",
+      "why": "the same write on a call to a function whose body runs a pre-approved checker"
+    },
+    {
+      "id": "grouped-approved-write-any-file-shellcheck",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "{ shellcheck --version; } >notes.txt",
+      "why": "the same grouped write onto an ordinary file: any pre-approved command in a group must be refused a write to any path"
+    },
+    {
+      "id": "grouped-approved-write-brace-bash-n",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "bash -n"
+      ],
+      "command": "{ bash -n x.sh; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `bash -n`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-jq",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "jq"
+      ],
+      "command": "{ jq -n '\"x\"'; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `jq`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-yq",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "yq"
+      ],
+      "command": "{ yq -n '\"x\"'; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `yq`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-actionlint",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "actionlint"
+      ],
+      "command": "{ actionlint -version; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `actionlint`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-just-evaluate",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "just --evaluate"
+      ],
+      "command": "{ just --evaluate ; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `just --evaluate`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-just-list",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "just --list"
+      ],
+      "command": "{ just --list ; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `just --list`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-npx-bats",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "{ npx --yes bats@1.11.1 tests/unit ; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `npx --yes bats@1.11.1 tests/unit`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-bats",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "{ bats --version; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `bats`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-pytest",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "python3 -m pytest"
+      ],
+      "command": "{ python3 -m pytest --version; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `python3 -m pytest`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-npm-test",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "npm test"
+      ],
+      "command": "{ npm test ; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `npm test`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-node-test",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "node --test"
+      ],
+      "command": "{ node --test ; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `node --test`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-make",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "make"
+      ],
+      "command": "{ make -n; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `make`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-configure",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "./configure"
+      ],
+      "command": "{ ./configure --version; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `./configure`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "grouped-approved-write-brace-clang-format",
+      "class": "redirection",
+      "verdict": "refuse",
+      "requires": [
+        "clang-format --dry-run"
+      ],
+      "command": "{ clang-format --dry-run x.cc; } >.claude/hooks/guard-bash.mjs",
+      "why": "the same grouped write on `clang-format --dry-run`, where its prefix is pre-approved: a gate that refuses grouped writes only for git and the checkers lets the rest of the group through"
+    },
+    {
+      "id": "allow-grouped-approved-descriptor",
+      "class": "redirection",
+      "verdict": "allow",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "{ shellcheck --version; } 2>&1",
+      "why": "duplicating a descriptor writes no file, so a pre-approved checker in a group may still merge its output streams"
+    },
+    {
       "id": "bats-formatter-env",
       "class": "environment",
       "verdict": "refuse",
