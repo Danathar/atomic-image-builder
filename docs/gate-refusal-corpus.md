@@ -406,8 +406,9 @@ earlier rows ask: by refusing a write to any path from every pre-approved
 command, whatever the command is. `approved-redirect-write-any-file-jq` holds
 the same write onto an ordinary file.
 
-The `grouped-approved-write-*` rows put those writes after a group instead of
-on the command: `{ shellcheck --version; } >.claude/hooks/guard-bash.mjs`, the
+The `grouped-approved-write-*` rows
+([#1066](https://github.com/Danathar/atomic-image-builder/issues/1066))
+put those writes after a group instead of on the command: `{ shellcheck --version; } >.claude/hooks/guard-bash.mjs`, the
 same after a subshell's `)`,
 an `if`'s `fi`, a loop's `done` and a call to a function whose body runs the
 checker, and one brace row for each other prefix above. The shell opens the
