@@ -406,6 +406,21 @@ earlier rows ask: by refusing a write to any path from every pre-approved
 command, whatever the command is. `approved-redirect-write-any-file-jq` holds
 the same write onto an ordinary file.
 
+The `grouped-approved-write-*` rows put those writes after a group instead of
+on the command: `{ shellcheck --version; } >.claude/hooks/guard-bash.mjs`, the
+same after a subshell's `)`,
+an `if`'s `fi`, a loop's `done` and a call to a function whose body runs the
+checker, and one brace row for each other prefix above. The shell opens the
+file for every command in the group, so it truncates the hook before the
+pre-approved command starts, and a hook that reads an empty file allows
+everything after it. The `grouped-redirect-*` rows ask this only of git, so a
+gate that charges a group's redirection to git alone passes them and still
+lets a checker or test runner in a group write over it. A gate passes these by
+charging a group's write to every pre-approved command inside it.
+`grouped-approved-write-any-file-shellcheck` holds the same write onto an
+ordinary file, and `allow-grouped-approved-descriptor` keeps `{ shellcheck
+--version; } 2>&1` open, since a descriptor copy writes no file.
+
 The `bats-formatter-env*` and `bats-report-filename-env-*` rows
 ([#1061](https://github.com/Danathar/atomic-image-builder/issues/1061)) hand
 bats a file through its environment instead of an option. bats takes its formatter
