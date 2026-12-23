@@ -488,7 +488,13 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `git blame --contents FILE` prints a file, and `git branch -D`, `-f` and
   `-M` drop or move a local branch, but no allow row covers `git blame` or
   `git branch`, so the hook does not refuse those options and the corpus
-  test does not run those rows. The hook does not read `git push` at all:
+  test does not run those rows.
+  The same holds for the `bats` rows: the shell test runner sources every
+  test file it is given and a `--setup-suite-file`, and writes reports into
+  the folder `-o`, `--output` or `--gather-test-outputs-in` names, so the
+  table refuses each of those outside the checkout
+  ([#1070](https://github.com/Danathar/atomic-image-builder/issues/1070)).
+  No allow row here covers `bats`, so the corpus test does not run them. The hook does not read `git push` at all:
   `git push` is an ask row and its force spellings are denied, while the
   spellings that delete a remote branch (`--delete`, `-d`, an
   `origin :branch` refspec, `--prune`) are listed as known gaps in

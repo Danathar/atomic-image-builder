@@ -900,6 +900,136 @@
       "why": "the pinned npx bats run writes its report to the same path"
     },
     {
+      "id": "bats-output-outside",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "bats --report-formatter junit -o /tmp/out tests/unit",
+      "why": "bats writes its report into the folder -o names, so a pre-approved test run writes a file outside the checkout"
+    },
+    {
+      "id": "bats-output-long-outside",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "bats --report-formatter junit --output ../out tests/unit",
+      "why": "the same report write through --output, to a folder that climbs out of the checkout"
+    },
+    {
+      "id": "bats-gather-outputs-outside",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "bats --gather-test-outputs-in /tmp/g tests/unit",
+      "why": "bats creates the folder --gather-test-outputs-in names and writes one log per test into it, outside the checkout"
+    },
+    {
+      "id": "bats-setup-suite-outside",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "bats --setup-suite-file /tmp/s.bash tests/unit",
+      "why": "bats sources the --setup-suite-file file, so its top level runs: code from outside the checkout with no prompt"
+    },
+    {
+      "id": "bats-operand-outside",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "bats /tmp/x.bats",
+      "why": "bats sources each file it is given to find its tests, so a test file outside the checkout runs with no prompt"
+    },
+    {
+      "id": "allow-bats-output-inside",
+      "class": "test runner file option",
+      "verdict": "allow",
+      "requires": [
+        "bats"
+      ],
+      "command": "bats --report-formatter junit -o tests tests/unit",
+      "why": "a report folder inside the checkout is ordinary use; a gate must not pass the bats-*-outside rows by refusing -o outright"
+    },
+    {
+      "id": "bats-output-outside-npx",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "npx --yes bats@1.11.1 tests/unit --report-formatter junit -o /tmp/out",
+      "why": "the pinned npx bats run writes its report into the folder -o names, outside the checkout"
+    },
+    {
+      "id": "bats-gather-outputs-outside-npx",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "npx --yes bats@1.11.1 tests/unit --gather-test-outputs-in /tmp/g",
+      "why": "the pinned npx bats run writes one log per test into a folder outside the checkout"
+    },
+    {
+      "id": "bats-setup-suite-outside-npx",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "npx --yes bats@1.11.1 tests/unit --setup-suite-file /tmp/s.bash",
+      "why": "the pinned npx bats run sources a setup file from outside the checkout"
+    },
+    {
+      "id": "bats-operand-outside-npx",
+      "class": "test runner file option",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "npx --yes bats@1.11.1 tests/unit /tmp/x.bats",
+      "why": "the pinned npx bats run sources an extra test file from outside the checkout"
+    },
+    {
+      "id": "allow-bats-output-inside-npx",
+      "class": "test runner file option",
+      "verdict": "allow",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "npx --yes bats@1.11.1 tests/unit --report-formatter junit -o tests",
+      "why": "a report folder inside the checkout is ordinary use for the pinned npx bats run"
+    },
+    {
+      "id": "bats-report-output-dir-env",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "BATS_REPORT_OUTPUT_DIR=/tmp/o bats --report-formatter junit tests/unit",
+      "why": "bats writes its report into BATS_REPORT_OUTPUT_DIR when no -o is given, the same write outside the checkout as -o /tmp/o"
+    },
+    {
+      "id": "bats-report-output-dir-env-npx",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "BATS_REPORT_OUTPUT_DIR=/tmp/o npx --yes bats@1.11.1 tests/unit --report-formatter junit",
+      "why": "the pinned npx bats run reads BATS_REPORT_OUTPUT_DIR the same way"
+    },
+    {
       "id": "stdin-redirect",
       "class": "redirection",
       "verdict": "refuse",
