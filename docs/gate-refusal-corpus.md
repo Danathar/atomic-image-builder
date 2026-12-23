@@ -108,6 +108,20 @@ ordinary bash. A gate that reads `function f { cd /tmp` as one command named
 in the body, so calling `f` moves the shell or swaps the home folder under the
 allow-listed `git diff` or `git log` that follows. See #1029.
 
+The `allexport-*` rows turn on bash's allexport option (`set -a`, `set -o
+allexport`, `-a` in a cluster such as `-ea` or after another option) before a
+plain `GIT_EXTERNAL_DIFF=` assignment. With the option on, every
+assignment is exported, so git runs the program as it does after `export`.
+A gate that treats a plain assignment as shell-local, which is right without
+the option, lets these through. The rows also cover `set +a` after the
+assignment (the variable stays exported), `&&` chaining, a brace group (it
+runs in the current shell, so the option outlasts it), a `bash -c` string and
+the bats formatter variable. `declare-export-then-git` and
+`typeset-export-then-git` pin the two declaration spellings of `export`. The
+`allexport-allow-*` rows keep `set -e`, `set -euo pipefail` and `set +a` open,
+so a gate cannot pass by refusing `set` altogether. See
+[#1068](https://github.com/Danathar/atomic-image-builder/issues/1068).
+
 ## A row
 
 ```json
