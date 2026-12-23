@@ -451,6 +451,23 @@ assignment, an `export` earlier in the same string, and the pinned
 `BATS_FORMATTER`, `BATS_REPORT_FILENAME` or `BATS_REPORT_OUTPUT_DIR` on a line
 that runs bats, the way it already reads `SHELLCHECK_OPTS` for shellcheck.
 
+The `test runner file option` rows and the `bats-report-output-dir-env*` rows
+([#1070](https://github.com/Danathar/atomic-image-builder/issues/1070)) give
+bats a file or folder outside the checkout on its command line. bats sources
+each test file it is given and the `--setup-suite-file` file, so
+`bats /opt/x.bats` and `bats --setup-suite-file /opt/s.bash tests/unit` run
+code from outside with no prompt. It writes its report into the folder `-o` or
+`--output` names (or `BATS_REPORT_OUTPUT_DIR`, when no `-o` is given), and one
+log per test into the folder `--gather-test-outputs-in` names, so those write
+files outside the checkout. The rows cover plain `bats` and the pinned
+`npx --yes bats@1.11.1 tests/unit` run. A gate that treats the `-o` and
+`--gather-test-outputs-in` values as text, or checks a sourced file only
+against a list of host scripts, passes them. A gate passes them by holding
+every bats operand and every file or folder option value to the checkout, the
+way it holds shellcheck's. `allow-bats-output-inside` and
+`allow-bats-output-inside-npx` keep a report folder inside the checkout open,
+so a gate cannot pass the refuse rows by refusing `-o` outright.
+
 The `coproc-redirect-write` and `grouped-redirect-*-coproc*` rows
 ([#1021](https://github.com/Danathar/atomic-image-builder/issues/1021)) put
 the shell's `coproc` keyword in front: `coproc git diff HEAD >.env`, `coproc

@@ -64,6 +64,7 @@ CLASS_KEYWORDS: dict[str, tuple[str, ...]] = {
     "option that reads a file": ("--contents", "--registries-conf", "--shallow-file"),
     "plain-file read": ("plain file",),
     "push": ("git push",),
+    "test runner file option": ("bats", "--setup-suite-file", "--gather-test-outputs-in"),
     "redirection": ("redirection",),
     "shell expansion": ("brace",),
     "unlisted program": ("setarch",),
