@@ -11,7 +11,6 @@
   ],
   "ceilings": {
     ".claude/hooks/gate_git_diff.py": 27,
-    "atomic_image_builder.py": 18,
-    "variant_boot_test.py": 7
+    "atomic_image_builder.py": 18
   }
 }
