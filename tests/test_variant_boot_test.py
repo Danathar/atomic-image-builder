@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +15,7 @@ from atomic_image_builder import (
     BASE_IMAGES,
     BLUEBUILD_TEMPLATE_DIR,
     CONTAINERFILE_TEMPLATE_DIR,
+    CommandError,
 )
 from variant_boot_test import (
     ALLOWED_FAILED_UNITS,
@@ -28,6 +31,7 @@ from variant_boot_test import (
     SCHEDULE_OFFSET,
     WORST_CASE_SLOT_SECONDS,
     Boot,
+    HeadlessGum,
     Result,
     Slot,
     StageFailure,
@@ -205,6 +209,43 @@ class GenerateTests(unittest.TestCase):
             with self.assertRaises(StageFailure) as caught:
                 generate(Slot(base_by_key("bluefin"), BLUEBUILD), Path(tmp) / "project")
         self.assertEqual(caught.exception.stage, "generate")
+
+    def test_a_tool_error_is_reported_as_the_generate_stage_with_its_message(self) -> None:
+        # The tool refuses bad input with CommandError. That has to surface as
+        # a generate failure naming the tool's reason, not as a crash the
+        # workflow would file under runner setup.
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "variant_boot_test.App.write_local_build_context", side_effect=CommandError("template snapshot is missing")
+        ):
+            with self.assertRaises(StageFailure) as caught:
+                generate(Slot(base_by_key("sway-atomic"), CONTAINERFILE), Path(tmp) / "project")
+        self.assertEqual(caught.exception.stage, "generate")
+        self.assertIn("template snapshot is missing", str(caught.exception))
+        self.assertIsInstance(caught.exception.__cause__, CommandError)
+
+
+class HeadlessGumTests(unittest.TestCase):
+    # CI has neither the gum binary nor a terminal, so the boot test swaps in
+    # this class. If a step's output stopped reaching the job log, a failed
+    # render would leave nothing to read.
+    def test_messages_go_to_stderr(self) -> None:
+        err = StringIO()
+        with redirect_stderr(err):
+            HeadlessGum().log("error", "bluebuild failed")
+            HeadlessGum().hint("see the recipe")
+        self.assertEqual(err.getvalue(), "error: bluebuild failed\nsee the recipe\n")
+
+    def test_a_spinner_step_runs_as_a_plain_subprocess_and_returns_its_result(self) -> None:
+        err = StringIO()
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(err):
+            result = HeadlessGum().spinner_result(
+                "Rendering", ["sh", "-c", "pwd; echo oops >&2; exit 3"], cwd=Path(tmp)
+            )
+            cwd = Path(tmp).resolve()
+        self.assertEqual(err.getvalue(), "Rendering\n")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(Path(result.stdout.strip()).resolve(), cwd)
+        self.assertEqual(result.stderr, "oops\n")
 
 
 class BuildTests(unittest.TestCase):
@@ -831,6 +872,16 @@ class IssueTests(unittest.TestCase):
             result.upstream_failed_units = upstream
             with self.subTest(upstream=upstream):
                 self.assertIn(f"Failed units in the unmodified base, booted the same way: {shown}\n", render_issue_body(result, run_url=None))
+
+    def test_the_body_folds_the_log_tail_into_a_details_block(self) -> None:
+        result = self.failed()
+        self.assertNotIn("Last lines of the log", render_issue_body(result, run_url=None))
+        result.log_tail = "Error: No match for argument: tmux"
+        body = render_issue_body(result, run_url=None)
+        self.assertIn(
+            "<details><summary>Last lines of the log</summary>\n\n```text\nError: No match for argument: tmux\n```\n\n</details>",
+            body,
+        )
 
     def test_an_unreadable_issue_list_stops_the_report_instead_of_filing_again(self) -> None:
         # Reading a gh hiccup as "no issue yet" would open a second issue for
