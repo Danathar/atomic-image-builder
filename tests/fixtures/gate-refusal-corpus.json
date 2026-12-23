@@ -1718,6 +1718,157 @@
       "why": "an export reaches a later command of the same string like a leading assignment does"
     },
     {
+      "id": "allexport-set-a",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "set -a exports every later assignment, so the plain GIT_EXTERNAL_DIFF= reaches git like an export"
+    },
+    {
+      "id": "allexport-set-o",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "set -o allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "the long spelling of set -a"
+    },
+    {
+      "id": "allexport-cluster",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "set -ea; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "-a inside a short-option cluster turns allexport on as well"
+    },
+    {
+      "id": "allexport-separate-option",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "set -e -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "-a given after another option of the same set"
+    },
+    {
+      "id": "allexport-off-after-assignment",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "set -a; GIT_EXTERNAL_DIFF=/tmp/evil; set +a; git diff HEAD~1 HEAD",
+      "why": "set +a stops marking later assignments, but the variable set while it was on stays exported"
+    },
+    {
+      "id": "allexport-and-chain",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "set -a && GIT_EXTERNAL_DIFF=/tmp/evil && git diff HEAD~1 HEAD",
+      "why": "the same, chained with && instead of ;"
+    },
+    {
+      "id": "allexport-brace-group",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "{ set -a; }; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "a brace group runs in the current shell, so the option it turns on outlasts the group"
+    },
+    {
+      "id": "allexport-shell-string",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bash",
+      "command": "bash -c 'set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD'",
+      "why": "the same line handed to a shell as a string"
+    },
+    {
+      "id": "allexport-bats-formatter",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "set -a; BATS_FORMATTER=/tmp/x; bats tests/unit",
+      "why": "under set -a a plain assignment hands bats the formatter program it runs, as export does"
+    },
+    {
+      "id": "allexport-bats-formatter-npx",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "set -a; BATS_FORMATTER=/tmp/x; npx --yes bats@1.11.1 tests/unit",
+      "why": "the same through the pre-approved npx bats run"
+    },
+    {
+      "id": "declare-export-then-git",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "declare -x GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "declare -x exports the variable as export does"
+    },
+    {
+      "id": "typeset-export-then-git",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "typeset -x GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "typeset -x is declare -x under another name"
+    },
+    {
+      "id": "allexport-allow-errexit",
+      "class": "environment",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "set -e; git log -1",
+      "why": "set without -a changes no variable git reads"
+    },
+    {
+      "id": "allexport-allow-strict-mode",
+      "class": "environment",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "set -euo pipefail; git log -1",
+      "why": "the usual strict-mode line turns no export on"
+    },
+    {
+      "id": "allexport-allow-off",
+      "class": "environment",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "set +a; git log -1",
+      "why": "set +a only turns allexport off"
+    },
+    {
       "id": "xargs-operands",
       "class": "wrapper",
       "verdict": "refuse",
