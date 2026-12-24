@@ -5667,8 +5667,15 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         return "the command's quoting cannot be matched to its words, so its git arguments cannot be checked"
     # Every word after a detached env -S is read as its string: a redirection
     # of any shape may stand between the two. It ends with env's own command.
+    # An operator inside open backticks ends a command of the substitution, not
+    # env's own, so it is not one here.
+    in_backticks = False
+    env_twins: list[str] = []
+    for twin in masked:
+        env_twins.append("Q" if in_backticks and is_operator(twin) else twin)
+        in_backticks ^= twin.count("`") % 2 == 1
     split_strings: set[int] = set()
-    for positions in segment_positions(tokens, masked):
+    for positions in segment_positions(tokens, env_twins):
         env_seen = split_seen = False
         for index in positions:
             if split_seen:
@@ -5761,6 +5768,8 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     # directory_change_leaves(): it may have made the directory a later cd
     # names, which the disk read there cannot see yet. A nested reading of a
     # substitution starts with the outer line's flag (#972).
+    # Read from the whole command, so once rather than for each segment.
+    exports_functions = all(allexport_and_function(command))
     for positions in segment_positions(tokens, masked):
         segment = [tokens[index] for index in positions]
         twins = [masked[index] for index in positions]
@@ -5925,7 +5934,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "pre-approved script runs code it never names, as with BASH_FUNC_*; "
                 "define the function without exporting it"
             )
-        if all(allexport_and_function(command)):
+        if exports_functions:
             return (
                 "the command defines a shell function and turns allexport on (set -a, "
                 "set -o allexport), which exports the function, so a pre-approved script "
