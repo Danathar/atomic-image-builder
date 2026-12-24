@@ -3435,6 +3435,28 @@ def builtin_assigned_environment(words: list[str]) -> tuple[str, str, str] | Non
     return None
 
 
+def exported_function(words: list[str]) -> str | None:
+    """The builtin in this segment that exports a function (`export -f`,
+    `declare -fx`, `typeset -fx`), or None.
+
+    The letters may be split over several option words. `export -fn` takes
+    the export away and is left alone.
+    """
+    words = [bare(word) for word in words]
+    if not words or words[0] not in EXPORT_FAMILY:
+        return None
+    letters: set[str] = set()
+    for word in words[1:]:
+        if word == "--" or not word.startswith("-"):
+            break
+        letters.update(word[1:])
+    if words[0] == "export":
+        exports = "f" in letters and "n" not in letters
+    else:
+        exports = {"f", "x"} <= letters
+    return words[0] if exports else None
+
+
 def evaluated_commands(
     words: list[str], depth: int = 0
 ) -> Iterator[tuple[str, list[str], list[str], list[Invocation]]]:
@@ -3513,6 +3535,20 @@ def later_text_refusal(text: str, tokens: list[str], masked: list[str]) -> str |
     defaulted = default_named_environment(text)
     if defaulted is not None:
         return default_refusal(*defaulted)
+    return backtick_refusal(text)
+
+
+def backtick_refusal(command: str) -> str | None:
+    """later_text_refusal() for the text of each live backtick substitution,
+    where `\\${NAME:=value}` is a live expansion (see nested_quoting())."""
+    for body in nested_quoting(command)[1]:
+        spend()
+        scope = text_scope(body)
+        # A text that does not split into words is still read as text.
+        tokens, masked = (scope[0], scope[1]) if scope else ([], [])
+        reason = later_text_refusal(body, tokens, masked)
+        if reason is not None:
+            return reason
     return None
 
 
@@ -3602,6 +3638,74 @@ def closing_index(text: str, start: int, opening: str, closing: str) -> int:
     return len(text)
 
 
+def nested_quoting(command: str) -> tuple[set[int], list[str]]:
+    r"""The live `$` positions and the backtick texts, with the quoting of
+    each `${...}` and `$(...)` level read on its own.
+
+    mask_quotes() keeps one quote state, so in `"${x:-"'"${y:=z}"'"}"` it
+    takes the `'` for the start of a single-quoted region, where bash reads
+    it inside an inner pair of double quotes and expands `${y:=z}`. A `'` in
+    a `${...}` that double quotes enclose is read as plain text, which can
+    only over-refuse for the operators where bash does pair it.
+
+    A backtick text ends at the first unescaped backtick, and bash drops the
+    backslash of a `\$`, a `\``, a `\\` and, inside double quotes, a
+    `\"` before it runs it, so each is returned as bash runs it.
+    """
+    live: set[int] = set()
+    bodies: list[str] = []
+    # One (closing mark, `'` is plain text) pair for each open level.
+    levels: list[tuple[str, bool]] = []
+    index = 0
+    while index < len(command):
+        closer, plain = levels[-1] if levels else ("", False)
+        char = command[index]
+        following = command[index + 1 : index + 2]
+        if closer == "'":
+            if char == "'":
+                levels.pop()
+        elif char == "\\":
+            index += 1
+        elif closer == "$'":
+            if char == "'":
+                levels.pop()
+        elif char == "`":
+            end = index + 1
+            while end < len(command) and command[end] != "`":
+                end += 2 if command[end] == "\\" else 1
+            escaped = r'\\([$`\\"])' if plain else r"\\([$`\\])"
+            bodies.append(re.sub(escaped, r"\1", command[index + 1 : end]))
+            index = end
+        elif char == "$" and following in ("{", "("):
+            live.add(index)
+            levels.append(("}", plain) if following == "{" else (")", False))
+            index += 1
+        elif char == "$" and following == "'" and not plain:
+            levels.append(("$'", False))
+            index += 1
+        elif char == "$":
+            live.add(index)
+        elif char == '"':
+            if closer == '"':
+                levels.pop()
+            else:
+                levels.append(('"', True))
+        elif char == "'" and not plain:
+            levels.append(("'", False))
+        elif char == "(" and closer == ")":
+            levels.append((")", False))
+        elif char == closer:
+            levels.pop()
+        index += 1
+    return live, bodies
+
+
+def live_dollars(command: str) -> set[int]:
+    """The positions of each `$` that either quote reading takes as live."""
+    masked = mask_quotes(command)
+    return {index for index, char in enumerate(masked) if char == "$"} | nested_quoting(command)[0]
+
+
 def arithmetic_operands(command: str) -> Iterator[str]:
     """The text bash reads as arithmetic in the command's expansions and
     array subscripts (#977), and in the legacy `$[ ... ]` expansion (#984).
@@ -3621,9 +3725,10 @@ def arithmetic_operands(command: str) -> Iterator[str]:
     when none does.
     """
     masked = mask_quotes(command)
+    live = live_dollars(command)
     for opening in re.finditer(r"\$\{", command):
         spend()
-        if masked[opening.start()] != "$":
+        if opening.start() not in live:
             continue
         end = closing_index(command, opening.start(), "{", "}")
         inner = command[opening.end() : end]
@@ -3639,7 +3744,7 @@ def arithmetic_operands(command: str) -> Iterator[str]:
             yield rest[1:]
     for opening in re.finditer(r"\$\[", command):
         spend()
-        if masked[opening.start()] != "$":
+        if opening.start() not in live:
             continue
         end = closing_index(command, opening.start(), "[", "]")
         yield command[opening.end() : end]
@@ -3705,11 +3810,11 @@ def default_named_environment(command: str) -> tuple[str, str] | None:
     an element (`${PATH[0]:=x}`) assigns its array. `${name:-value}`,
     `${name:+value}`, `${name:?value}` and `${name/=/x}` only read the name.
     """
-    masked = mask_quotes(command)
+    live = live_dollars(command)
     names: list[str] = []
     for opening in DEFAULTED_NAME.finditer(command):
         spend()
-        if masked[opening.start()] != "$":
+        if opening.start() not in live:
             continue
         end = opening.end()
         if command.startswith("[", end):
@@ -5455,7 +5560,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         # The masked copy split differently, so which tokens are separators
         # cannot be told; refused rather than guessed at.
         return "the command's quoting cannot be matched to its words, so its git arguments cannot be checked"
-    env_seen = split_next = False
+    env_seen = split_seen = False
     for token, twin in zip(tokens, masked, strict=True):
         # Read before the segments are walked, because the word need not be
         # in a segment that names a gated command at all: an `export` in an
@@ -5488,8 +5593,10 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "word.split() does not split there. Write the assignment and the command "
                 "as separate words instead of inside a split string with an escape in it"
             )
-        assigned = assigned_environment(token, split=split_next)
-        split_next = env_seen and env_split_string_detached(bare(token))
+        # Every word after a detached env -S is read as its string: a
+        # redirection of any shape may stand between the two.
+        assigned = assigned_environment(token, split=split_seen)
+        split_seen = split_seen or (env_seen and env_split_string_detached(bare(token)))
         env_seen = env_seen or wrapper_basename(token) == "env"
         if assigned is not None:
             name, reach = assigned
@@ -5526,6 +5633,9 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     defaulted = default_named_environment(command)
     if defaulted is not None:
         return default_refusal(*defaulted)
+    backticked = backtick_refusal(command)
+    if backticked is not None:
+        return backticked
     # Nested scans must retain the outer shell's possible CDPATH setting.
     cdpath = cdpath or "CDPATH" in command or "CDPATH" in os.environ
     left: str | None = None
@@ -5561,8 +5671,13 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             # with a backslash in it, refuse for a reach it never has.
             for index, word in enumerate(segment[1:], start=1):
                 if env_split_string_detached(bare(word)) and index + 1 < len(segment):
-                    following = segment[index + 1]
-                    if "\\" in bare(following):
+                    # With a redirection in between, which later word is the
+                    # string is not worked out: each of them is read.
+                    rest = segment[index + 1 :]
+                    if not any(REDIRECTION.match(twin) for twin in twins[index + 1 :]):
+                        rest = rest[:1]
+                    following = next((each for each in rest if "\\" in bare(each)), None)
+                    if following is not None:
                         return (
                             f"{following} is the word right after a detached env "
                             "-S/--split-string and carries a backslash escape -- "
@@ -5641,9 +5756,12 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 return later
             named_tokens.extend(inner_tokens)
             ran.extend(inner)
+        # What a trap action runs, kept apart from `ran`: it runs later, so
+        # a cd in it does not move the commands after the trap.
+        trap_ran: list[Invocation] = []
         for invocation_run in ran:
             trapped = trapped_commands(builtin_words(invocation_run))
-            for text, inner_tokens, inner_masked, _ in trapped:
+            for text, inner_tokens, inner_masked, inner in trapped:
                 if len(inner_tokens) != len(inner_masked):
                     return (
                         "the quoting in a trap action cannot be matched to its words, so "
@@ -5652,6 +5770,8 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 later = later_text_refusal(text, inner_tokens, inner_masked)
                 if later is not None:
                     return later
+                named_tokens.extend(inner_tokens)
+                trap_ran.extend(inner)
         # A cd or pushd in the text an eval runs moves this shell as a typed
         # one does, so it leaves the checkout for the commands after it too.
         # The commands in that text run one after another, so each is read with
@@ -5672,7 +5792,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 for word, twin in [*inner.assigned, *zip(inner.words, inner.twins)]
             ):
                 inner_changed = True
-        removed = next(filter(None, map(removed_settings_environment, ran)), None)
+        removed = next(filter(None, map(removed_settings_environment, [*ran, *trap_ran])), None)
         if removed is not None:
             return (
                 f"`{removed}` takes git's settings environment ({SETTINGS_ENVIRONMENT}) "
@@ -5686,7 +5806,15 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "eval runs too -- since the Bash tool's shell outlives one call; run the "
                 "command without clearing them"
             )
-        builtins = [builtin_words(each) for each in ran]
+        builtins = [builtin_words(each) for each in [*ran, *trap_ran]]
+        exporter = next(filter(None, map(exported_function, builtins)), None)
+        if exporter is not None:
+            return (
+                f"`{exporter}` exports a shell function, and every bash script started "
+                "after it takes the function in place of the command of that name, so a "
+                "pre-approved script runs code it never names, as with BASH_FUNC_*; "
+                "define the function without exporting it"
+            )
         builtin_assigned = next(filter(None, map(builtin_assigned_environment, builtins)), None)
         if builtin_assigned is not None:
             program, name, reach = builtin_assigned
