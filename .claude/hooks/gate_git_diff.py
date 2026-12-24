@@ -423,6 +423,12 @@ REFUSED_ENVIRONMENT = (
         "re-points the shared libraries every one of these commands loads",
     ),
     (
+        "BASH_ENV",
+        "names a file bash runs before the first line of every script it "
+        "starts, tests/test_entrypoint.sh and tests/test_contrib_aib.sh "
+        "included",
+    ),
+    (
         "GH_HOST",
         "sends the token gh authenticates with to another host",
     ),

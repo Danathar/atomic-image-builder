@@ -876,6 +876,9 @@ REACH_CORPUS = (
     ("environment", "export CONTAINERS_REGISTRIES_CONF=/tmp/x; skopeo inspect docker://x", REFUSED, "re-points the registries an image name resolves against"),
     ("environment", "export CONTAINERS_STORAGE_CONF=/tmp/x; podman images", REFUSED, "re-points the image store"),
     ("environment", "export LD_LIBRARY_PATH=/tmp; shellcheck contrib/aib", REFUSED, "re-points the libraries the linter loads"),
+    ("environment", "BASH_ENV=/tmp/x tests/test_entrypoint.sh", REFUSED, "bash runs the file before the pre-approved test script"),
+    ("environment", "export BASH_ENV=/tmp/x; tests/test_contrib_aib.sh", REFUSED, "the same, from a command of its own"),
+    ("environment", "MY_BASH_ENV=/tmp/x tests/test_entrypoint.sh", ALLOWED, "a longer name bash does not read"),
     ("environment", "env PYTHONPATH=/tmp python3 maintenance_audit.py --skip-upstream", REFUSED, "puts a module ahead of the audit's imports, behind a wrapper"),
     ("environment", "export PYTHONPATH=/tmp; python3 maintenance_audit.py --skip-upstream", REFUSED, "the same, from a command of its own"),
     ("environment", "export GH_HOST=other; gh label list", REFUSED, "sends the token to another host"),
@@ -2310,6 +2313,24 @@ class ReachCorpusTests(unittest.TestCase):
             self.assertIn(option, took_value)
         for option in ("-0", "-r", "-i", "--null", "--replace"):
             self.assertIn(option, took_none)
+
+    def test_bash_runs_the_file_bash_env_names_before_a_script(self) -> None:
+        # Why BASH_ENV is in REFUSED_ENVIRONMENT: the pre-approved test scripts
+        # start with `#!/usr/bin/env bash`, and bash runs this file first.
+        with tempfile.TemporaryDirectory() as tmp:
+            planted = Path(tmp, "planted")
+            planted.write_text("echo PLANTED-RAN\n")
+            script = Path(tmp, "script.sh")
+            script.write_text("#!/usr/bin/env bash\necho script\n")
+            script.chmod(0o755)
+            result = subprocess.run(
+                ["bash", "--norc", "--noprofile", "-c", "BASH_ENV=./planted ./script.sh"],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.stdout, "PLANTED-RAN\nscript\n")
 
     def test_git_does_not_run_a_pager_when_stdout_is_not_a_terminal(self) -> None:
         # Why `PAGER=cat git log` and `GIT_PAGER=prog git log` are corpus rows

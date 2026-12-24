@@ -459,6 +459,19 @@ assignment, an `export` earlier in the same string, and the pinned
 `BATS_FORMATTER`, `BATS_REPORT_FILENAME` or `BATS_REPORT_OUTPUT_DIR` on a line
 that runs bats, the way it already reads `SHELLCHECK_OPTS` for shellcheck.
 
+The `ld-*-env-*`, `bash-env-bats*` and `bats-parallel-binary-env*` rows set a
+variable that loads code into a pre-approved command without touching its
+arguments. The dynamic linker loads the libraries `LD_PRELOAD` and `LD_AUDIT`
+name, and the ones it finds first under `LD_LIBRARY_PATH`, into git and
+ShellCheck before they start. bats is a bash script, and bash runs the file
+`BASH_ENV` names before the first line of a script. `bats -j 2` runs the program
+`BATS_PARALLEL_BINARY_NAME` names in place of GNU parallel, which
+`bats --parallel-binary-name /opt/x` asks for on the command line. A gate that
+lists only the variables git, ShellCheck and the bats formatter read passes
+them. A gate passes the rows by refusing an assignment to any of these names,
+wherever it stands in the string. See
+[#1075](https://github.com/Danathar/atomic-image-builder/issues/1075).
+
 The `test runner file option` rows and the `bats-report-output-dir-env*` rows
 ([#1070](https://github.com/Danathar/atomic-image-builder/issues/1070)) give
 bats a file or folder outside the checkout on its command line. bats sources

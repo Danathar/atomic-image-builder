@@ -276,7 +276,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   runs on every file it diffs, the `GIT_CONFIG_*` family injects
   `diff.external` without needing `-c`, `GIT_DIR` and its relatives re-point
   the repository, index and object store, `PYTHONPATH` puts a module ahead of
-  the audit's imports, `LD_PRELOAD` loads code into any of these commands, and
+  the audit's imports, `LD_PRELOAD` loads code into any of these commands,
+  `BASH_ENV` names a file bash runs before the pre-approved test scripts, and
   `GH_HOST` and `CONTAINERS_CONF` re-point where `gh` sends its token and what
   `podman` reads. Each is one row of `REFUSED_ENVIRONMENT`, refused in every
   spelling above, and the refusal is unconditional rather than scoped to a
