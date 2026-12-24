@@ -1929,6 +1929,91 @@
       "why": "the same line handed to a shell as a string"
     },
     {
+      "id": "allexport-shopt-o",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "shopt -so allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "shopt -o sets any set -o option, so shopt -so allexport turns allexport on with no set word"
+    },
+    {
+      "id": "allexport-shopt-separate-options",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "shopt -s -o allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "the same with -s and -o given as two words"
+    },
+    {
+      "id": "allexport-shopt-cluster-order",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "shopt -os allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD",
+      "why": "the same with the cluster written -os"
+    },
+    {
+      "id": "allexport-shell-option",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bash",
+      "command": "bash -a -c 'GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD'",
+      "why": "bash -a starts the child shell with allexport on, so the string itself holds no set"
+    },
+    {
+      "id": "allexport-shell-option-cluster",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bash",
+      "command": "bash -ac 'GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD'",
+      "why": "-a clustered with -c on the shell's own command line"
+    },
+    {
+      "id": "allexport-shell-long-option",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bash",
+      "command": "bash -o allexport -c 'GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD'",
+      "why": "the long spelling of bash -a"
+    },
+    {
+      "id": "allexport-sh-option",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "sh",
+      "command": "sh -a -c 'GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD'",
+      "why": "sh takes -a the same way"
+    },
+    {
+      "id": "allexport-shell-string-shopt",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bash",
+      "command": "bash -c 'shopt -so allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD'",
+      "why": "shopt -o allexport inside a string handed to a shell"
+    },
+    {
       "id": "allexport-bats-formatter",
       "class": "environment",
       "verdict": "refuse",
@@ -1997,6 +2082,27 @@
       ],
       "command": "set +a; git log -1",
       "why": "set +a only turns allexport off"
+    },
+    {
+      "id": "allexport-allow-shopt-other",
+      "class": "environment",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "shopt -s extglob; git log -1",
+      "why": "shopt with an option other than allexport changes no variable git reads"
+    },
+    {
+      "id": "allexport-allow-shell-errexit",
+      "class": "environment",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "bash",
+      "command": "bash -e -c 'git log -1'",
+      "why": "a child shell started with -e only stops on the first error"
     },
     {
       "id": "xargs-operands",
