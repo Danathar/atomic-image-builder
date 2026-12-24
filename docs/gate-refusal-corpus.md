@@ -469,7 +469,8 @@ ShellCheck before they start. bats is a bash script, and bash runs the file
 `bats --parallel-binary-name /opt/x` asks for on the command line. A gate that
 lists only the variables git, ShellCheck and the bats formatter read passes
 them. A gate passes the rows by refusing an assignment to any of these names,
-wherever it stands in the string.
+wherever it stands in the string. See
+[#1075](https://github.com/Danathar/atomic-image-builder/issues/1075).
 
 The `test runner file option` rows and the `bats-report-output-dir-env*` rows
 ([#1070](https://github.com/Danathar/atomic-image-builder/issues/1070)) give
