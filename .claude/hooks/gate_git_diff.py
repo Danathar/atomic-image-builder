@@ -999,6 +999,13 @@ XARGS_PLAIN_LONG = (
 # runtime_assignment() cannot make by content alone: see there.
 EXPORT_FAMILY = frozenset({"export", "declare", "typeset", "readonly"})
 
+# The builtins read for an exported function or a brace list: `local` declares
+# as `declare` does.
+DECLARING_BUILTINS = EXPORT_FAMILY | {"local"}
+
+# A `${...}` with no brace inside, whose braces open no brace list.
+PARAMETER_BRACES = re.compile(r"\$\{[^{}]*\}")
+
 # ShellCheck's options that take their value as the *next* word, in both
 # spellings. The attached forms (`-sbash`, `--shell=bash`) need no entry:
 # each is one dash-prefixed word and the operand scan steps over it with the
@@ -3439,14 +3446,17 @@ def exported_function(words: list[str]) -> str | None:
     """The builtin in this segment that exports a function (`export -f`,
     `declare -fx`, `typeset -fx`), or None.
 
-    The letters may be split over several option words. `export -fn` takes
-    the export away and is left alone.
+    The letters may be split over several option words, with `+` options
+    among them (`declare +i -fx`), and `local -fx` does it inside a function.
+    `export -fn` takes the export away and is left alone.
     """
     words = [bare(word) for word in words]
-    if not words or words[0] not in EXPORT_FAMILY:
+    if not words or words[0] not in DECLARING_BUILTINS:
         return None
     letters: set[str] = set()
     for word in words[1:]:
+        if word.startswith("+"):
+            continue
         if word == "--" or not word.startswith("-"):
             break
         letters.update(word[1:])
@@ -3455,6 +3465,101 @@ def exported_function(words: list[str]) -> str | None:
     else:
         exports = {"f", "x"} <= letters
     return words[0] if exports else None
+
+
+def brace_declared_word(invocation: Invocation) -> tuple[str, str] | None:
+    """(builtin, word) when an export-family builtin is given a brace list bash
+    expands, or None.
+
+    `export {BASH_ENV,X}=/tmp/x` sets both names and `export {-f,echo}` exports
+    a function, and neither word reads as either. The twin is searched, so a
+    quoted brace is left alone, and a `${NAME}` is taken out first.
+    """
+    words = builtin_words(invocation)
+    if not words or bare(words[0]) not in DECLARING_BUILTINS:
+        return None
+    twins = invocation.twins[len(invocation.words) - len(words) :]
+    for word, twin in zip(words[1:], twins[1:]):
+        if EXPANDING_BRACE.search(PARAMETER_BRACES.sub("$", twin)):
+            return bare(words[0]), word
+    return None
+
+
+def shell_options(words: list[str]) -> tuple[bool, str | None]:
+    """(allexport turned on, the `-c` string) of the words after `set` or a
+    shell's name."""
+    allexport = command = False
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word in ("-", "--"):
+            break
+        if word.startswith("--"):
+            continue
+        if not word.startswith(("-", "+")):
+            index -= 1
+            break
+        on = word.startswith("-")
+        allexport = allexport or (on and "a" in word[1:])
+        command = command or (on and "c" in word[1:])
+        if "o" in word[1:]:
+            allexport = allexport or (on and words[index : index + 1] == ["allexport"])
+            index += 1
+    return allexport, words[index] if command and index < len(words) else None
+
+
+def allexport_and_function(text: str, depth: int = 0) -> tuple[bool, bool]:
+    """(turns allexport on, defines a function) for a command text, the texts
+    its `eval`, `trap` and `shell -c` run included.
+
+    With allexport on, bash exports every function it defines. The two are not
+    ordered against each other, which can only over-refuse.
+    """
+    scope = text_scope(text)
+    if scope is None or depth > EVAL_DEPTH_LIMIT:
+        return False, False
+    tokens, masked, raws = scope
+    allexport = False
+    defines = any(
+        masked[index] == "("
+        and masked[index + 1] == ")"
+        and not tokens[index - 1].endswith(("=", "$", "<", ">"))
+        for index in range(1, len(tokens) - 1)
+    ) or any(
+        raw == "function"
+        and (index == 0 or is_operator(masked[index - 1]) or raws[index - 1] in LEADING_RESERVED_WORDS)
+        for index, raw in enumerate(raws)
+    )
+    for positions in segment_positions(tokens, masked):
+        spend()
+        invocation = command_words(
+            [tokens[i] for i in positions],
+            [masked[i] for i in positions],
+            [raws[i] for i in positions],
+        )
+        words = [bare(word) for word in builtin_words(invocation)]
+        if not words:
+            continue
+        program = words[0].rsplit("/", 1)[-1]
+        inner = None
+        if program == "set":
+            allexport = allexport or shell_options(words[1:])[0]
+        elif program == "shopt":
+            letters = "".join(word[1:] for word in words[1:] if word.startswith("-"))
+            allexport = allexport or ({"s", "o"} <= set(letters) and "allexport" in words)
+        elif program in ("bash", "sh"):
+            on, inner = shell_options(words[1:])
+            allexport = allexport or on
+        elif program == "eval":
+            inner = " ".join(words[2:] if words[1:2] == ["--"] else words[1:])
+        else:
+            inner = trap_text(words)
+        if inner is not None:
+            inner_allexport, inner_defines = allexport_and_function(inner, depth + 1)
+            allexport = allexport or inner_allexport
+            defines = defines or inner_defines
+    return allexport, defines
 
 
 def evaluated_commands(
@@ -5560,8 +5665,17 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         # The masked copy split differently, so which tokens are separators
         # cannot be told; refused rather than guessed at.
         return "the command's quoting cannot be matched to its words, so its git arguments cannot be checked"
-    env_seen = split_seen = False
-    for token, twin in zip(tokens, masked, strict=True):
+    # Every word after a detached env -S is read as its string: a redirection
+    # of any shape may stand between the two. It ends with env's own command.
+    split_strings: set[int] = set()
+    for positions in segment_positions(tokens, masked):
+        env_seen = split_seen = False
+        for index in positions:
+            if split_seen:
+                split_strings.add(index)
+            split_seen = split_seen or (env_seen and env_split_string_detached(bare(tokens[index])))
+            env_seen = env_seen or wrapper_basename(tokens[index]) == "env"
+    for index, (token, twin) in enumerate(zip(tokens, masked, strict=True)):
         # Read before the segments are walked, because the word need not be
         # in a segment that names a gated command at all: an `export` in an
         # earlier segment reaches the later shellcheck just as a leading
@@ -5593,11 +5707,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "word.split() does not split there. Write the assignment and the command "
                 "as separate words instead of inside a split string with an escape in it"
             )
-        # Every word after a detached env -S is read as its string: a
-        # redirection of any shape may stand between the two.
-        assigned = assigned_environment(token, split=split_seen)
-        split_seen = split_seen or (env_seen and env_split_string_detached(bare(token)))
-        env_seen = env_seen or wrapper_basename(token) == "env"
+        assigned = assigned_environment(token, split=index in split_strings)
         if assigned is not None:
             name, reach = assigned
             return (
@@ -5814,6 +5924,21 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "after it takes the function in place of the command of that name, so a "
                 "pre-approved script runs code it never names, as with BASH_FUNC_*; "
                 "define the function without exporting it"
+            )
+        if all(allexport_and_function(command)):
+            return (
+                "the command defines a shell function and turns allexport on (set -a, "
+                "set -o allexport), which exports the function, so a pre-approved script "
+                "started afterwards runs it in place of the command of that name; drop "
+                "one of the two"
+            )
+        braced = next(filter(None, map(brace_declared_word, [*ran, *trap_ran])), None)
+        if braced is not None:
+            declarer, word = braced
+            return (
+                f"`{declarer}` is given {word}, a brace list bash expands before the "
+                "builtin reads it, so the names and options it passes, a refused variable "
+                "or -f among them, cannot be checked; write each word out"
             )
         builtin_assigned = next(filter(None, map(builtin_assigned_environment, builtins)), None)
         if builtin_assigned is not None:

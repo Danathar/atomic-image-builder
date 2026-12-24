@@ -446,8 +446,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   quotes and in the text an `eval` or a `trap` action runs too;
   `${HOME:-value}` only reads
   the name and is not refused. Exporting a shell function (`export -f`,
-  `declare -fx`, `typeset -fx`) is refused too, since a script started
-  afterwards runs it in place of the command of that name
+  `declare -fx`, `typeset -fx`, `local -fx`) is refused too, since a script
+  started afterwards runs it in place of the command of that name. So is a
+  function definition in a command that turns allexport on (`set -a`), and a
+  brace list given to one of those builtins (`export {BASH_ENV,X}=...`).
+  Allexport turned on by an earlier Bash call is not seen
   ([#1078](https://github.com/Danathar/atomic-image-builder/issues/1078)).
   A descriptor-variable redirection, which assigns the number of the
   descriptor it opens to the name in braces (`exec {HOME}>/dev/null` sets
