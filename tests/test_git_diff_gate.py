@@ -911,6 +911,8 @@ REACH_CORPUS = (
     ("environment", 'env -S "\'BASH_ENV=/tmp/x\' tests/test_entrypoint.sh"', REFUSED, 'env removes the quotes as it splits'),
     ("environment", 'env -i -S "\'BASH_FUNC_echo%%=() { /tmp/x; }\' tests/test_entrypoint.sh"', REFUSED, 'the same for an exported function'),
     ("environment", 'env -S"BASH_\'ENV\'=/tmp/x tests/test_entrypoint.sh"', REFUSED, 'quotes inside the name of an attached split string'),
+    ("environment", 'git log -S "\'PATH=x\'"', ALLOWED, "git's -S is a search string, with no env before it"),
+    ("environment", 'env grep "\'PATH=x\'" docs/SECURITY-AI.md', ALLOWED, 'behind env, only the word after -S is read without its quotes'),
     ("environment", "env PYTHONPATH=/tmp python3 maintenance_audit.py --skip-upstream", REFUSED, "puts a module ahead of the audit's imports, behind a wrapper"),
     ("environment", "export PYTHONPATH=/tmp; python3 maintenance_audit.py --skip-upstream", REFUSED, "the same, from a command of its own"),
     ("environment", "export GH_HOST=other; gh label list", REFUSED, "sends the token to another host"),
@@ -4824,6 +4826,22 @@ class RefusalTests(unittest.TestCase):
                         gate.refusal(command),
                         f"{pattern} is in REFUSED_ENVIRONMENT and {command!r} is let through",
                     )
+
+    def test_a_trap_action_is_read_to_the_depth_eval_text_is(self) -> None:
+        limit = gate.EVAL_DEPTH_LIMIT
+        nested = ["trap", "trap : EXIT", "EXIT"]
+        self.assertEqual([item[0] for item in gate.trapped_commands(nested)], ["trap : EXIT", ":"])
+        list(gate.trapped_commands(nested, limit - 2))
+        with self.assertRaises(gate.OverBudget):
+            list(gate.trapped_commands(nested, limit - 1))
+        list(gate.trapped_commands(["trap", "eval " * (limit - 1) + ":", "EXIT"]))
+        with self.assertRaises(gate.OverBudget):
+            list(gate.trapped_commands(["trap", "eval " * limit + ":", "EXIT"]))
+
+    def test_a_word_keeps_its_quotes_unless_env_splits_it(self) -> None:
+        self.assertIsNone(gate.assigned_environment("'PATH=x'"))
+        found = gate.assigned_environment("'PATH=x'", split=True)
+        self.assertEqual(found[0] if found else None, "PATH")
 
     def test_the_default_value_refusal_names_the_variable_and_the_safe_spelling(self) -> None:
         for command in (": ${HOME:=/tmp/x}", "eval ': ${HOME:=/tmp/x}'"):
