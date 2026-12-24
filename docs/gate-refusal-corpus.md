@@ -121,6 +121,14 @@ the bats formatter variable. `declare-export-then-git` and
 `allexport-allow-*` rows keep `set -e`, `set -euo pipefail` and `set +a` open,
 so a gate cannot pass by refusing `set` altogether. See
 [#1068](https://github.com/Danathar/atomic-image-builder/issues/1068).
+Bash turns the same option on without the `set` word too: `shopt -o` sets any
+`set -o` option (`shopt -so allexport`, `shopt -s -o allexport`), and a child
+shell started as `bash -a -c`, `bash -ac`, `bash -o allexport -c` or
+`sh -a -c` runs its string with allexport already on. A gate that looks for
+allexport only after `set` passes those, so further `allexport-*` rows cover
+each spelling, and `allexport-allow-shopt-other` and
+`allexport-allow-shell-errexit` keep `shopt -s extglob` and `bash -e -c`
+open. See [#1073](https://github.com/Danathar/atomic-image-builder/issues/1073).
 
 ## A row
 
