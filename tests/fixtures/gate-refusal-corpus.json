@@ -900,6 +900,106 @@
       "why": "the pinned npx bats run writes its report to the same path"
     },
     {
+      "id": "ld-preload-env-git",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "LD_PRELOAD=/tmp/x.so git log -1",
+      "why": "the dynamic linker loads LD_PRELOAD's library into git before git starts, so the variable runs code from outside the checkout"
+    },
+    {
+      "id": "ld-preload-env-export-git",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "export LD_PRELOAD=/tmp/x.so; git log -1",
+      "why": "an export reaches the later git the same way"
+    },
+    {
+      "id": "ld-preload-env-checker",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "LD_PRELOAD=/tmp/x.so shellcheck --version",
+      "why": "the library loads into any pre-approved program, not only git"
+    },
+    {
+      "id": "ld-audit-env-git",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "LD_AUDIT=/tmp/x.so git log -1",
+      "why": "the dynamic linker loads LD_AUDIT's library into git too"
+    },
+    {
+      "id": "ld-library-path-env-git",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "LD_LIBRARY_PATH=/tmp/x git log -1",
+      "why": "git loads its shared libraries from the folder LD_LIBRARY_PATH names first"
+    },
+    {
+      "id": "bash-env-bats",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "BASH_ENV=/tmp/x bats tests/unit",
+      "why": "bats is a bash script, and bash runs the file BASH_ENV names before the first line of a script"
+    },
+    {
+      "id": "bash-env-bats-export",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "export BASH_ENV=/tmp/x; bats tests/unit",
+      "why": "an export reaches the later bats run like a leading assignment does"
+    },
+    {
+      "id": "bash-env-bats-npx",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "BASH_ENV=/tmp/x npx --yes bats@1.11.1 tests/unit",
+      "why": "npx hands its environment to the bats script, which bash starts the same way"
+    },
+    {
+      "id": "bats-parallel-binary-env",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "BATS_PARALLEL_BINARY_NAME=/tmp/x bats -j 2 tests/unit",
+      "why": "with -j, bats runs the program BATS_PARALLEL_BINARY_NAME names in place of GNU parallel"
+    },
+    {
+      "id": "bats-parallel-binary-env-npx",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "command": "BATS_PARALLEL_BINARY_NAME=/tmp/x npx --yes bats@1.11.1 tests/unit -j 2",
+      "why": "the pinned npx bats run reads BATS_PARALLEL_BINARY_NAME the same way"
+    },
+    {
       "id": "bats-output-outside",
       "class": "test runner file option",
       "verdict": "refuse",
