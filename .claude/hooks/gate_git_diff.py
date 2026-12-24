@@ -429,6 +429,22 @@ REFUSED_ENVIRONMENT = (
         "included",
     ),
     (
+        "SHELLOPTS",
+        "turns on shell options in every bash script started after it, and "
+        "with xtrace on bash runs the command substitutions in PS4 before "
+        "each line it traces",
+    ),
+    (
+        "PS4",
+        "is the prompt bash expands before each line it traces, so a command "
+        "substitution in it runs a program the script never names",
+    ),
+    (
+        "BASH_FUNC_*",
+        "defines a function in every bash script started after it, so a "
+        "function named echo runs in place of the echo the script calls",
+    ),
+    (
         "GH_HOST",
         "sends the token gh authenticates with to another host",
     ),
@@ -1116,6 +1132,11 @@ SUBSCRIPTED_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[(.*)\]", re.DOTALL)
 # quoted or not, and those that do so only for the operand of -v.
 SUBSCRIPT_OPERAND_BUILTINS = frozenset({"declare", "typeset", "local", "read", "unset"})
 SUBSCRIPT_V_BUILTINS = frozenset({"printf", "test", "["})
+# The name a `${name=value}` or `${name:=value}` expansion assigns, up to the
+# subscript or operator after it. A `${!name=value}` assigns the variable that
+# name holds the name of, not name itself, and `${#name}` assigns nothing, so
+# neither matches. See default_named_environment().
+DEFAULTED_NAME = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
 # The operators after `${name:` that make it a default, assignment,
 # alternative or error expansion rather than a substring.
 NOT_SUBSTRING = frozenset({"-", "=", "+", "?"})
@@ -3122,6 +3143,10 @@ def assigned_name(piece: str) -> str | None:
 
     An array element assignment names its array: `PATH[0]=x` makes PATH an
     array whose first element bash searches for programs.
+
+    Nor is the name held to the characters a variable name may have: bash
+    exports a function `echo` as a variable named `BASH_FUNC_echo%%`, and
+    `env 'BASH_FUNC_echo%%=() { x; }'` hands one to a script (#1077).
     """
     if ARRAY_ELEMENT_ASSIGNMENT.match(piece):
         return piece.partition("[")[0]
@@ -3626,6 +3651,31 @@ def descriptor_named_environment(command: str) -> tuple[str, str] | None:
         if masked.startswith(("}<", "}>"), end):
             names.append(found[1])
             names.extend(arithmetic_names(subscript))
+    return refused_environment_name(names)
+
+
+def default_named_environment(command: str) -> tuple[str, str] | None:
+    """The REFUSED_ENVIRONMENT name a `${name=value}` or `${name:=value}`
+    expansion assigns, as (name, reach), or None.
+
+    bash assigns the value when the name is unset (or, with the colon,
+    empty), so `: ${BASH_ENV:=/tmp/x}; export BASH_ENV` puts it in the
+    environment of every later command with no NAME=value word (#1078). The
+    command is read as text, nested expansions and double-quoted ones too;
+    an element (`${PATH[0]:=x}`) assigns its array. `${name:-value}`,
+    `${name:+value}`, `${name:?value}` and `${name/=/x}` only read the name.
+    """
+    masked = mask_quotes(command)
+    names: list[str] = []
+    for opening in DEFAULTED_NAME.finditer(command):
+        spend()
+        if masked[opening.start()] != "$":
+            continue
+        end = opening.end()
+        if command.startswith("[", end):
+            end = closing_index(command, end, "[", "]") + 1
+        if command.startswith((":=", "="), end):
+            names.append(opening[1])
     return refused_environment_name(names)
 
 
@@ -5328,6 +5378,18 @@ def arithmetic_refusal(name: str, reach: str) -> str:
     )
 
 
+def default_refusal(name: str, reach: str) -> str:
+    """The reason given for a `${name:=value}` that assigns a
+    REFUSED_ENVIRONMENT name."""
+    return (
+        f"a `${{{name}:=value}}` or `${{{name}=value}}` expansion assigns {name}, which "
+        f"{reach}. bash stores the value when the name has none, with no NAME=value word, "
+        "and it reaches every later command once the name is exported, so the expansion "
+        f"is refused wherever it is written; `${{{name}:-value}}` reads the name with a "
+        "fallback and assigns nothing"
+    )
+
+
 def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | None:
     """Why this command is blocked as its words are typed, or None."""
     command = drop_quoted_heredoc_bodies(command)
@@ -5418,6 +5480,9 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             "GIT_CONFIG_* settings env are already exported; give the descriptor "
             "another variable name"
         )
+    defaulted = default_named_environment(command)
+    if defaulted is not None:
+        return default_refusal(*defaulted)
     # Nested scans must retain the outer shell's possible CDPATH setting.
     cdpath = cdpath or "CDPATH" in command or "CDPATH" in os.environ
     left: str | None = None
@@ -5533,6 +5598,9 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             ) or expansion_named_environment(text)
             if arithmetic is not None:
                 return arithmetic_refusal(*arithmetic)
+            defaulted = default_named_environment(text)
+            if defaulted is not None:
+                return default_refusal(*defaulted)
             named_tokens.extend(inner_tokens)
             ran.extend(inner)
         # A cd or pushd in the text an eval runs moves this shell as a typed

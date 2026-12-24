@@ -277,7 +277,9 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `diff.external` without needing `-c`, `GIT_DIR` and its relatives re-point
   the repository, index and object store, `PYTHONPATH` puts a module ahead of
   the audit's imports, `LD_PRELOAD` loads code into any of these commands,
-  `BASH_ENV` names a file bash runs before the pre-approved test scripts, and
+  `BASH_ENV` names a file bash runs before the pre-approved test scripts,
+  `SHELLOPTS` and `PS4` make bash run a command before each line of them it
+  traces, a `BASH_FUNC_` variable replaces a command they call, and
   `GH_HOST` and `CONTAINERS_CONF` re-point where `gh` sends its token and what
   `podman` reads. Each is one row of `REFUSED_ENVIRONMENT`, refused in every
   spelling above, and the refusal is unconditional rather than scoped to a
@@ -439,6 +441,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   call followed by `n=HOME=1` in the next is a known gap and is not
   refused. A `read` or `printf -v` behind a wrapper's option
   (`command -p read HOME`) is read as the builtin it runs.
+  A `${HOME:=value}` or `${HOME=value}` expansion, which assigns the name
+  when it has no value, is refused for every name of the family, in double
+  quotes and in the text an `eval` runs too; `${HOME:-value}` only reads
+  the name and is not refused
+  ([#1078](https://github.com/Danathar/atomic-image-builder/issues/1078)).
   A descriptor-variable redirection, which assigns the number of the
   descriptor it opens to the name in braces (`exec {HOME}>/dev/null` sets
   `HOME=10`), is refused for every name of the family, behind any command,

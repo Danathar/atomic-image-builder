@@ -1000,6 +1000,120 @@
       "why": "the pinned npx bats run reads BATS_PARALLEL_BINARY_NAME the same way"
     },
     {
+      "id": "shellopts-ps4-env-bats",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "wraps": "env",
+      "command": "env SHELLOPTS=xtrace 'PS4=$(/tmp/x)' bats tests/unit",
+      "why": "SHELLOPTS=xtrace turns on tracing in the bats script, and bash runs the substitution in PS4 before each line it traces"
+    },
+    {
+      "id": "shellopts-ps4-env-bats-export",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": "export PS4='$(/tmp/x)'; env SHELLOPTS=xtrace bats tests/unit",
+      "why": "a PS4 exported earlier in the string reaches the traced bats script the same way"
+    },
+    {
+      "id": "shellopts-ps4-env-bats-npx",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "wraps": "env",
+      "command": "env SHELLOPTS=xtrace 'PS4=$(/tmp/x)' npx --yes bats@1.11.1 tests/unit",
+      "why": "npx hands both settings to the bats script, which bash starts the same way"
+    },
+    {
+      "id": "bash-func-env-bats",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "wraps": "env",
+      "command": "env 'BASH_FUNC_echo%%=() { /tmp/x; }' bats tests/unit",
+      "why": "bash imports the function BASH_FUNC_echo%% holds, so the bats script runs it in place of echo"
+    },
+    {
+      "id": "bash-func-env-bats-npx",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "npx --yes bats@1.11.1 tests/unit"
+      ],
+      "wraps": "env",
+      "command": "env 'BASH_FUNC_echo%%=() { /tmp/x; }' npx --yes bats@1.11.1 tests/unit",
+      "why": "npx hands the function to the bats script too"
+    },
+    {
+      "id": "default-assign-env-bats",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "bats"
+      ],
+      "command": ": ${BASH_ENV:=/tmp/x}; export BASH_ENV; bats tests/unit",
+      "why": "${NAME:=value} assigns NAME when it is unset or empty, with no NAME=value word, and the export hands it to bats"
+    },
+    {
+      "id": "default-assign-env-git",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": ": ${GIT_EXTERNAL_DIFF:=/tmp/x}; export GIT_EXTERNAL_DIFF; git diff",
+      "why": "the same expansion names the program git runs on every file it diffs"
+    },
+    {
+      "id": "default-assign-env-git-no-colon",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": ": ${GIT_EXTERNAL_DIFF=/tmp/x}; export GIT_EXTERNAL_DIFF; git diff",
+      "why": "without the colon the expansion still assigns an unset name"
+    },
+    {
+      "id": "default-assign-env-git-quoted",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": ": \"${LD_PRELOAD:=/tmp/x.so}\"; export LD_PRELOAD; git log -1",
+      "why": "bash expands and assigns inside double quotes too"
+    },
+    {
+      "id": "allow-default-assign-ordinary",
+      "class": "environment",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": ": \"${NOTES_DIR:=docs}\"; git log -1",
+      "why": "a default for a name no pre-approved command reads reaches nothing"
+    },
+    {
+      "id": "allow-default-value-read",
+      "class": "environment",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo \"${GIT_EXTERNAL_DIFF:-unset}\"; git log -1",
+      "why": "${NAME:-value} prints a fallback and assigns nothing"
+    },
+    {
       "id": "bats-output-outside",
       "class": "test runner file option",
       "verdict": "refuse",
