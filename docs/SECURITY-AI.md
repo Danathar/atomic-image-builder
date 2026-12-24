@@ -443,7 +443,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   (`command -p read HOME`) is read as the builtin it runs.
   A `${HOME:=value}` or `${HOME=value}` expansion, which assigns the name
   when it has no value, is refused for every name of the family, in double
-  quotes and in the text an `eval` runs too; `${HOME:-value}` only reads
+  quotes and in the text an `eval` or a `trap` action runs too;
+  `${HOME:-value}` only reads
   the name and is not refused
   ([#1078](https://github.com/Danathar/atomic-image-builder/issues/1078)).
   A descriptor-variable redirection, which assigns the number of the

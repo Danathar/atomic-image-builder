@@ -3083,7 +3083,7 @@ def env_split_string_detached(token: str) -> bool:
     return env_short_option(token, "S") == ""
 
 
-def assigned_environment(token: str) -> tuple[str, str] | None:
+def assigned_environment(token: str, split: bool = False) -> tuple[str, str] | None:
     """The REFUSED_ENVIRONMENT row this word assigns, or None.
 
     Every spelling that puts a variable in a command's environment writes the
@@ -3105,6 +3105,9 @@ def assigned_environment(token: str) -> tuple[str, str] | None:
     assignment and the command it runs inside a single word; the word is
     split on whitespace and each piece tested, and the option's own
     spelling is stripped from the front first (env_split_string_value()).
+    env removes quotes inside that string as it splits it, so they are
+    removed here too: `env -S "'BASH_ENV=x' cmd"` assigns BASH_ENV. `split`
+    says the word is such a string, handed over as a word of its own.
 
     The token is the word with its quotes removed, so `SHELLCHECK_OPTS='-s
     bash'` and `env 'GIT_DIR'=/tmp/other` are found as readily as the bare
@@ -3122,6 +3125,8 @@ def assigned_environment(token: str) -> tuple[str, str] | None:
     split_value = env_split_string_value(word)
     if split_value is not None:
         word = split_value
+    if split or split_value is not None:
+        word = word.replace("'", "").replace('"', "")
     for piece in word.split():
         name = assigned_name(piece)
         if name is None:
@@ -3474,6 +3479,41 @@ def evaluated_commands(
     for invocation in invocations:
         spend()
         yield from evaluated_commands(builtin_words(invocation), depth + 1)
+
+
+def trapped_commands(
+    words: list[str], depth: int = 0
+) -> Iterator[tuple[str, list[str], list[str], list[Invocation]]]:
+    """Each text a `trap` action runs, as evaluated_commands() yields one,
+    when `words` is a trap; the evals and traps inside it too.
+
+    The action runs in this shell, read as eval reads its text.
+    """
+    action = trap_text(words)
+    if action is None:
+        return
+    for text, tokens, masked, invocations in evaluated_commands(["eval", "--", action], depth):
+        yield text, tokens, masked, invocations
+        for invocation in invocations:
+            spend()
+            yield from trapped_commands(builtin_words(invocation), depth + 1)
+
+
+def later_text_refusal(text: str, tokens: list[str], masked: list[str]) -> str | None:
+    """Why the text an eval or a trap action runs is blocked for what its
+    expansions assign, or None.
+
+    shlex keeps the backslash of a `\\$` inside double quotes, where bash
+    drops it before the text is run, so the `$` is read as live.
+    """
+    text = text.replace("\\$", "$")
+    arithmetic = arithmetic_named_environment(tokens, masked) or expansion_named_environment(text)
+    if arithmetic is not None:
+        return arithmetic_refusal(*arithmetic)
+    defaulted = default_named_environment(text)
+    if defaulted is not None:
+        return default_refusal(*defaulted)
+    return None
 
 
 def arithmetic_named_environment(tokens: list[str], masked: list[str]) -> tuple[str, str] | None:
@@ -5415,6 +5455,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         # The masked copy split differently, so which tokens are separators
         # cannot be told; refused rather than guessed at.
         return "the command's quoting cannot be matched to its words, so its git arguments cannot be checked"
+    env_seen = split_next = False
     for token, twin in zip(tokens, masked, strict=True):
         # Read before the segments are walked, because the word need not be
         # in a segment that names a gated command at all: an `export` in an
@@ -5447,7 +5488,9 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "word.split() does not split there. Write the assignment and the command "
                 "as separate words instead of inside a split string with an escape in it"
             )
-        assigned = assigned_environment(token)
+        assigned = assigned_environment(token, split=split_next)
+        split_next = env_seen and env_split_string_detached(bare(token))
+        env_seen = env_seen or wrapper_basename(token) == "env"
         if assigned is not None:
             name, reach = assigned
             return (
@@ -5593,16 +5636,22 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                     "the quoting in the text an eval runs cannot be matched to its words, "
                     "so what that text assigns or unsets cannot be checked"
                 )
-            arithmetic = arithmetic_named_environment(
-                inner_tokens, inner_masked
-            ) or expansion_named_environment(text)
-            if arithmetic is not None:
-                return arithmetic_refusal(*arithmetic)
-            defaulted = default_named_environment(text)
-            if defaulted is not None:
-                return default_refusal(*defaulted)
+            later = later_text_refusal(text, inner_tokens, inner_masked)
+            if later is not None:
+                return later
             named_tokens.extend(inner_tokens)
             ran.extend(inner)
+        for invocation_run in ran:
+            trapped = trapped_commands(builtin_words(invocation_run))
+            for text, inner_tokens, inner_masked, _ in trapped:
+                if len(inner_tokens) != len(inner_masked):
+                    return (
+                        "the quoting in a trap action cannot be matched to its words, so "
+                        "what that action assigns cannot be checked"
+                    )
+                later = later_text_refusal(text, inner_tokens, inner_masked)
+                if later is not None:
+                    return later
         # A cd or pushd in the text an eval runs moves this shell as a typed
         # one does, so it leaves the checkout for the commands after it too.
         # The commands in that text run one after another, so each is read with
