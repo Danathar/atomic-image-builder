@@ -5148,7 +5148,12 @@ class App:
         self.gum.enter_to_continue(return_hint)
 
     def clone_repo(self, owner: str, repo: str, target: Path) -> None:
-        self.gum.spinner(f"Cloning {owner}/{repo}...", ["gh", "repo", "clone", f"{owner}/{repo}", str(target)])
+        # Every push names the remote "origin". The user's git config can choose
+        # another name for new clones (clone.defaultRemoteName).
+        self.gum.spinner(
+            f"Cloning {owner}/{repo}...",
+            ["gh", "repo", "clone", f"{owner}/{repo}", str(target), "--", "--origin", "origin"],
+        )
 
     def configure_temp_repo_git_identity(self, repo_dir: Path) -> None:
         # Temp repos are created in scratch directories, so they cannot rely on
@@ -5160,6 +5165,15 @@ class App:
         email = f"{login}@users.noreply.github.com"
         run(["git", "config", "user.name", name], cwd=repo_dir)
         run(["git", "config", "user.email", email], cwd=repo_dir)
+        # The rest of the user's git config still applies here, and three of
+        # its settings are meant for their own work, not for this repo. Signing
+        # looks for a key that matches the author set above. A shared hook can
+        # refuse the commit, and during a key rotation the new secrets are on
+        # GitHub by then. A personal ignore rule such as *.env or *.pub makes
+        # "git add -A" and the diffs skip generated files without a word.
+        run(["git", "config", "commit.gpgsign", "false"], cwd=repo_dir)
+        run(["git", "config", "core.hooksPath", os.devnull], cwd=repo_dir)
+        run(["git", "config", "core.excludesFile", os.devnull], cwd=repo_dir)
 
     def copy_template_snapshot(self, target: Path, *, repo: str, source_dir: Path) -> None:
         # We copy from a bundled snapshot instead of pulling a live template from
@@ -6551,6 +6565,9 @@ class App:
         #      pushing.
         self.generated_cosign_pub = None
         self.config.signing_enabled = True
+        # Before the first diff, so that the user's own ignore rules cannot
+        # hide a file from it.
+        self.configure_temp_repo_git_identity(repo_dir)
         default_branch = self.repo_default_branch(owner, repo)
         self.write_project_files(repo_dir, include_workflow=True, default_branch=default_branch)
         diff = self.repo_diff_summary(repo_dir)
@@ -6600,7 +6617,6 @@ class App:
                     self.gum.warn(split_note)
                     self.gum.enter_to_continue("Press Enter to return to the main menu...")
                 return
-        self.configure_temp_repo_git_identity(repo_dir)
         try:
             run(["git", "add", "-A"], cwd=repo_dir)
             run(["git", "commit", "-m", f"Update image configuration via {TOOL_SLUG} v{VERSION}"], cwd=repo_dir)
@@ -6635,12 +6651,14 @@ class App:
         return [path for path in proc.stdout.split("\0") if path]
 
     def repo_full_diff(self, repo_dir: Path) -> str:
+        # --no-ext-diff: a diff.external program in the user's git config writes
+        # for their terminal, and git stops when it is not installed here.
         parts: list[str] = []
-        tracked_diff = run(["git", "diff"], cwd=repo_dir).stdout.strip()
+        tracked_diff = run(["git", "diff", "--no-ext-diff"], cwd=repo_dir).stdout.strip()
         if tracked_diff:
             parts.append(tracked_diff)
         for path in self.repo_untracked_files(repo_dir):
-            proc = run(["git", "diff", "--no-index", "--", "/dev/null", path], cwd=repo_dir, check=False)
+            proc = run(["git", "diff", "--no-ext-diff", "--no-index", "--", "/dev/null", path], cwd=repo_dir, check=False)
             if proc.returncode not in (0, 1):
                 raise CommandError(f"Could not generate a full diff for untracked file {path}.")
             untracked_diff = proc.stdout.strip()

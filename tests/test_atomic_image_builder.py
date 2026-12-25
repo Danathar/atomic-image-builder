@@ -4045,7 +4045,9 @@ class BuilderTests(unittest.TestCase):
             app.clone_repo("example", "test-image", target)
         spinner_mock.assert_called_once_with(
             "Cloning example/test-image...",
-            ["gh", "repo", "clone", "example/test-image", str(target)],
+            # clone.defaultRemoteName in the user's git config would otherwise
+            # rename the remote that every push here calls "origin".
+            ["gh", "repo", "clone", "example/test-image", str(target), "--", "--origin", "origin"],
         )
 
     def test_ensure_signing_ready_fails_closed_when_cosign_password_missing(self) -> None:
@@ -7614,6 +7616,140 @@ class BuilderTests(unittest.TestCase):
         self.assertIn(["git", "config", "user.email", "example@users.noreply.github.com"], run_calls)
         self.assertIn(["git", "commit", "-m", f"Update image configuration via {TOOL_SLUG} v{VERSION}"], run_calls)
 
+    # --- the user's own git settings -------------------------------------
+    # These run real git under a global config the test writes: the settings
+    # that matter here are ones git reads by itself, so no argv shows them.
+
+    USER_GIT_SETTINGS = {
+        "commit signing with no usable key": "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n",
+        "a hook that refuses the commit": "[core]\n\thooksPath = {root}/hooks\n",
+        "an ignore rule that matches generated files": "[core]\n\texcludesFile = {root}/ignore\n",
+    }
+
+    def use_git_settings(self, root: Path, settings: str) -> Path:
+        """Make ``settings`` the user's global git config; return the local bare repo that answers for GitHub."""
+        origin = root / "origin.git"
+        config = root / "gitconfig"
+        (root / "ignore").write_text("*.env\n*.pub\n")
+        (root / "hooks").mkdir()
+        hook = root / "hooks/commit-msg"
+        hook.write_text("#!/bin/sh\necho 'commit message refused' >&2\nexit 1\n")
+        hook.chmod(0o755)
+        config.write_text(
+            f'[url "{origin}"]\n\tinsteadOf = https://github.com/example/test-image.git\n{settings.format(root=root)}'
+        )
+        # setUp() puts os.environ back.
+        os.environ.update(GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        return origin
+
+    def run_with_real_git(self, action, **kwargs) -> str:
+        """Call an App method with real git and stand-ins for gh and cosign; return its error, or an empty string."""
+        real_run = atomic_image_builder.run
+        stand_in = self.signing_run_stub()
+
+        def fake_run(args, **options):
+            if args[0] == "git":
+                return real_run(args, **{**options, "capture": True})
+            if args[:3] == ["gh", "repo", "view"]:
+                return subprocess.CompletedProcess(list(args), 1, "", "")
+            return stand_in(args, **options)
+
+        with patch("atomic_image_builder.command_exists", return_value=True):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                with patch.object(App, "repo_default_branch", return_value="main"):
+                    with redirect_stdout(io.StringIO()):
+                        try:
+                            action(**kwargs)
+                        except CommandError as exc:
+                            return str(exc)
+        return ""
+
+    def signed_in_app(self) -> App:
+        app = self.make_app()
+        app.github_available = True
+        app.github_user = "example"
+        app.gum = GumStub()
+        return app
+
+    def clone_missing_generated_files(self, app: App, origin: Path, repo_dir: Path) -> None:
+        """Clone ``origin`` after filling it with an up-to-date image repo that lacks two generated files."""
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", "-c", "user.name=Test User", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null", *args],
+                cwd=repo_dir, check=True, capture_output=True,
+            )
+
+        subprocess.run(["git", "clone", "-q", str(origin), str(repo_dir)], check=True, capture_output=True)
+        app.write_project_files(repo_dir, include_workflow=True)
+        (repo_dir / "image-template.env").unlink()
+        self.assertFalse((repo_dir / "cosign.pub").exists())
+        git("add", "-A")
+        git("commit", "-q", "-m", "Initial")
+        git("push", "-q", "origin", "HEAD")
+
+    def published_files(self, origin: Path) -> list[str]:
+        listing = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", "main"], cwd=origin, text=True, capture_output=True, check=False
+        )
+        return listing.stdout.splitlines()
+
+    def test_do_build_pushes_every_file_whatever_the_users_git_settings(self) -> None:
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                self.assertEqual(self.run_with_real_git(app.do_build), "")
+                published = self.published_files(origin)
+                self.assertIn("image-template.env", published)
+                self.assertIn("cosign.pub", published)
+
+    def test_push_update_restores_missing_files_whatever_the_users_git_settings(self) -> None:
+        # The first diff has to see an ignored file too. Otherwise an update
+        # answers "No changes detected." for the repo that lost it.
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                repo_dir = Path(tmp) / "clone"
+                self.clone_missing_generated_files(app, origin, repo_dir)
+                error = self.run_with_real_git(app.push_update, owner="example", repo="test-image", repo_dir=repo_dir)
+                self.assertEqual(error, "")
+                published = self.published_files(origin)
+                self.assertIn("image-template.env", published)
+                self.assertIn("cosign.pub", published)
+
+    def test_rotate_signing_key_pushes_the_key_whatever_the_users_git_settings(self) -> None:
+        # The new secrets are on GitHub before the commit, so a commit the
+        # user's settings refuse leaves the image signed with a key nobody has.
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                app.gum.confirm = lambda _prompt, default=False: True
+                repo_dir = Path(tmp) / "clone"
+                self.clone_missing_generated_files(app, origin, repo_dir)
+                self.run_with_real_git(app.rotate_signing_key, repo_dir=repo_dir)
+                self.assertEqual([message for level, message in app.gum.messages if level == "error"], [])
+                self.assertIn("cosign.pub", self.published_files(origin))
+
+    def test_repo_full_diff_ignores_the_users_external_diff_program(self) -> None:
+        # The program may be missing here, or draw side by side for a terminal.
+        app = self.signed_in_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = self.use_git_settings(Path(tmp), "[diff]\n\texternal = {root}/no-such-program\n")
+            repo_dir = Path(tmp) / "clone"
+            self.clone_missing_generated_files(app, origin, repo_dir)
+            (repo_dir / "README.md").write_text("changed line\n")
+            (repo_dir / "new.txt").write_text("new file line\n")
+            shown: list[str] = []
+            error = self.run_with_real_git(lambda: shown.append(app.repo_full_diff(repo_dir)))
+        self.assertEqual(error, "")
+        self.assertIn("+changed line", shown[0])
+        self.assertIn("+new file line", shown[0])
+
     def test_push_update_does_not_configure_signing_until_push_is_confirmed(self) -> None:
         app = self.make_app()
         app.github_user = "example"
@@ -7756,7 +7892,7 @@ class BuilderTests(unittest.TestCase):
         def fake_run(args, **_kwargs):
             if list(args) == ["git", "diff", "--stat"]:
                 return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n", "")
-            if list(args) == ["git", "diff"]:
+            if list(args)[:2] == ["git", "diff"]:
                 return subprocess.CompletedProcess(list(args), 0, "diff --git a/x b/x\n", "")
             return subprocess.CompletedProcess(list(args), 0, "", "")
 
@@ -7937,7 +8073,7 @@ class BuilderTests(unittest.TestCase):
                 if diff_calls["count"] == 1:
                     return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n", "")
                 return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n cosign.pub | 1 +\n", "")
-            if list(args) == ["git", "diff"]:
+            if list(args)[:2] == ["git", "diff"]:
                 return subprocess.CompletedProcess(list(args), 0, "diff --git a/cosign.pub b/cosign.pub\n", "")
             return subprocess.CompletedProcess(list(args), 0, "", "")
 
