@@ -17,7 +17,7 @@ Three ways to run Atomic Image Builder. Pick one; they are the same tool.
 
 The tool needs `rpm-ostree`, and uses `dnf5` for package search and package-name
 checks. Where they come from depends on how you run it. With Homebrew or a source
-checkout they come from the host — which is why those paths target Fedora Atomic
+checkout they come from the host, which is why those paths target Fedora Atomic
 and Universal Blue desktops, where `rpm-ostree` is already present. Universal Blue
 images have `dnf5` too, but Fedora leaves it out of the Silverblue and Kinoite its
 installer sets up. The tool still works there, without package search and
