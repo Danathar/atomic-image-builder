@@ -19167,6 +19167,198 @@ class BuilderTests(unittest.TestCase):
         self.assertNotEqual(once, snapshot)
         self.assertEqual(app.patch_disk_builder_image(once), once)
 
+    # What the disk workflow looks like around the builder step, with the parts
+    # an owner is likely to have edited left open.
+    DISK_BUILD_STEP = (
+        "      - name: Build disk images\n"
+        "        id: build\n"
+        "        uses: osbuild/bootc-image-builder-action@main\n"
+        "        with:\n"
+        "          types: ${{ matrix.disk-type }}\n"
+    )
+    # `|| true`: unloading a profile that is not loaded is an error, and an
+    # owner who already turned AppArmor off must not get a failing step.
+    UNLOAD_BWRAP_PROFILE = "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true\n"
+
+    @staticmethod
+    def disk_workflow_with(steps: str) -> str:
+        return (
+            "name: Build disk images\n"
+            "on:\n"
+            "  workflow_dispatch:\n"
+            "jobs:\n"
+            "  build:\n"
+            "    runs-on: ubuntu-26.04\n"
+            "    steps:\n"
+            "      - name: Checkout\n"
+            "        uses: actions/checkout@v7\n"
+            "\n"
+            f"{steps}"
+        )
+
+    @staticmethod
+    def workflow_step_names(workflow: str) -> list[str]:
+        return [
+            line.strip().removeprefix("- name: ")
+            for line in workflow.splitlines()
+            if line.startswith("      - name: ")
+        ]
+
+    def test_generated_disk_workflow_can_build_on_its_runner(self) -> None:
+        # Two things stopped every disk build of a Bluefin image. Ubuntu 26.04
+        # confines bwrap, which the builder runs its stages in, so its mounts
+        # were refused; and the builder was never told which root filesystem
+        # to use, which Bluefin leaves open and the Justfile already answers.
+        app = self.make_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp)
+            app.clone_container_template(repo_dir)
+            app.write_project_files(repo_dir, include_workflow=True)
+            workflow = (repo_dir / ".github/workflows/build-disk.yml").read_text()
+            justfile = (repo_dir / "Justfile").read_text()
+
+        names = self.workflow_step_names(workflow)
+        self.assertIn("Unload the bwrap AppArmor profile", names)
+        self.assertEqual(
+            names.index("Unload the bwrap AppArmor profile") + 1, names.index("Build disk images"), names
+        )
+        self.assertIn(self.UNLOAD_BWRAP_PROFILE, workflow)
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", workflow)
+        # The same filesystem as a local `just build-qcow2`.
+        self.assertIn('    args+="--rootfs=btrfs"\n', justfile)
+        self.assertEqual(app.patch_container_disk_workflow(workflow), workflow)
+
+    def test_patch_container_disk_workflow_repairs_an_older_repository(self) -> None:
+        # The steps as v0.9.x wrote them. The runner stays the owner's, and
+        # the added step is harmless on ubuntu-24.04.
+        app = self.make_app()
+        older = (
+            "jobs:\n"
+            "  build:\n"
+            "    runs-on: ${{ inputs.platform == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}\n"
+            "    steps:\n"
+            "      - name: Checkout\n"
+            "        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
+            "\n"
+            "      - name: Build disk images\n"
+            "        id: build\n"
+            "        uses: osbuild/bootc-image-builder-action@5fc2ef0c4689b43ba959a10e3dfed3a889810ba1 # main\n"
+            "        with:\n"
+            "          types: ${{ matrix.disk-type }}\n"
+            "          additional-args: --use-librepo=True\n"
+        )
+        result = app.patch_container_disk_workflow(older)
+        self.assertIn("    runs-on: ubuntu-24.04\n", result)
+        self.assertEqual(
+            self.workflow_step_names(result),
+            ["Checkout", "Unload the bwrap AppArmor profile", "Build disk images"],
+        )
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", result)
+        self.assertEqual(app.patch_container_disk_workflow(result), result)
+
+    def test_patch_container_disk_workflow_keeps_the_root_filesystem_an_owner_chose(self) -> None:
+        # The action has a `rootfs:` input of its own and passes
+        # additional-args after it, so a second flag would win over it.
+        app = self.make_app()
+        for owner_lines in (
+            "          additional-args: --use-librepo=True --rootfs=ext4\n",
+            "          additional-args: --rootfs xfs\n",
+            "          rootfs: ext4\n          additional-args: --use-librepo=True\n",
+            "          additional-args: --use-librepo=True\n          rootfs: ext4\n",
+            "          additional-args: >-\n            --use-librepo=True\n            --rootfs=ext4\n",
+        ):
+            with self.subTest(owner_lines=owner_lines):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + owner_lines)
+                )
+                self.assertIn("Unload the bwrap AppArmor profile", self.workflow_step_names(result))
+                self.assertTrue(result.endswith(owner_lines), result)
+
+    def test_patch_container_disk_workflow_adds_the_root_filesystem_in_the_line_it_finds(self) -> None:
+        app = self.make_app()
+        for before, after in (
+            (
+                'additional-args: "--use-librepo=True"',
+                'additional-args: "--use-librepo=True --rootfs=btrfs"',
+            ),
+            (
+                "'additional-args': '--use-librepo=True'  # faster",
+                "'additional-args': '--use-librepo=True --rootfs=btrfs'  # faster",
+            ),
+            (
+                "additional-args: --use-librepo=True --verbose # faster",
+                "additional-args: --use-librepo=True --verbose --rootfs=btrfs # faster",
+            ),
+            (
+                "# The rootfs is up to the image.\n          additional-args: --use-librepo=True",
+                "# The rootfs is up to the image.\n          additional-args: --use-librepo=True --rootfs=btrfs",
+            ),
+        ):
+            with self.subTest(before=before):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + f"          {before}\n")
+                )
+                self.assertIn(f"          {after}\n", result)
+
+    def test_patch_container_disk_workflow_adds_no_arguments_line(self) -> None:
+        # An owner who removed the line, or replaced it with an expression or
+        # a block, chose the builder's arguments. The runner still needs the
+        # profile out of the way.
+        app = self.make_app()
+        for owner_lines in (
+            "",
+            "          additional-args: ${{ vars.BIB_ARGS }}\n",
+            "          additional-args: >-\n            --use-librepo=True\n",
+        ):
+            with self.subTest(owner_lines=owner_lines):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + owner_lines)
+                )
+                self.assertIn("Unload the bwrap AppArmor profile", self.workflow_step_names(result))
+                self.assertTrue(result.endswith("          types: ${{ matrix.disk-type }}\n" + owner_lines), result)
+                self.assertNotIn("--rootfs", result)
+
+    def test_patch_container_disk_workflow_keeps_an_owners_own_apparmor_step(self) -> None:
+        app = self.make_app()
+        workflow_text = self.disk_workflow_with(
+            "      - name: My AppArmor fix\n"
+            "        run: sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict\n"
+            "\n" + self.DISK_BUILD_STEP + "          additional-args: --use-librepo=True\n"
+        )
+        result = app.patch_container_disk_workflow(workflow_text)
+        self.assertEqual(
+            self.workflow_step_names(result), ["Checkout", "My AppArmor fix", "Build disk images"]
+        )
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", result)
+
+    def test_patch_container_disk_workflow_keeps_a_comment_on_the_builder_step(self) -> None:
+        # The step walk hands a comment above a step to the step before it, so
+        # a step written in between would take over the owner's comment.
+        app = self.make_app()
+        comment = "      # Our installer needs a bigger root.\n      # See the wiki.\n      # Ask before changing it.\n"
+        result = app.patch_container_disk_workflow(self.disk_workflow_with(comment + self.DISK_BUILD_STEP))
+        self.assertIn(
+            f"          fi\n\n{comment}      - name: Build disk images\n",
+            result,
+        )
+        # A comment inside the step before stays there.
+        inner = "      - name: Free space\n        run: df -h\n        # Enough for both formats.\n"
+        result = app.patch_container_disk_workflow(self.disk_workflow_with(inner + self.DISK_BUILD_STEP))
+        self.assertIn(f"{inner}      - name: Unload the bwrap AppArmor profile\n", result)
+
+    def test_patch_container_disk_workflow_adds_nothing_without_the_builder_action(self) -> None:
+        # Another action, and the builder's name inside a script, are not the
+        # step this repairs.
+        app = self.make_app()
+        for step in (
+            "      - name: Build\n        uses: example/other-builder@v1\n        with:\n          additional-args: --fast\n",
+            "      - name: Notes\n        run: |\n          echo osbuild/bootc-image-builder-action@main\n",
+        ):
+            with self.subTest(step=step):
+                result = app.patch_container_disk_workflow(self.disk_workflow_with(step))
+                self.assertNotIn("bwrap", result)
+                self.assertTrue(result.endswith(step), result)
+
     def test_generated_justfile_spawn_vm_dispatches_by_disk_type(self) -> None:
         # `just spawn-vm 1 qcow2` forwarded its own arguments to build-vm,
         # which is an alias for build-qcow2 -- parameters target_image and tag.

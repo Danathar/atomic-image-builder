@@ -1483,6 +1483,31 @@ WORKFLOW_USES_LINE_RE = re.compile(
 )
 
 
+# The step that turns the published image into qcow2 and ISO files, and its
+# `additional-args:` input when that is plain arguments on one line, bare or
+# quoted. A block scalar or an expression does not match: there is no one
+# place in either to add an argument.
+DISK_BUILDER_ACTION = "osbuild/bootc-image-builder-action"
+DISK_BUILDER_ARGS_RE = re.compile(
+    rf"""^(?P<args>\s*{yaml_key_pattern("additional-args")}\s+(?P<quote>['"]?)--[^'"#]*?)"""
+    r"""(?P<rest>(?P=quote)\s*(?:#.*)?)$"""
+)
+# Written in front of that step, at its indent. `|| true` because a profile
+# that is already unloaded -- an owner's `aa-teardown`, a second disk step in
+# the same job -- makes apparmor_parser fail over nothing.
+UNLOAD_BWRAP_PROFILE_STEP = (
+    "- name: Unload the bwrap AppArmor profile",
+    "  # Ubuntu 26.04 confines bwrap, which the disk image builder runs its",
+    "  # stages in, even inside the builder's privileged container. The build",
+    "  # then stops with \"mount: ... permission denied\".",
+    "  run: |",
+    "    if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then",
+    "      sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true",
+    "    fi",
+    "",
+)
+
+
 def step_uses_action(step_lines: Sequence[str], action: str) -> bool:
     """Whether a step block runs `action`, at any ref and in any `uses:` spelling."""
     return any(
@@ -7126,6 +7151,7 @@ class App:
         text = self.patch_disk_artifact_names(text)
         text = self.patch_disk_workflow_platform(text)
         text = self.patch_disk_builder_image(text)
+        text = self.patch_disk_builder_step(text)
         text = strip_permission_entries(text, UNUSED_WORKFLOW_PERMISSIONS)
         return self.patch_workflow_branch_filters(text, default_branch)
 
@@ -7325,6 +7351,56 @@ class App:
             pinned = pin_disk_builder_image_line(line) if in_env else None
             output.append(line if pinned is None else pinned)
         return ensure_trailing_newline("\n".join(output))
+
+    def patch_disk_builder_step(self, workflow_text: str) -> str:
+        # Upstream's disk workflow cannot build on the runner it selects, and
+        # cannot build every base this tool offers.
+        #
+        # bootc-image-builder runs its stages under bwrap. Ubuntu 26.04 loads
+        # an AppArmor profile that follows /usr/bin/bwrap into privileged
+        # containers and takes away the right to mount, so both formats fail.
+        # See "Disk Builds on Ubuntu 26.04" in maintenance_notes.txt.
+        #
+        # The builder also needs a root filesystem type. Bazzite and Aurora
+        # carry a default in the image; Bluefin does not, and its build stops
+        # with 'please use "--rootfs" to set manually'. The bundled Justfile
+        # already passes --rootfs=btrfs for the same build done locally.
+        #
+        # Whatever the owner wrote about either stays: a workflow that names
+        # the profile has its own answer to it, and so has a step that names a
+        # rootfs, whether in additional-args or in the action's own `rootfs:`
+        # input, which additional-args would override.
+        names_profile = "bwrap-userns-restrict" in workflow_text
+
+        def patch_step(step_lines: list[str]) -> list[str]:
+            if not step_uses_action(step_lines, DISK_BUILDER_ACTION):
+                return step_lines
+            if not any("rootfs" in line for line in step_lines if not line.lstrip().startswith("#")):
+                step_lines = [
+                    DISK_BUILDER_ARGS_RE.sub(r"\g<args> --rootfs=btrfs\g<rest>", line) for line in step_lines
+                ]
+            if names_profile:
+                return step_lines
+            indent = step_lines[0][: len(step_lines[0]) - len(step_lines[0].lstrip())]
+            return [*(f"{indent}{line}" if line else line for line in UNLOAD_BWRAP_PROFILE_STEP), *step_lines]
+
+        lines = patch_workflow_steps(workflow_text, patch_step)
+        if names_profile:
+            return ensure_trailing_newline("\n".join(lines))
+        # The walk counts a comment above a step as the end of the step before
+        # it, so one the owner wrote for the builder step is now above the
+        # added step. Carry it back down to the step it is about.
+        added = [line.strip() for line in UNLOAD_BWRAP_PROFILE_STEP]
+        for start in range(len(lines)):
+            end = start + len(added)
+            if [line.strip() for line in lines[start:end]] != added:
+                continue
+            comment = lines[start][: len(lines[start]) - len(lines[start].lstrip())] + "#"
+            above = start
+            while lines[above - 1].startswith(comment):
+                above -= 1
+            lines[above:end] = [*lines[start:end], *lines[above:start]]
+        return ensure_trailing_newline("\n".join(lines))
 
     def patch_workflow_branch_filters(self, workflow_text: str, default_branch: str) -> str:
         # Points every pull_request and push trigger at the default branch.
