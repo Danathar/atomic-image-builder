@@ -9789,6 +9789,36 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual([p for p in prompts if "recommended" in p], ["Use the recommended :stable tag instead?"])
         self.assertEqual(app.config.base_image_uri, "ghcr.io/ublue-os/bluefin-dx:stable")
 
+    def test_scan_os_does_not_default_to_a_release_for_a_bare_fedora_digest(self) -> None:
+        # The recommended Fedora tag follows the system the tool runs on, and a
+        # bare digest does not say which release the host is on, so Enter alone
+        # must not move it. Universal Blue tags do not follow the tool's system
+        # and keep Yes as the default.
+        digest = "sha256:" + "9" * 64
+        fedora = "quay.io/fedora-ostree-desktops/silverblue"
+        curated = f"{fedora}:{FEDORA_ATOMIC_DEFAULT_TAG}"
+        fedora_question = (f"Use Fedora release {FEDORA_ATOMIC_DEFAULT_TAG} ({curated}) instead?", False)
+        bazzite = "ghcr.io/ublue-os/bazzite"
+        bazzite_question = ("Use the recommended :stable tag instead?", True)
+        for repo, answer, question, expected in (
+            (fedora, None, fedora_question, f"{fedora}@{digest}"),
+            (fedora, True, fedora_question, curated),
+            (bazzite, None, bazzite_question, f"{bazzite}:stable"),
+        ):
+            with self.subTest(repo=repo, answer=answer):
+                asked: list[tuple[str, bool]] = []
+
+                def confirm(prompt: str, default: bool = False, *, asked=asked, answer=answer) -> bool:
+                    asked.append((prompt, default))
+                    return default if answer is None else answer
+
+                gum = GumStub()
+                gum.confirm = confirm
+                app = self.scan_ref(f"docker://{repo}@{digest}", gum)
+                # The scan asks unrelated questions later; only the image one matters.
+                self.assertEqual([q for q in asked if "instead?" in q[0]], [question])
+                self.assertEqual(app.config.base_image_uri, expected)
+
     def test_scan_os_does_not_warn_about_a_digest_pinned_curated_tag(self) -> None:
         digest = "sha256:" + "0" * 64
         gum = GumStub()
@@ -16809,6 +16839,17 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("PrivateTmp=yes", staging_snippet)
         self.assertIn(BREW_SETUP_UNIT, staging_snippet)
 
+    def test_generate_recipe_copies_the_owners_files_after_the_homebrew_step(self) -> None:
+        # The Homebrew step fails the build when a login-shell directory still
+        # mentions brew. docs/using.md tells fish users to put a PATH file of
+        # their own in one of those directories, so their files have to arrive
+        # after that check, as they do in a Containerfile project.
+        app = self.make_bluebuild_app()
+        app.config.base_image_uri = "quay.io/fedora-ostree-desktops/silverblue:43"
+        app.config.brew_enabled = True
+        order = [module["type"] for module in self.recipe_document(app)["modules"]]
+        self.assertEqual(order, ["containerfile", "files", "signing"])
+
     def test_generate_recipe_full_config_parses_into_the_expected_module_sequence(self) -> None:
         app = self.make_bluebuild_app()
         app.config.packages = ["htop"]
@@ -16820,9 +16861,9 @@ class BuilderTests(unittest.TestCase):
         document = self.recipe_document(app)
         self.assertEqual(
             [module["type"] for module in document["modules"]],
-            ["files", "containerfile", "script", "systemd", "signing"],
+            ["containerfile", "files", "script", "systemd", "signing"],
         )
-        self.assertEqual(document["modules"][0]["files"], [{"source": "system", "destination": "/"}])
+        self.assertEqual(document["modules"][1]["files"], [{"source": "system", "destination": "/"}])
         self.assertEqual(document["modules"][-1], {"type": "signing"})
 
     def test_patch_bluebuild_workflow_pins_action(self) -> None:
