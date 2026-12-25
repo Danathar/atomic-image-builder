@@ -4870,6 +4870,45 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(any("brew install cosign" in message for level, message in app.gum.messages if level == "hint"))
         self.assertEqual(stub.prompts, ["Press Enter to exit to the terminal..."])
 
+    def run_preflight_without(self, missing: str) -> tuple[bool, "GumStub"]:
+        """preflight() with everything present but `missing`. Returns (started, gum)."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.ensure_available = lambda: None
+        app.gum = stub
+        with patch("atomic_image_builder.command_exists", side_effect=lambda name: name != missing):
+            with patch("atomic_image_builder.run", return_value=subprocess.CompletedProcess(["gh"], 0, "", "")):
+                with patch.object(app, "github_login_name", return_value="example"):
+                    with redirect_stdout(io.StringIO()):
+                        try:
+                            app.preflight()
+                        except SystemExit:
+                            return False, stub
+        return True, stub
+
+    def test_preflight_starts_without_dnf5_and_says_what_is_off(self) -> None:
+        # Fedora leaves dnf5 out of the Silverblue and Kinoite its installer
+        # sets up. The scan needs only rpm-ostree there, and package search
+        # and the name checks already cope without dnf5.
+        started, stub = self.run_preflight_without("dnf5")
+        self.assertTrue(started, stub.messages)
+        warnings = [message for level, message in stub.messages if level == "warn"]
+        self.assertEqual(len(warnings), 1, stub.messages)
+        self.assertIn("dnf5 is not installed", warnings[0])
+        self.assertIn("package search", warnings[0])
+        # Shown before the pause, or the main menu clears it unread.
+        self.assertEqual(stub.prompts, ["Press Enter to continue..."])
+
+    def test_preflight_says_nothing_about_dnf5_when_it_is_there(self) -> None:
+        started, stub = self.run_preflight_without("podman")
+        self.assertTrue(started, stub.messages)
+        self.assertFalse([message for _level, message in stub.messages if "dnf5" in message])
+
+    def test_preflight_still_requires_rpm_ostree(self) -> None:
+        started, stub = self.run_preflight_without("rpm-ostree")
+        self.assertFalse(started)
+        self.assertTrue(any("Missing host tools: rpm-ostree" in message for _level, message in stub.messages), stub.messages)
+
     def test_preflight_requires_github_cli(self) -> None:
         app = self.make_app()
         stub = GumStub()
@@ -5203,6 +5242,7 @@ class BuilderTests(unittest.TestCase):
         # text has to name both or it sends someone down a dead end.
         for tool in (*atomic_image_builder.PRECHECK_REQUIRED_TOOLS, *atomic_image_builder.HOST_REQUIRED_TOOLS):
             self.assertIn(tool, usage)
+        self.assertNotIn("requires dnf5", usage)
 
     def test_main_prints_help_and_exits_without_running_app(self) -> None:
         for flag in ("--help", "-h"):
@@ -17421,7 +17461,7 @@ class BuilderTests(unittest.TestCase):
             with redirect_stdout(stdout):
                 app.render_preflight_failure(
                     missing_tools=["gum", "cosign"],
-                    missing_host_tools=["dnf5"],
+                    missing_host_tools=["rpm-ostree"],
                     github_login_missing=True,
                     github_account_error=True,
                 )
@@ -17431,8 +17471,8 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("brew install gum cosign", output)
         self.assertIn("Run: gh auth login", output)
         self.assertIn("gh auth status && gh auth login", output)
-        self.assertIn("Missing host tools: dnf5", output)
-        self.assertIn("rpm-ostree", output)
+        self.assertIn("Missing host tools: rpm-ostree", output)
+        self.assertNotIn("dnf5", output)
 
     def test_render_preflight_failure_gum_path_covers_account_and_host_sections(self) -> None:
         app = self.make_app()
@@ -17444,12 +17484,12 @@ class BuilderTests(unittest.TestCase):
             with redirect_stdout(stdout):
                 app.render_preflight_failure(
                     missing_tools=[],
-                    missing_host_tools=["dnf5", "rpm-ostree"],
+                    missing_host_tools=["rpm-ostree"],
                     github_account_error=True,
                 )
         hints = [msg for level, msg in stub.messages if level == "hint"]
         self.assertTrue(any("gh auth status && gh auth login" in msg for msg in hints))
-        self.assertTrue(any("Missing host tools: dnf5, rpm-ostree" in msg for msg in hints))
+        self.assertTrue(any("Missing host tools: rpm-ostree" in msg for msg in hints))
         self.assertEqual(stub.prompts, ["Press Enter to exit to the terminal..."])
 
     def test_render_preflight_failure_plain_text_fallback_skips_absent_sections(self) -> None:
