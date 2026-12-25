@@ -17,6 +17,9 @@ The detection works like this:
   container, a Fedora image, and not the host.  So scan_os() keeps the host's
   own Fedora Atomic tag when it is rawhide, FEDORA_ATOMIC_FALLBACK_TAG or newer,
   and offers the detected version only to hosts on an older release.
+  choose_method() follows the same rule when BlueBuild has to drop a digest: it
+  offers the host's own tag.  A digest with no tag does not say which release it
+  is, so there the question names the release it offers and defaults to No.
 
 Universal Blue images are unaffected — they use :stable, which floats
 automatically.

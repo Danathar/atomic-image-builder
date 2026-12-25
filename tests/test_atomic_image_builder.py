@@ -17587,6 +17587,70 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(app.config.method, "containerfile")
         self.assertEqual(app.config.base_image_uri, digest_uri)
 
+    def choose_bluebuild_for_pinned_base(self, base: str, *, answer: bool | None = None) -> tuple[App, list[tuple[str, bool]]]:
+        """Pick BlueBuild on a digest-pinned base. No `answer` presses Enter. Returns the questions and their defaults."""
+        app = self.make_app()
+        app.config.base_image_uri = f"{base}@sha256:" + "0" * 64
+        asked: list[tuple[str, bool]] = []
+
+        def confirm(prompt: str, default: bool = False) -> bool:
+            asked.append((prompt, default))
+            return default if answer is None else answer
+
+        stub = GumStub()
+        stub.choose = lambda options, **_kwargs: [options[1]]
+        stub.confirm = confirm
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            app.choose_method(step=1, total_steps=5)
+        return app, asked
+
+    def test_choose_method_keeps_the_fedora_release_of_a_pinned_host(self) -> None:
+        # The catalog tag follows the system the tool runs on, so offering it
+        # here could move a locked host to another release on Enter (#1119).
+        # At most one of these tags is the catalog's own.
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for repo in ("quay.io/fedora-ostree-desktops/silverblue", "quay.io/fedora/fedora-silverblue"):
+            for tag in (str(oldest), str(oldest + 1), str(oldest + 2), "rawhide"):
+                with self.subTest(repo=repo, tag=tag):
+                    app, asked = self.choose_bluebuild_for_pinned_base(f"{repo}:{tag}")
+                    self.assertEqual(asked, [(f"Use the tagged {repo}:{tag} instead?", True)])
+                    self.assertEqual(app.config.method, "bluebuild")
+                    self.assertEqual(app.config.base_image_uri, f"{repo}:{tag}")
+
+    def test_choose_method_does_not_default_to_a_release_for_a_bare_fedora_digest(self) -> None:
+        repo = "quay.io/fedora-ostree-desktops/silverblue"
+        curated = f"{repo}:{FEDORA_ATOMIC_DEFAULT_TAG}"
+        question = (f"Use Fedora release {FEDORA_ATOMIC_DEFAULT_TAG} ({curated}) instead?", False)
+
+        app, asked = self.choose_bluebuild_for_pinned_base(repo)
+        self.assertEqual(asked, [question])
+        self.assertEqual(app.config.method, "containerfile")
+        self.assertEqual(app.config.base_image_uri, f"{repo}@sha256:" + "0" * 64)
+
+        app, asked = self.choose_bluebuild_for_pinned_base(repo, answer=True)
+        self.assertEqual(asked, [question])
+        self.assertEqual(app.config.method, "bluebuild")
+        self.assertEqual(app.config.base_image_uri, curated)
+
+    def test_choose_method_still_offers_the_catalog_tag_for_other_pinned_bases(self) -> None:
+        # Universal Blue tags do not follow the system the tool runs on, and
+        # an end of life Fedora release is not one to keep building on.
+        old = int(FEDORA_ATOMIC_FALLBACK_TAG) - 1
+        for base, curated in (
+            ("ghcr.io/ublue-os/bazzite:testing", "ghcr.io/ublue-os/bazzite:stable"),
+            ("ghcr.io/ublue-os/bazzite", "ghcr.io/ublue-os/bazzite:stable"),
+            (
+                f"quay.io/fedora-ostree-desktops/silverblue:{old}",
+                f"quay.io/fedora-ostree-desktops/silverblue:{FEDORA_ATOMIC_DEFAULT_TAG}",
+            ),
+        ):
+            with self.subTest(base=base):
+                app, asked = self.choose_bluebuild_for_pinned_base(base)
+                self.assertEqual(asked, [(f"Use the tagged {curated} instead?", True)])
+                self.assertEqual(app.config.method, "bluebuild")
+                self.assertEqual(app.config.base_image_uri, curated)
+
     def test_choose_method_defaults_to_containerfile_on_empty_choice(self) -> None:
         app = self.make_app()
         app.config.method = "bluebuild"

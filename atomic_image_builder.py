@@ -1112,6 +1112,15 @@ def image_reference_tag_and_digest(image_ref: str) -> tuple[str, str]:
     return tag, digest
 
 
+def is_supported_fedora_tag(image: BaseImage, tag: str) -> bool:
+    # A Fedora release that is not end of life is the host's own choice. The
+    # curated tag follows the system this tool runs on, which under `aib` is
+    # a container, so offering it could move the host up or down a release.
+    return image.provider == "Fedora Atomic" and (
+        tag == "rawhide" or (tag.isdigit() and int(tag) >= int(FEDORA_ATOMIC_FALLBACK_TAG))
+    )
+
+
 def format_daily_rebuild_note(
     cron: str,
     *,
@@ -3923,8 +3932,25 @@ class App:
             # it, so settle it here rather than at "Start GitHub build".
             matched = self.match_base_image(self.config.base_image_uri)
             self.gum.warn("BlueBuild cannot use a digest-pinned base image, and your system is pinned to one.")
-            if matched and self.gum.confirm(f"Use the tagged {matched.image_uri} instead?", default=True):
-                self.config.base_image_uri = matched.image_uri
+            tagged_uri = matched.image_uri if matched else ""
+            question = f"Use the tagged {tagged_uri} instead?"
+            default = True
+            if matched and matched.provider == "Fedora Atomic":
+                pinned_tag, _ = image_reference_tag_and_digest(self.config.base_image_uri)
+                if is_supported_fedora_tag(matched, pinned_tag):
+                    # Drop only the digest, so the host stays on its release.
+                    tagged_uri = self.config.base_image_uri.partition("@")[0]
+                    question = f"Use the tagged {tagged_uri} instead?"
+                elif not pinned_tag:
+                    # A bare digest does not say which release it is, so the
+                    # curated tag may be a move to another one. Name it, and
+                    # do not let Enter alone accept it.
+                    release, _ = image_reference_tag_and_digest(tagged_uri)
+                    self.gum.hint("The digest does not say which Fedora release your system is on.")
+                    question = f"Use Fedora release {release} ({tagged_uri}) instead?"
+                    default = False
+            if matched and self.gum.confirm(question, default=default):
+                self.config.base_image_uri = tagged_uri
             else:
                 self.config.method = "containerfile"
                 self.gum.hint("Using the Containerfile method instead, which supports digest pins.")
@@ -4663,12 +4689,7 @@ class App:
         # about: the tag matches, and the digest is what the host asked for.
         scanned_tag, scanned_digest = image_reference_tag_and_digest(base)
         curated_tag, _ = image_reference_tag_and_digest(matched.image_uri)
-        # A Fedora release that is not end of life is the host's own choice. The
-        # curated tag follows the system this tool runs on, which under `aib` is
-        # a container, so offering it could move the host up or down a release.
-        supported_fedora = matched.provider == "Fedora Atomic" and (
-            scanned_tag == "rawhide" or (scanned_tag.isdigit() and int(scanned_tag) >= int(FEDORA_ATOMIC_FALLBACK_TAG))
-        )
+        supported_fedora = is_supported_fedora_tag(matched, scanned_tag)
         if curated_tag and scanned_tag != curated_tag and (scanned_tag or scanned_digest) and not supported_fedora:
             if scanned_tag:
                 self.gum.warn(
