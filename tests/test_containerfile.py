@@ -4,12 +4,20 @@ A parser used as a test oracle is only worth what its own failures are worth:
 one that quietly accepted a malformed file, or guessed at a construct it does
 not really support, would make every assertion built on it weaker than the
 substring assertions it replaced.
+
+The last class reads this project's own Containerfile. That file uses
+instructions the parser rejects on purpose, so the class splits the RUN lines
+itself.
 """
 
+import re
 import unittest
+from pathlib import Path
 
 from _containerfile import ContainerfileError
 from _containerfile import parse as parse_containerfile
+
+CONTAINERFILE = Path(__file__).resolve().parent.parent / "Containerfile"
 
 
 class ContainerfileParserTests(unittest.TestCase):
@@ -104,6 +112,29 @@ class ContainerfileParserTests(unittest.TestCase):
         (instruction,) = parse_containerfile("RUN --mount=type=bind,ctx /ctx/build.sh\n")
         with self.assertRaises(ContainerfileError):
             instruction.mounts()
+
+
+class PublishedImageTests(unittest.TestCase):
+    def test_the_vendor_repositories_are_removed_after_the_install(self) -> None:
+        # The tool checks a package name against every repository this image
+        # has enabled. Charm's publishes packages Fedora does not, so with its
+        # file left behind the tool accepted names (`crush`, `mods`) that the
+        # user's own image build has no repository for.
+        written = []
+        left_behind = []
+        for block in re.findall(r"^RUN (?:.*\\\n)*.*", CONTAINERFILE.read_text(), flags=re.MULTILINE):
+            steps = [step.split() for step in block.replace("\\\n", " ").split(" && ")]
+            installs = [index for index, step in enumerate(steps) if step[:3] == ["dnf5", "-y", "install"]]
+            for step in steps:
+                for path in (word for word in step if re.fullmatch(r"/etc/yum\.repos\.d/\S+\.repo", word)):
+                    if step[0] == "rm":
+                        continue
+                    written.append(path)
+                    if not any(later[0] == "rm" and path in later for later in steps[installs[-1] + 1 :]):
+                        left_behind.append(path)
+        # Not vacuous: gh and gum do come from two repositories written here.
+        self.assertEqual(sorted(written), ["/etc/yum.repos.d/charm.repo", "/etc/yum.repos.d/gh-cli.repo"])
+        self.assertEqual(left_behind, [], "these repositories stay enabled in the published image")
 
 
 if __name__ == "__main__":
