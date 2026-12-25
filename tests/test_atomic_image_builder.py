@@ -7109,6 +7109,51 @@ class BuilderTests(unittest.TestCase):
         app.select_common_services()
         self.assertEqual(app.config.services, ["custom.service", COMMON_SERVICES[1][1]])
 
+    def pick_common_services(self, app: App, *names: str) -> list[str]:
+        """Tick exactly `names` on the Common Services screen. Returns what it said before the list."""
+        stub = GumStub()
+        shown: list[str] = []
+
+        def choose(options: list[str], **_kwargs: object) -> list[str]:
+            shown.extend(message for _level, message in stub.messages)
+            return [option for option in options if any(f"({name})" in option for name in names)]
+
+        stub.choose = choose
+        app.gum = stub
+        app.select_common_services()
+        return shown
+
+    def test_select_common_services_adds_the_package_a_service_needs(self) -> None:
+        # Fedora Atomic images have neither Tailscale nor Cockpit, and Bluefin
+        # has no Cockpit. `systemctl enable` for a unit that is not installed
+        # fails, and with it every build of the new repo.
+        app = self.make_app()
+        app.config.packages = ["htop"]
+        shown = self.pick_common_services(app, "sshd.service", "tailscaled.service", "cockpit.socket")
+        self.assertEqual(app.config.services, ["sshd.service", "tailscaled.service", "cockpit.socket"])
+        self.assertEqual(app.config.packages, ["htop", "tailscale", "cockpit"])
+        self.assertIn("tailscale, cockpit", " ".join(shown))
+        build_sh = app.generate_build_sh()
+        self.assertLess(build_sh.index("    cockpit"), build_sh.index("systemctl enable cockpit.socket"))
+
+    def test_select_common_services_adds_a_package_once_and_never_removes_one(self) -> None:
+        # The package may be wanted without the service, so unticking the
+        # service is no reason to drop it.
+        app = self.make_app()
+        self.pick_common_services(app, "tailscaled.service")
+        self.pick_common_services(app, "tailscaled.service")
+        self.assertEqual(app.config.packages, ["tailscale"])
+        self.pick_common_services(app)
+        self.assertEqual(app.config.services, [])
+        self.assertEqual(app.config.packages, ["tailscale"])
+
+    def test_select_common_services_adds_no_package_for_sshd(self) -> None:
+        # Every supported base image ships openssh-server.
+        app = self.make_app()
+        self.pick_common_services(app, "sshd.service")
+        self.assertEqual(app.config.services, ["sshd.service"])
+        self.assertEqual(app.config.packages, [])
+
     def test_select_common_services_back_is_noop(self) -> None:
         app = self.make_app()
         app.config.services = ["custom.service", COMMON_SERVICES[0][1]]

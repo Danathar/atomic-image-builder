@@ -621,10 +621,14 @@ INITRAMFS_SCAN_FIELDS: tuple[tuple[str, str], ...] = (
     ("initramfs-args", "Custom initramfs arguments"),
 )
 
-COMMON_SERVICES: tuple[tuple[str, str], ...] = (
-    ("SSH remote access", "sshd.service"),
-    ("Tailscale VPN", "tailscaled.service"),
-    ("Cockpit web admin", "cockpit.socket"),
+# Label, unit, and the package to install with it. Not every base image has
+# Tailscale or Cockpit, and enabling a unit that is not there fails the build.
+# All of them have openssh-server. `cockpit` pulls in cockpit-ws, which owns the
+# socket, and the parts that make the web page usable.
+COMMON_SERVICES: tuple[tuple[str, str, str], ...] = (
+    ("SSH remote access", "sshd.service", ""),
+    ("Tailscale VPN", "tailscaled.service", "tailscale"),
+    ("Cockpit web admin", "cockpit.socket", "cockpit"),
 )
 
 
@@ -4278,7 +4282,9 @@ class App:
     def select_common_services(self) -> None:
         self.gum.header("Common Services")
         self.gum.controls("Up/Down move", "x select", "Enter save", "Esc back", "Ctrl+C quit")
-        label_to_service = {f"{label} ({service})": service for label, service in COMMON_SERVICES}
+        label_to_service = {f"{label} ({service})": service for label, service, _package in COMMON_SERVICES}
+        service_packages = {service: package for _label, service, package in COMMON_SERVICES if package}
+        self.gum.hint(f"Not every base image has these packages, so ticking their service adds them: {', '.join(service_packages.values())}.")
         options = list(label_to_service)
         selected = [label for label, service in label_to_service.items() if service in self.config.services]
         try:
@@ -4295,6 +4301,8 @@ class App:
         remaining = [service for service in self.config.services if service not in label_to_service.values()]
         chosen_services = [label_to_service[label] for label in picked]
         self.config.services = unique([*remaining, *chosen_services])
+        needed = [service_packages[service] for service in chosen_services if service in service_packages]
+        self.config.packages = unique([*self.config.packages, *needed])
         self.gum.success(f"Total services configured: {len(self.config.services)}")
 
     def add_services_manually(self) -> None:
