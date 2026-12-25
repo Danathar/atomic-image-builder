@@ -9815,7 +9815,8 @@ class BuilderTests(unittest.TestCase):
                 gum = GumStub()
                 gum.confirm = confirm
                 app = self.scan_ref(f"docker://{repo}@{digest}", gum)
-                self.assertEqual(asked, [question])
+                # The scan asks unrelated questions later; only the image one matters.
+                self.assertEqual([q for q in asked if "instead?" in q[0]], [question])
                 self.assertEqual(app.config.base_image_uri, expected)
 
     def test_scan_os_does_not_warn_about_a_digest_pinned_curated_tag(self) -> None:
