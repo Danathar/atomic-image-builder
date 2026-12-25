@@ -5628,6 +5628,11 @@ class App:
         remaining = [package for package in unique(packages) if results[package] is not True]
         if remaining:
             results.update(self.lookup_host_packages(remaining, resolve_provides=False))
+        if os.environ.get("AIB_DISABLE_LOCAL_BUILD"):
+            # Set by the container image, where rpm sees the container's
+            # packages and not the host's. "Not found" is then not an answer,
+            # so keep the name as unchecked. build.sh skips it if it is wrong.
+            results = {package: found or None for package, found in results.items()}
         return results
 
     def lookup_installed_host_packages(self, packages: Sequence[str]) -> dict[str, bool | None]:
