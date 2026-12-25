@@ -42,6 +42,11 @@ LABEL org.opencontainers.image.source="https://github.com/Danathar/atomic-image-
 # `repoquery` and `makecache`, the two dnf5 subcommands the tool itself runs,
 # are core dnf5 commands rather than plugins.
 #
+# Both repo files are removed again as soon as gh and gum are installed. The
+# tool answers "does this package exist?" from every repository enabled in this
+# container, so a file left here made it accept packages only that vendor
+# publishes, for an image build that does not have the repository.
+#
 # Keys are verified in /tmp and only then installed to /etc/pki/rpm-gpg, so an
 # unverified key never occupies the path the repo files trust. The checksums
 # go through a file rather than `echo … | sha256sum -c -`, for the reason
@@ -67,6 +72,7 @@ RUN dnf5 -y install curl && \
     printf '[charm]\nname=Charm\nbaseurl=https://repo.charm.sh/yum/\nenabled=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-charm\n' > /etc/yum.repos.d/charm.repo && \
     printf '[gh-cli]\nname=packages for the GitHub CLI\nbaseurl=https://cli.github.com/packages/rpm\nenabled=1\ngpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-gh-cli\n' > /etc/yum.repos.d/gh-cli.repo && \
     dnf5 -y install git rpm-ostree gh gum python3 && \
+    rm -f /etc/yum.repos.d/charm.repo /etc/yum.repos.d/gh-cli.repo && \
     dnf5 clean all
 
 # cosign: sigstore publishes an x86_64 RPM per release but not through a
