@@ -5973,6 +5973,38 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(any("not found: typoone, typotwo" in message for message in errors), errors)
         self.assertFalse(any("uupd" in message for message in errors), errors)
 
+    def check_unlisted_removal(self, *, in_container: bool) -> tuple[App, list[str]]:
+        """Type `uupd` as a removal where neither rpm nor the repositories list it."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.spinner_result = lambda _title, command, *, cwd=None: subprocess.CompletedProcess(list(command), 0, "", "")
+        app.gum = stub
+        rpm = subprocess.CompletedProcess(["rpm"], 1, "package uupd is not installed\n", "")
+        with (
+            patch.dict("os.environ", {"AIB_DISABLE_LOCAL_BUILD": "1"} if in_container else {}),
+            patch("atomic_image_builder.command_exists", return_value=True),
+            patch("atomic_image_builder.run", return_value=rpm),
+        ):
+            kept = app.filter_available_manual_removed_packages(["uupd"])
+        return app, kept
+
+    def test_manual_removal_entry_in_the_container_keeps_a_name_it_cannot_check(self) -> None:
+        # In the published container rpm reads the container's own packages.
+        # uupd is on every Universal Blue host and in no Fedora repository, so
+        # it was refused as "not installed here" to a user who has it (#371
+        # fixed the same refusal for installs outside the container).
+        app, kept = self.check_unlisted_removal(in_container=True)
+        self.assertEqual(kept, ["uupd"])
+        self.assertFalse(app.last_manual_removed_package_check_had_missing)
+        self.assertEqual([message for level, message in app.gum.messages if level == "error"], [])
+        warnings = [message for level, message in app.gum.messages if level == "warn"]
+        self.assertEqual(warnings, ["Could not fully check some package removals on this system."])
+
+    def test_manual_removal_entry_on_the_host_still_refuses_an_unknown_name(self) -> None:
+        app, kept = self.check_unlisted_removal(in_container=False)
+        self.assertEqual(kept, [])
+        self.assertTrue(app.last_manual_removed_package_check_had_missing)
+
     def test_filter_modes_ask_the_lookup_for_their_own_build_step(self) -> None:
         app = self.make_app()
         app.gum = GumStub()
@@ -7110,6 +7142,51 @@ class BuilderTests(unittest.TestCase):
         app.gum = stub
         app.select_common_services()
         self.assertEqual(app.config.services, ["custom.service", COMMON_SERVICES[1][1]])
+
+    def pick_common_services(self, app: App, *names: str) -> list[str]:
+        """Tick exactly `names` on the Common Services screen. Returns what it said before the list."""
+        stub = GumStub()
+        shown: list[str] = []
+
+        def choose(options: list[str], **_kwargs: object) -> list[str]:
+            shown.extend(message for _level, message in stub.messages)
+            return [option for option in options if any(f"({name})" in option for name in names)]
+
+        stub.choose = choose
+        app.gum = stub
+        app.select_common_services()
+        return shown
+
+    def test_select_common_services_adds_the_package_a_service_needs(self) -> None:
+        # Fedora Atomic images have neither Tailscale nor Cockpit, and Bluefin
+        # has no Cockpit. `systemctl enable` for a unit that is not installed
+        # fails, and with it every build of the new repo.
+        app = self.make_app()
+        app.config.packages = ["htop"]
+        shown = self.pick_common_services(app, "sshd.service", "tailscaled.service", "cockpit.socket")
+        self.assertEqual(app.config.services, ["sshd.service", "tailscaled.service", "cockpit.socket"])
+        self.assertEqual(app.config.packages, ["htop", "tailscale", "cockpit"])
+        self.assertIn("tailscale, cockpit", " ".join(shown))
+        build_sh = app.generate_build_sh()
+        self.assertLess(build_sh.index("    cockpit"), build_sh.index("systemctl enable cockpit.socket"))
+
+    def test_select_common_services_adds_a_package_once_and_never_removes_one(self) -> None:
+        # The package may be wanted without the service, so unticking the
+        # service is no reason to drop it.
+        app = self.make_app()
+        self.pick_common_services(app, "tailscaled.service")
+        self.pick_common_services(app, "tailscaled.service")
+        self.assertEqual(app.config.packages, ["tailscale"])
+        self.pick_common_services(app)
+        self.assertEqual(app.config.services, [])
+        self.assertEqual(app.config.packages, ["tailscale"])
+
+    def test_select_common_services_adds_no_package_for_sshd(self) -> None:
+        # Every supported base image ships openssh-server.
+        app = self.make_app()
+        self.pick_common_services(app, "sshd.service")
+        self.assertEqual(app.config.services, ["sshd.service"])
+        self.assertEqual(app.config.packages, [])
 
     def test_select_common_services_back_is_noop(self) -> None:
         app = self.make_app()
@@ -8821,6 +8898,9 @@ class BuilderTests(unittest.TestCase):
         create_mock.assert_called_once_with()
         hints = " ".join(m for level, m in stub.messages if level == "hint")
         self.assertIn("chosen by hand", hints)
+        # Someone in a distrobox sees this too, and there the tool cannot read
+        # the state on its own, so they need the page that says how.
+        self.assertIn("docs/installing.md#distrobox", hints)
 
     def test_create_image_declining_the_fallback_starts_nothing(self) -> None:
         app = self.make_app()
@@ -9368,6 +9448,28 @@ class BuilderTests(unittest.TestCase):
         # The chooser takes the screen the moment it opens, so the results need
         # a pause or they flash past unread.
         self.assertTrue(any("carry over" in prompt for prompt in stub.prompts), stub.prompts)
+
+    def test_scan_warns_about_packages_from_other_repositories_before_the_choice(self) -> None:
+        # rpm-ostree does not record which repository a layered package came
+        # from, so Chrome or an RPM Fusion driver is ticked like any other. The
+        # base image has no such repository, and one name dnf5 cannot find
+        # fails the whole install.
+        app = self.make_app()
+        stub = GumStub()
+        shown: list[str] = []
+
+        def choose(options: list[str], **_kwargs: object) -> list[str]:
+            shown.extend(message for level, message in stub.messages if level == "hint")
+            return list(options)
+
+        stub.choose = choose
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            self.run_scan(app, self.scan_payload(["tmux", "google-chrome-stable"], []))
+        text = " ".join(shown)
+        self.assertIn("RPM Fusion", text)
+        self.assertIn("fails the build", text)
+        self.assertIn("COPR in Software Selection", text)
 
     def test_scan_results_and_the_package_chooser_are_separate_pages(self) -> None:
         # gum choose draws inline, so without a clear the results, the
@@ -13613,6 +13715,50 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("distrobox rm aib", installing)
         # The README is deliberately short, but it must still lead somewhere.
         self.assertIn("docs/installing.md", (root / "README.md").read_text())
+
+    def test_documented_distrobox_commands_hand_the_host_state_to_the_scan(self) -> None:
+        # Distrobox leaves the host's system D-Bus socket out of the box, so
+        # rpm-ostree has nothing to ask in there and the scan needs the state
+        # saved on the host first. This runs the documented lines, with the
+        # host's commands stubbed, and scans the file they hand to the tool.
+        installing = (Path(__file__).resolve().parents[1] / "docs/installing.md").read_text()
+        section = installing.split("\n### Distrobox\n", 1)[1].split("\n### ", 1)[0]
+        block = re.findall(r"```bash\n(.*?)```", section, flags=re.S)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            (home / ".cache").mkdir(parents=True)
+            host_status = Path(tmp) / "host-status.json"
+            host_status.write_text(self.classic_fedora_status("fedora:fedora/44/x86_64/silverblue", ["tmux"]))
+            stub_bin = Path(tmp) / "bin"
+            stub_bin.mkdir()
+            for name, body in {
+                "rpm-ostree": f'[ "$*" = "status --json" ] && cat "{host_status}"',
+                # `distrobox enter NAME -- COMMAND...` runs COMMAND as given.
+                "distrobox": 'if [ "$1" = enter ]; then shift 3; exec "$@"; fi',
+                "aib-tool": 'printf %s "$AIB_RPM_OSTREE_STATUS_FILE"',
+            }.items():
+                (stub_bin / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+                (stub_bin / name).chmod(0o755)
+            env = {**os.environ, "HOME": str(home), "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"}
+            result = subprocess.run(["bash", "-c", block], cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout, "the documented commands start aib-tool without the host's rpm-ostree state")
+
+            app = self.make_app()
+            app.gum = GumStub()
+            app.gum.choose = lambda options, **_kwargs: list(options)
+            with patch.dict(os.environ, {"AIB_RPM_OSTREE_STATUS_FILE": result.stdout}):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(app.scan_os(), SCAN_OK)
+        self.assertEqual(app.config.scanned_packages, ["tmux"])
+
+    def test_docs_say_the_scan_needs_an_extra_step_in_a_distrobox(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        installing = (root / "docs/installing.md").read_text()
+        scan_row = next(line for line in installing.splitlines() if line.startswith("| Create Image From This System"))
+        self.assertIn("[extra step](#distrobox)", scan_row)
+        creating = (root / "docs/using.md").read_text().split("\n## Creating an image\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("[extra step](installing.md#distrobox)", " ".join(creating.split()))
 
     def test_plain_podman_run_snippet_forwards_no_github_credential(self) -> None:
         # The same failure mode e7bc782 fixed inside the wrapper, except

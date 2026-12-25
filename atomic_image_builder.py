@@ -614,10 +614,14 @@ INITRAMFS_SCAN_FIELDS: tuple[tuple[str, str], ...] = (
     ("initramfs-args", "Custom initramfs arguments"),
 )
 
-COMMON_SERVICES: tuple[tuple[str, str], ...] = (
-    ("SSH remote access", "sshd.service"),
-    ("Tailscale VPN", "tailscaled.service"),
-    ("Cockpit web admin", "cockpit.socket"),
+# Label, unit, and the package to install with it. Not every base image has
+# Tailscale or Cockpit, and enabling a unit that is not there fails the build.
+# All of them have openssh-server. `cockpit` pulls in cockpit-ws, which owns the
+# socket, and the parts that make the web page usable.
+COMMON_SERVICES: tuple[tuple[str, str, str], ...] = (
+    ("SSH remote access", "sshd.service", ""),
+    ("Tailscale VPN", "tailscaled.service", "tailscale"),
+    ("Cockpit web admin", "cockpit.socket", "cockpit"),
 )
 
 
@@ -3777,7 +3781,8 @@ class App:
             return
         print()
         self.gum.hint("Without your system's details, the base image has to be chosen by hand.")
-        self.gum.hint("Running through the aib wrapper or distrobox lets the tool read it for you.")
+        self.gum.hint("Running through the aib wrapper lets the tool read it for you.")
+        self.gum.hint("In a distrobox, hand it over first, as docs/installing.md#distrobox shows.")
         print()
         if self.gum.confirm("Choose a base image and continue?", default=True):
             self.create_new_image()
@@ -4285,7 +4290,9 @@ class App:
     def select_common_services(self) -> None:
         self.gum.header("Common Services")
         self.gum.controls("Up/Down move", "x select", "Enter save", "Esc back", "Ctrl+C quit")
-        label_to_service = {f"{label} ({service})": service for label, service in COMMON_SERVICES}
+        label_to_service = {f"{label} ({service})": service for label, service, _package in COMMON_SERVICES}
+        service_packages = {service: package for _label, service, package in COMMON_SERVICES if package}
+        self.gum.hint(f"Not every base image has these packages, so ticking their service adds them: {', '.join(service_packages.values())}.")
         options = list(label_to_service)
         selected = [label for label, service in label_to_service.items() if service in self.config.services]
         try:
@@ -4302,6 +4309,8 @@ class App:
         remaining = [service for service in self.config.services if service not in label_to_service.values()]
         chosen_services = [label_to_service[label] for label in picked]
         self.config.services = unique([*remaining, *chosen_services])
+        needed = [service_packages[service] for service in chosen_services if service in service_packages]
+        self.config.packages = unique([*self.config.packages, *needed])
         self.gum.success(f"Total services configured: {len(self.config.services)}")
 
     def add_services_manually(self) -> None:
@@ -4710,6 +4719,14 @@ class App:
             self.gum.header("Packages To Carry Over")
             self.gum.controls("Up/Down move", "x select", "Enter continue", "Esc back", "Ctrl+C quit")
             self.menu_section("Selection", "Leave everything unselected if you want to skip carrying these packages over.")
+            # The status JSON does not say which repository a package came from,
+            # so the tool cannot sort these out for the user.
+            self.menu_section(
+                "Packages From Other Repositories",
+                "Your image can only install packages from the repositories its base image has turned on.",
+                "One from anywhere else (RPM Fusion, a COPR, a vendor such as Google) fails the build, so untick it.",
+                "You can keep a COPR package if you add its COPR in Software Selection.",
+            )
             print()
             try:
                 selected = self.gum.choose(
@@ -5677,6 +5694,11 @@ class App:
         remaining = [package for package in unique(packages) if results[package] is not True]
         if remaining:
             results.update(self.lookup_host_packages(remaining, resolve_provides=False))
+        if os.environ.get("AIB_DISABLE_LOCAL_BUILD"):
+            # Set by the container image, where rpm sees the container's
+            # packages and not the host's. "Not found" is then not an answer,
+            # so keep the name as unchecked. build.sh skips it if it is wrong.
+            results = {package: found or None for package, found in results.items()}
         return results
 
     def lookup_installed_host_packages(self, packages: Sequence[str]) -> dict[str, bool | None]:
