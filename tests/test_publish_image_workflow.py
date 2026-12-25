@@ -8,7 +8,7 @@ tests/test_workflow_dependencies.py read it to compare action pins, and
 tests/test_atomic_image_builder.py matches its path inside the cosign identity
 regex, but neither runs a line of its shell.
 
-Three of its decisions are the kind that fail silently:
+Four of its decisions are the kind that fail silently:
 
 * Only a build of `main` may tag the image `latest`. A release is published
   from a tag ref, and one cut from an older commit must not drag `latest`
@@ -20,6 +20,9 @@ Three of its decisions are the kind that fail silently:
   GHCR rejects an uppercase reference, so a regression here fails the push --
   but the tags string and the signing reference are built from that value in
   two different steps, and only one of them is exercised by a push.
+* The public tags (`latest`, `X.Y.Z`) may only ever name a signed image. When
+  they were pushed before the signing, a failed signing left `latest` on an
+  image that `contrib/aib` refuses to run, until the next merge.
 
 The version in the image tags is also a cross-artifact seam: the step reads
 field 2 of `atomic_image_builder.py --version`. That output format is the
@@ -29,8 +32,8 @@ a stub, so the seam is asserted end to end.
 
 The step's shell is extracted from the workflow rather than copied here, so
 editing publish-image.yml re-runs these assertions against the edit. `cosign`
-is a recording stub on PATH: the signing step never reaches Sigstore, and the
-case asserts on the argv it would have sent.
+and `skopeo` are recording stubs on PATH: no step here reaches Sigstore or the
+registry, and the cases assert on the argv it would have sent.
 """
 
 import os
@@ -40,12 +43,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from _workflow_steps import step_env, step_run_body
+from _workflow_steps import step_env, step_if, step_run_body, step_with
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLISH_WORKFLOW = ROOT / ".github/workflows/publish-image.yml"
 META_STEP = "Determine version, short SHA, and lowercased owner"
+PUSH_STEP = "Push to GHCR"
 SIGN_STEP = "Sign the published image"
+PUBLIC_TAGS_STEP = "Point the public tags at the signed image"
 
 # The signing step's only command. Recorded as tab-separated argv so a case
 # can assert on exact arguments rather than on a flattened command line.
@@ -62,6 +67,13 @@ if [ -n "${STUB_COSIGN_FAILS:-}" ]; then
     exit 0
 fi
 exit "${STUB_COSIGN_EXIT:-0}"
+"""
+
+# The public tags step's only command, recorded the same way.
+SKOPEO_STUB = """#!/usr/bin/env bash
+printf '%s\\t' "$@" >> "$SKOPEO_LOG"
+printf '\\n' >> "$SKOPEO_LOG"
+exit "${STUB_SKOPEO_EXIT:-0}"
 """
 
 # The retry waits between attempts; the case must not.
@@ -123,6 +135,52 @@ def run_meta_step(
                 key, _, value = line.partition("=")
                 outputs[key] = value
     return proc, outputs, short_sha
+
+
+class ReleaseTagTests(unittest.TestCase):
+    """A build of a tag goes ahead only when the tag names the commit's VERSION."""
+
+    def run_the_steps_before_the_build(self, ref: str) -> subprocess.CompletedProcess:
+        """Run each `run:` step above the build in order, up to a failing one."""
+        above, found, _ = PUBLISH_WORKFLOW.read_text().partition("      - name: Build image\n")
+        self.assertTrue(found, "publish-image.yml no longer has a 'Build image' step")
+        names = re.findall(r"^      - name: (.+)\n(?:        id: .+\n)?        run: \|$", above, re.MULTILINE)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "atomic_image_builder.py").write_bytes((ROOT / "atomic_image_builder.py").read_bytes())
+            _git(Path(tmp), "init", "-q", "-b", "main")
+            _git(Path(tmp), "commit", "-q", "--allow-empty", "-m", "initial")
+            env = {
+                **os.environ,
+                "GITHUB_REF": ref,
+                "GITHUB_REPOSITORY_OWNER": "Danathar",
+                "GITHUB_OUTPUT": str(Path(tmp) / "github_output"),
+            }
+            for name in names:
+                script = step_run_body(PUBLISH_WORKFLOW, name)
+                proc = subprocess.run(["bash", "-c", script], env=env, cwd=tmp, capture_output=True, text=True)
+                if proc.returncode:
+                    break
+        return proc
+
+    def test_a_tag_that_does_not_name_this_version_builds_nothing(self) -> None:
+        # The image's version tag is read from the script, not from the git
+        # tag. A release tagged before the bump would push its build over the
+        # previous release's `:X.Y.Z`.
+        _, outputs, _ = run_meta_step()
+        version = outputs["version"]
+        for tag in ("v0.0.1", f"v{version}-rc1"):
+            with self.subTest(tag=tag):
+                proc = self.run_the_steps_before_the_build(f"refs/tags/{tag}")
+                self.assertNotEqual(proc.returncode, 0, f"a build of {tag} would be published as :{version}")
+                self.assertIn(f"::error::The tag {tag} does not name", proc.stdout)
+                self.assertIn(version, proc.stdout)
+
+    def test_a_matching_tag_and_any_branch_go_on_to_the_build(self) -> None:
+        _, outputs, _ = run_meta_step()
+        for ref in (f"refs/tags/v{outputs['version']}", "refs/heads/main", "refs/heads/some-branch"):
+            with self.subTest(ref=ref):
+                proc = self.run_the_steps_before_the_build(ref)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 class MetaStepTests(unittest.TestCase):
@@ -191,15 +249,16 @@ class MetaStepTests(unittest.TestCase):
     def test_every_output_the_later_steps_read_is_written(self) -> None:
         _, outputs, _ = run_meta_step()
         self.assertEqual(sorted(outputs), ["owner_lc", "short_sha", "tags", "version"])
-        # Two of the four are read by a later step: `tags` by the build and
-        # `owner_lc` by the push and the signing step's `env:`. A missing one
-        # resolves to the empty string there rather than failing the run, so
-        # the image would be built untagged or pushed to `ghcr.io//...`.
+        # Three of the four are read by a later step: `tags` by the build and
+        # the public tags step, `short_sha` by the push and the public tags
+        # step, and `owner_lc` by all but the build. A missing one resolves to
+        # the empty string there rather than failing the run, so the image
+        # would be built untagged or pushed to `ghcr.io//...`.
         workflow = PUBLISH_WORKFLOW.read_text()
         consumed = {name for name in outputs if f"steps.meta.outputs.{name}" in workflow}
-        self.assertEqual(consumed, {"tags", "owner_lc"})
-        # `version` and `short_sha` are folded into `tags` and read by nothing
-        # else; they are published as separate outputs for the run's own
+        self.assertEqual(consumed, {"tags", "owner_lc", "short_sha"})
+        # `version` is folded into `tags` and read by nothing else; it is
+        # published as a separate output for the run's own
         # output view. Asserting that here keeps a later step that starts
         # reading one from looking like it was always covered.
         _, released, _ = run_meta_step(ref="refs/tags/v0.9.1")
@@ -322,6 +381,109 @@ class SignStepTests(unittest.TestCase):
         proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
         self.assertNotEqual(proc.returncode, 0)
         self.assertRegex(proc.stderr, r"DIGEST.*unbound variable")
+
+
+class PublicTagTests(unittest.TestCase):
+    """The public tags move last, and only to an image that has been signed."""
+
+    IMAGE = "ghcr.io/danathar/atomic-image-builder"
+    DIGEST = "sha256:" + "ab" * 32
+
+    def publish(
+        self, ref: str, *, cosign_exit: int = 0, skopeo_exit: int = 0
+    ) -> tuple[set[str], list[list[str]], dict[str, str], bool]:
+        """Run the steps after the build in the order the file lists them.
+
+        Stops at the first failing step, as the runner does. Returns the tags
+        the registry then has for this build, the skopeo calls, the meta
+        step's outputs, and whether every step passed.
+        """
+        _, meta, _ = run_meta_step(ref=ref)
+        values = {f"steps.meta.outputs.{name}": value for name, value in meta.items()}
+        values["steps.build-image.outputs.tags"] = meta["tags"]
+        values["steps.push-to-ghcr.outputs.digest"] = self.DIGEST
+
+        def resolve(text: str) -> str:
+            return re.sub(r"\$\{\{ (\S+) \}\}", lambda match: values[match[1]], text)
+
+        names = re.findall(r"^      - name: (.+)$", PUBLISH_WORKFLOW.read_text(), re.MULTILINE)
+        registry: set[str] = set()
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, stub in (("cosign", COSIGN_STUB), ("skopeo", SKOPEO_STUB), ("sleep", SLEEP_STUB)):
+                (Path(tmp) / name).write_text(stub)
+                (Path(tmp) / name).chmod(0o755)
+            skopeo_log = Path(tmp) / "skopeo.log"
+            skopeo_log.touch()
+            for name in names[names.index(PUSH_STEP) :]:
+                if name == PUSH_STEP:
+                    registry.update(resolve(step_with(PUBLISH_WORKFLOW, name)["tags"]).split())
+                if name not in (SIGN_STEP, PUBLIC_TAGS_STEP):
+                    continue
+                env = {
+                    **os.environ,
+                    "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}",
+                    "STUB_LOG": str(Path(tmp) / "cosign.log"),
+                    "STUB_COSIGN_EXIT": str(cosign_exit),
+                    "SKOPEO_LOG": str(skopeo_log),
+                    "STUB_SKOPEO_EXIT": str(skopeo_exit),
+                    **{key: resolve(value) for key, value in step_env(PUBLISH_WORKFLOW, name).items()},
+                }
+                script = step_run_body(PUBLISH_WORKFLOW, name)
+                proc = subprocess.run(["bash", "-c", script], env=env, cwd=tmp, capture_output=True, text=True)
+                if proc.returncode:
+                    break
+            calls = [line.split("\t")[:-1] for line in skopeo_log.read_text().splitlines()]
+        if not skopeo_exit:
+            registry.update(call[-1].rsplit(":", 1)[1] for call in calls)
+        return registry, calls, meta, proc.returncode == 0
+
+    def copy_to(self, tag: str) -> list[str]:
+        return ["copy", "--preserve-digests", f"docker://{self.IMAGE}@{self.DIGEST}", f"docker://{self.IMAGE}:{tag}"]
+
+    def test_a_failed_signing_leaves_the_public_tags_alone(self) -> None:
+        # `contrib/aib` refuses an unsigned image, so a public tag that moved
+        # before a failed signing locks out everyone who pulls it.
+        for ref in ("refs/heads/main", "refs/tags/v0.9.1"):
+            with self.subTest(ref=ref):
+                registry, calls, meta, passed = self.publish(ref, cosign_exit=1)
+                self.assertFalse(passed)
+                self.assertEqual(registry, {meta["short_sha"]}, "a public tag names an unsigned image")
+                self.assertEqual(calls, [])
+
+    def test_a_main_build_moves_latest_to_the_signed_digest(self) -> None:
+        registry, calls, meta, passed = self.publish("refs/heads/main")
+        self.assertEqual(calls, [self.copy_to("latest")])
+        self.assertTrue(passed)
+        self.assertEqual(registry, {"latest", meta["short_sha"]})
+
+    def test_a_release_build_moves_the_version_tag_and_not_latest(self) -> None:
+        registry, calls, meta, passed = self.publish("refs/tags/v0.9.1")
+        self.assertEqual(calls, [self.copy_to(meta["version"])])
+        self.assertTrue(passed)
+        self.assertEqual(registry, {meta["version"], meta["short_sha"]})
+
+    def test_a_build_of_another_branch_moves_no_public_tag(self) -> None:
+        registry, calls, meta, passed = self.publish("refs/heads/some-branch")
+        self.assertEqual(calls, [])
+        self.assertTrue(passed)
+        self.assertEqual(registry, {meta["short_sha"]})
+
+    def test_a_failed_copy_fails_the_step(self) -> None:
+        # Otherwise `latest` stays behind main with a green run.
+        registry, calls, meta, passed = self.publish("refs/heads/main", skopeo_exit=1)
+        self.assertEqual(calls, [self.copy_to("latest")])
+        self.assertFalse(passed)
+        self.assertEqual(registry, {meta["short_sha"]})
+
+    def test_the_public_tags_step_runs_last_and_only_after_a_signing_that_passed(self) -> None:
+        names = re.findall(r"^      - name: (.+)$", PUBLISH_WORKFLOW.read_text(), re.MULTILINE)
+        self.assertEqual(names[-1], PUBLIC_TAGS_STEP)
+        self.assertLess(names.index(PUSH_STEP), names.index(SIGN_STEP))
+        # An `if: always()` here would undo the order; so would letting a
+        # failed signing pass.
+        for name in (SIGN_STEP, PUBLIC_TAGS_STEP):
+            self.assertIsNone(step_if(PUBLISH_WORKFLOW, name))
+        self.assertNotIn("continue-on-error", PUBLISH_WORKFLOW.read_text())
 
 
 class WorkflowShapeTests(unittest.TestCase):
