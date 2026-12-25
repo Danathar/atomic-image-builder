@@ -4395,6 +4395,156 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(any(level == "warn" and "half-complete" in message for level, message in app.gum.messages))
         self.assertFalse(any(call[:2] == ["git", "push"] for call in calls))
 
+    # --- rotating when the clone is not the newest copy ------------------
+    # Real git against a local bare repo. The clone is as old as the update
+    # menu, and GitHub refuses a push that lacks a commit it already has.
+
+    def git_in(self, repo_dir: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", "-c", "user.name=Test User", "-c", "user.email=test@example.com", *args],
+            cwd=repo_dir, check=True, text=True, capture_output=True,
+        )
+        return proc.stdout
+
+    def clone_with_origin(self, root: Path) -> tuple[Path, Path]:
+        origin, clone = root / "origin.git", root / "clone"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        clone.mkdir()
+        self.init_signing_repo(clone)
+        (clone / STATE_FILE).write_text("{}\n")
+        self.git_in(clone, "add", STATE_FILE)
+        self.git_in(clone, "commit", "-q", "-m", "Settings")
+        self.git_in(clone, "branch", "-M", "main")
+        self.git_in(clone, "remote", "add", "origin", str(origin))
+        self.git_in(clone, "push", "-q", "origin", "main")
+        return origin, clone
+
+    def commit_from_elsewhere(self, root: Path, name: str) -> None:
+        """Change file ``name`` on the origin, the way a merged pull request or a second session does."""
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            self.git_in(root, "clone", "-q", str(root / "origin.git"), tmp)
+            (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(tmp) / name).write_text("FROM ELSEWHERE\n")
+            self.git_in(Path(tmp), "add", name)
+            self.git_in(Path(tmp), "commit", "-q", "-m", "From elsewhere")
+            self.git_in(Path(tmp), "push", "-q", "origin", "HEAD")
+
+    def rotate_with_real_git(
+        self, repo_dir: Path, *, new_key: str = "NEW PUBLIC KEY\n", on_push=None
+    ) -> tuple[GumStub, list[str]]:
+        """Rotate the key; return what was shown and the names of the secrets that were replaced."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.confirm = lambda _prompt, default=False: True
+        app.gum = stub
+        real_run = atomic_image_builder.run
+        stand_in = self.signing_run_stub()
+        replaced: list[str] = []
+
+        def fake_run(args, **options):
+            if args[:2] == ["git", "push"] and on_push is not None:
+                on_push()
+            if args[0] == "git":
+                return real_run(args, **{**options, "capture": True})
+            if args[:3] == ["gh", "secret", "set"]:
+                replaced.append(args[3])
+            result = stand_in(args, **options)
+            if args[0] == "cosign":
+                (options["cwd"] / "cosign.pub").write_text(new_key)
+            return result
+
+        with patch("atomic_image_builder.command_exists", return_value=True):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                try:
+                    app.rotate_signing_key(repo_dir)
+                except KeyboardInterrupt:
+                    stub.messages.append(("raised", "KeyboardInterrupt"))
+        return stub, replaced
+
+    def test_rotate_signing_key_pushes_when_the_repo_gained_a_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, clone = self.clone_with_origin(Path(tmp))
+            self.commit_from_elsewhere(Path(tmp), ".github/workflows/build.yml")
+            stub, _replaced = self.rotate_with_real_git(clone)
+            self.assertEqual([message for level, message in stub.messages if level == "error"], [])
+            self.assertEqual(self.git_in(origin, "show", "main:cosign.pub"), "NEW PUBLIC KEY\n")
+            self.assertEqual(self.git_in(origin, "show", "main:.github/workflows/build.yml"), "FROM ELSEWHERE\n")
+
+    def test_rotate_signing_key_can_be_run_again_after_a_refused_push(self) -> None:
+        # The warning after a failed push says to run it again. The first try
+        # left its commit in the clone.
+        def refuse() -> None:
+            raise CommandError("push refused")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, clone = self.clone_with_origin(Path(tmp))
+            stub, _replaced = self.rotate_with_real_git(clone, new_key="FIRST TRY\n", on_push=refuse)
+            self.assertTrue(any("half-complete" in message for level, message in stub.messages if level == "warn"))
+            self.commit_from_elsewhere(Path(tmp), ".github/workflows/build.yml")
+            (clone / "cosign.pub").write_text("LEFT BY A FAILED COMMIT\n")
+            stub, _replaced = self.rotate_with_real_git(clone)
+            self.assertEqual([message for level, message in stub.messages if level == "error"], [])
+            self.assertEqual(self.git_in(origin, "show", "main:cosign.pub"), "NEW PUBLIC KEY\n")
+
+    def test_rotate_signing_key_replaces_nothing_when_the_clone_cannot_catch_up(self) -> None:
+        # Another session pushed its own new key, so the commit left by a
+        # refused push conflicts with it.
+        with tempfile.TemporaryDirectory() as tmp:
+            _origin, clone = self.clone_with_origin(Path(tmp))
+            (clone / "cosign.pub").write_text("NEVER PUSHED\n")
+            self.git_in(clone, "commit", "-q", "-a", "-m", "Rotate cosign signing key")
+            self.commit_from_elsewhere(Path(tmp), "cosign.pub")
+            stub, replaced = self.rotate_with_real_git(clone)
+            self.assertEqual(replaced, [])
+            errors = [message for level, message in stub.messages if level == "error"]
+            self.assertEqual(len(errors), 1)
+            self.assertIn("The signing key was not changed.", errors[0])
+            self.assertEqual(stub.prompts, ["Press Enter to return to the update menu..."])
+            # The clone is still usable: no rebase is left half done in it.
+            self.assertEqual(self.git_in(clone, "branch", "--show-current"), "main\n")
+            self.assertEqual((clone / "cosign.pub").read_text(), "NEVER PUSHED\n")
+
+    def test_rotate_signing_key_replaces_nothing_when_another_session_saved_settings(self) -> None:
+        # Catching up here would let this session's next "Save and push
+        # changes" write its older settings over the ones just saved.
+        with tempfile.TemporaryDirectory() as tmp:
+            _origin, clone = self.clone_with_origin(Path(tmp))
+            before = self.git_in(clone, "rev-parse", "HEAD")
+            self.commit_from_elsewhere(Path(tmp), STATE_FILE)
+            stub, replaced = self.rotate_with_real_git(clone)
+            self.assertEqual(replaced, [])
+            errors = [message for level, message in stub.messages if level == "error"]
+            self.assertEqual(len(errors), 1)
+            self.assertIn("The signing key was not changed.", errors[0])
+            self.assertIn("someone saved new settings", errors[0])
+            self.assertEqual(stub.prompts, ["Press Enter to return to the update menu..."])
+            self.assertEqual(self.git_in(clone, "rev-parse", "HEAD"), before)
+            self.assertEqual(self.git_in(clone, "status", "--porcelain"), "")
+
+    def test_rotate_signing_key_replaces_nothing_when_github_cannot_be_reached(self) -> None:
+        # Here the fetch fails and no rebase starts, so there is none to
+        # undo, and that must not hide the message.
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, clone = self.clone_with_origin(Path(tmp))
+            origin.rename(Path(tmp) / "gone")
+            stub, replaced = self.rotate_with_real_git(clone)
+        self.assertEqual(replaced, [])
+        errors = [message for level, message in stub.messages if level == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("The signing key was not changed.", errors[0])
+        self.assertEqual(stub.prompts, ["Press Enter to return to the update menu..."])
+
+    def test_rotate_signing_key_ctrl_c_during_the_push_says_it_is_half_done(self) -> None:
+        def interrupt() -> None:
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _origin, clone = self.clone_with_origin(Path(tmp))
+            stub, replaced = self.rotate_with_real_git(clone, on_push=interrupt)
+        self.assertEqual(replaced, ["COSIGN_PASSWORD", "SIGNING_SECRET"])
+        self.assertIn("half-complete", " ".join(message for level, message in stub.messages if level == "warn"))
+        self.assertIn(("raised", "KeyboardInterrupt"), stub.messages)
+
     # ── shared signing-key provisioning ─────────────────────────────────
     # ensure_signing_ready and rotate_signing_key run the same generate-and-
     # upload sequence through generate_and_upload_signing_key. These pin the
@@ -7970,6 +8120,45 @@ class BuilderTests(unittest.TestCase):
             self._push_update_after_new_signing_secrets([False, True, False, True], push_rc=1, generated=False)
 
         self.assertEqual(str(caught.exception), "git push failed: rejected")
+
+    def test_push_update_ctrl_c_before_the_push_lands_warns_of_the_split(self) -> None:
+        # Ctrl+C quits the tool, so it is an exit like the others: it says that
+        # the uploaded key and cosign.pub differ, until the push has landed.
+        for interrupt_at, generated, warnings in (
+            ("Push final changes", True, 1),
+            ("git push", True, 1),
+            ("Press Enter", True, 0),
+            ("git push", False, 0),
+        ):
+            with self.subTest(interrupt_at=interrupt_at, generated=generated), tempfile.TemporaryDirectory() as tmp:
+                app = self.make_app()
+                stub = GumStub()
+
+                def reach(step: str, result=None, interrupt_at=interrupt_at):
+                    if step.startswith(interrupt_at):
+                        raise KeyboardInterrupt
+                    return result
+
+                def fake_ensure(*_args, app=app, generated=generated, **_kwargs) -> bool:
+                    app.generated_cosign_pub = "NEW PUBLIC KEY\n" if generated else None
+                    return True
+
+                def fake_run(args, reach=reach, **_kwargs):
+                    return reach(" ".join(args), subprocess.CompletedProcess(list(args), 0, "", ""))
+
+                stub.confirm = lambda prompt, default=False, reach=reach: reach(prompt, default)
+                stub.enter_to_continue = reach
+                app.gum = stub
+                with patch("atomic_image_builder.run", side_effect=fake_run):
+                    with patch.object(app, "repo_default_branch", return_value="main"):
+                        with patch.object(app, "ensure_signing_ready", side_effect=fake_ensure):
+                            with patch.object(app, "write_project_files"):
+                                with patch.object(app, "repo_diff_summary", side_effect=["one", "two"]):
+                                    with redirect_stdout(io.StringIO()):
+                                        with self.assertRaises(KeyboardInterrupt):
+                                            app.push_update("example", "test-image", Path(tmp))
+                split = [message for level, message in stub.messages if level == "warn" and "cosign.pub was not pushed" in message]
+                self.assertEqual(len(split), warnings, "warnings that cosign.pub was not pushed")
 
     def test_push_update_shows_final_full_diff_before_reconfirming(self) -> None:
         # When signing changes the diff, asking to view the final full diff
@@ -16038,6 +16227,15 @@ class BuilderTests(unittest.TestCase):
         libyaml_document = parse_with_libyaml(recipe)
         if libyaml_document is not None:
             self.assertEqual(libyaml_document["description"], "My 🚀 Ünïcødé 图像")
+
+    def test_generate_recipe_drops_description_characters_that_break_the_image_label(self) -> None:
+        # The recipe is valid YAML with these characters in it. BlueBuild then
+        # writes the description, unescaped, into `LABEL <name>="<text>"` in
+        # the Containerfile it builds from, where a double quote ends the
+        # value, a backslash escapes and a dollar sign expands a variable.
+        app = self.make_bluebuild_app()
+        app.config.image_desc = 'My "really nice" 14" desktop, `$5` C:\\'
+        self.assertEqual(self.recipe_document(app)["description"], "My really nice 14 desktop, 5 C:")
 
     def test_generate_recipe_escapes_a_control_character_in_the_description(self) -> None:
         # The other side of the #360 fix: writing non-ASCII raw must stop at
