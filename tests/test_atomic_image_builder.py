@@ -8550,6 +8550,9 @@ class BuilderTests(unittest.TestCase):
         create_mock.assert_called_once_with()
         hints = " ".join(m for level, m in stub.messages if level == "hint")
         self.assertIn("chosen by hand", hints)
+        # Someone in a distrobox sees this too, and there the tool cannot read
+        # the state on its own, so they need the page that says how.
+        self.assertIn("docs/installing.md#distrobox", hints)
 
     def test_create_image_declining_the_fallback_starts_nothing(self) -> None:
         app = self.make_app()
@@ -13267,6 +13270,50 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("distrobox rm aib", installing)
         # The README is deliberately short, but it must still lead somewhere.
         self.assertIn("docs/installing.md", (root / "README.md").read_text())
+
+    def test_documented_distrobox_commands_hand_the_host_state_to_the_scan(self) -> None:
+        # Distrobox leaves the host's system D-Bus socket out of the box, so
+        # rpm-ostree has nothing to ask in there and the scan needs the state
+        # saved on the host first. This runs the documented lines, with the
+        # host's commands stubbed, and scans the file they hand to the tool.
+        installing = (Path(__file__).resolve().parents[1] / "docs/installing.md").read_text()
+        section = installing.split("\n### Distrobox\n", 1)[1].split("\n### ", 1)[0]
+        block = re.findall(r"```bash\n(.*?)```", section, flags=re.S)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            (home / ".cache").mkdir(parents=True)
+            host_status = Path(tmp) / "host-status.json"
+            host_status.write_text(self.classic_fedora_status("fedora:fedora/44/x86_64/silverblue", ["tmux"]))
+            stub_bin = Path(tmp) / "bin"
+            stub_bin.mkdir()
+            for name, body in {
+                "rpm-ostree": f'[ "$*" = "status --json" ] && cat "{host_status}"',
+                # `distrobox enter NAME -- COMMAND...` runs COMMAND as given.
+                "distrobox": 'if [ "$1" = enter ]; then shift 3; exec "$@"; fi',
+                "aib-tool": 'printf %s "$AIB_RPM_OSTREE_STATUS_FILE"',
+            }.items():
+                (stub_bin / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+                (stub_bin / name).chmod(0o755)
+            env = {**os.environ, "HOME": str(home), "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"}
+            result = subprocess.run(["bash", "-c", block], cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout, "the documented commands start aib-tool without the host's rpm-ostree state")
+
+            app = self.make_app()
+            app.gum = GumStub()
+            app.gum.choose = lambda options, **_kwargs: list(options)
+            with patch.dict(os.environ, {"AIB_RPM_OSTREE_STATUS_FILE": result.stdout}):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(app.scan_os(), SCAN_OK)
+        self.assertEqual(app.config.scanned_packages, ["tmux"])
+
+    def test_docs_say_the_scan_needs_an_extra_step_in_a_distrobox(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        installing = (root / "docs/installing.md").read_text()
+        scan_row = next(line for line in installing.splitlines() if line.startswith("| Create Image From This System"))
+        self.assertIn("[extra step](#distrobox)", scan_row)
+        creating = (root / "docs/using.md").read_text().split("\n## Creating an image\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("[extra step](installing.md#distrobox)", " ".join(creating.split()))
 
     def test_plain_podman_run_snippet_forwards_no_github_credential(self) -> None:
         # The same failure mode e7bc782 fixed inside the wrapper, except

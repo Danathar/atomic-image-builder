@@ -3758,7 +3758,8 @@ class App:
             return
         print()
         self.gum.hint("Without your system's details, the base image has to be chosen by hand.")
-        self.gum.hint("Running through the aib wrapper or distrobox lets the tool read it for you.")
+        self.gum.hint("Running through the aib wrapper lets the tool read it for you.")
+        self.gum.hint("In a distrobox, hand it over first, as docs/installing.md#distrobox shows.")
         print()
         if self.gum.confirm("Choose a base image and continue?", default=True):
             self.create_new_image()

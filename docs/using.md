@@ -18,8 +18,9 @@ whether your system is one of them.
 
 **If the scan cannot run**, the tool says so and offers to let you pick a base
 image by hand instead. That happens with a bare `podman run`, which has no
-access to your host's state — the `aib` wrapper and distrobox both hand it in,
-so neither hits this. See
+access to your host's state. The `aib` wrapper hands it in, so it does not hit
+this, and a distrobox needs one [extra step](installing.md#distrobox) to do the
+same. See
 [container limitations](installing.md#limitations-of-running-in-a-container).
 
 ## Make the package readable before you switch

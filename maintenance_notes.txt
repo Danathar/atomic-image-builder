@@ -334,11 +334,12 @@ missing or unreadable file, or a file whose contents are not valid JSON, produce
 the same "Failed to read rpm-ostree status." error path as a real invocation
 failure would.
 
-The container wrapper (contrib/aib) is the only intended consumer: it captures
-`rpm-ostree status --json` on the host, mounts the result read-only into the
-container, and points this variable at the in-container path. This variable is
-not documented in the beginner-facing README; it is an integration detail of the
-container distribution, not a user-facing setting.
+The container wrapper (contrib/aib) captures `rpm-ostree status --json` on the
+host, mounts the result read-only into the container, and points this variable
+at the in-container path. The Distrobox section of docs/installing.md has the
+user do the same by hand, because Distrobox does not link the host's system
+D-Bus socket into a box either. Nothing else sets it: it is an integration
+detail of the container distribution, not a user-facing setting.
 
 Local Build Disable: AIB_DISABLE_LOCAL_BUILD
 --------------------------------------------
