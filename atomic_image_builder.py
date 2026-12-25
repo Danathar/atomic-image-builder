@@ -2895,7 +2895,11 @@ class Gum:
         # description like "- Doug's daily driver" could be typed in once and
         # never edited again: require_interactive_success() read the usage
         # error as Esc and the menu came straight back. See #362.
-        args = ["gum", "input", "--no-show-help", f"--prompt={prompt}"]
+        #
+        # gum input stops at 400 characters by default and drops the rest
+        # without a word, which cut a pasted package list in the middle of a
+        # name. 0 means no limit, and is already the default of `gum write`.
+        args = ["gum", "input", "--no-show-help", "--char-limit=0", f"--prompt={prompt}"]
         args.extend(["--prompt.foreground", str(ACCENT_COLOR), "--cursor.foreground", str(ACCENT_COLOR)])
         if value is not None:
             args.append(f"--value={value}")
