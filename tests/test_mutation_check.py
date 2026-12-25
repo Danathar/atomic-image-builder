@@ -15,9 +15,11 @@ import contextlib
 import io
 import json
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -392,8 +394,11 @@ class CheckTests(unittest.TestCase):
         def skip(session, lines, spans):
             calls.append(("skip", session.name, lines, bool(spans)))
 
+        def run_until(command, deadline):
+            calls.append(("cosmic-ray", command[-3]))
+
         with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
-            mutation_check, cosmic_ray=cosmic_ray, git=git, skip_unwanted=skip
+            mutation_check, cosmic_ray=cosmic_ray, git=git, skip_unwanted=skip, run_until=run_until
         ):
             counts, found = mutation_check.check("coverage_badge.py", "origin/main", Path(tmp))
             config = (Path(tmp) / "coverage_badge.py.toml").read_text()
@@ -413,7 +418,7 @@ class CheckTests(unittest.TestCase):
 
     def test_a_hook_path_becomes_a_flat_session_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
-            mutation_check, cosmic_ray=mock.Mock(return_value=""), git=mock.Mock(return_value=""), skip_unwanted=mock.Mock()
+            mutation_check, cosmic_ray=mock.Mock(return_value=""), git=mock.Mock(return_value=""), skip_unwanted=mock.Mock(), run_until=mock.Mock()
         ):
             mutation_check.check(".claude/hooks/gate_git_diff.py", "main", Path(tmp))
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [".claude_hooks_gate_git_diff.py.toml"])
@@ -462,7 +467,7 @@ class MainTests(unittest.TestCase):
             "coverage_badge.py": [{"module": "coverage_badge.py", "line_number": 1, "operator": "core/AddNot", "line": "ok", "function": None}],
             "atomic_image_builder.py": [{"module": "atomic_image_builder.py", "line_number": 9, "operator": "core/AddNot", "line": "new", "function": None}],
         }
-        check = mock.Mock(side_effect=lambda target, base, workdir: ({"survived": 1}, found[target]))
+        check = mock.Mock(side_effect=lambda target, base, workdir, deadline: ({"survived": 1}, found[target]))
         code, out, _, _, check, _ = self.run_main(
             ["--base", "b"], changed="coverage_badge.py\natomic_image_builder.py\nREADME.md\n", check=check
         )
@@ -502,6 +507,130 @@ class MainTests(unittest.TestCase):
                 plain = mutation_check.git("diff", "--name-only", "HEAD~1", "--", "coverage_badge.py")
             self.assertEqual(plain, "coverage_badge.py\n")
             self.assertEqual(listed, "")
+
+
+def running(pid: int) -> bool:
+    """Whether `pid` is still running after a few seconds' grace; a zombie is not."""
+    for _ in range(100):
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        if not state or state.startswith("Z"):
+            return False
+        time.sleep(0.05)
+    return True
+
+
+# Stands in for cosmic-ray. `exec` does what a real one is doing when the budget
+# runs out: the module holds a mutant, and a test process runs in a session of
+# its own.
+FAKE_COSMIC_RAY = """
+import subprocess, sys, time
+from pathlib import Path
+
+here = Path(__file__).parent
+if sys.argv[1] == "dump":
+    print((here / "dump").read_text())
+elif sys.argv[1] == "exec":
+    (here / "coverage_badge.py").write_text("mutant = True\\n")
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    (here / "child").write_text(str(child.pid))
+    time.sleep(60)
+"""
+
+
+class BudgetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.ledger = self.root / "ledger.json"
+        self.ledger.write_text(json.dumps({"accepted": []}))
+
+    def run_main(self, argv, **patches):
+        stdout = io.StringIO()
+        with mock.patch.multiple(mutation_check, **patches), mock.patch.object(
+            mutation_check.os, "chdir"
+        ), contextlib.redirect_stdout(stdout):
+            code = mutation_check.main(["--base", "b", "--ledger", str(self.ledger), *argv])
+        return code, stdout.getvalue()
+
+    def test_a_cut_off_run_reports_restores_the_module_and_fails(self) -> None:
+        module = self.root / "coverage_badge.py"
+        module.write_bytes(b"x = 1\r\n")
+        fake = self.root / "fake.py"
+        fake.write_text(FAKE_COSMIC_RAY)
+        (self.root / "dump").write_text(
+            "\n".join(
+                [
+                    dump_row("core/NumberReplacer", 1, "survived", module="coverage_badge.py"),
+                    dump_row("core/AddNot", 1, None, module="coverage_badge.py"),
+                ]
+            )
+        )
+        code, out = self.run_main(
+            ["--budget-minutes", "0.1"],
+            ROOT=self.root,
+            COSMIC_RAY=(sys.executable, str(fake)),
+            git=mock.Mock(side_effect=lambda *args: "coverage_badge.py\n" if "--name-only" in args else ""),
+            skip_unwanted=mock.Mock(),
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(module.read_bytes(), b"x = 1\r\n")
+        self.assertFalse(running(int((self.root / "child").read_text())), "the test process outlived the budget")
+        self.assertIn("0.1-minute time budget ran out. Mutants not run: 1.", out)
+        self.assertIn("`coverage_badge.py:1`", out)
+
+    def test_modules_past_the_budget_are_listed_as_not_started(self) -> None:
+        check = mock.Mock(return_value=({"killed": 1}, []))
+        with mock.patch.object(mutation_check.time, "monotonic", side_effect=[0.0, 1.0, 3000.0]):
+            code, out = self.run_main(
+                [], check=check, git=mock.Mock(return_value="atomic_image_builder.py\ncoverage_badge.py\n")
+            )
+        self.assertEqual(code, 1)
+        self.assertEqual(check.call_count, 1)
+        self.assertEqual(check.call_args.args[3], 3000.0)
+        self.assertIn("- `coverage_badge.py`: not started\n", out)
+        self.assertIn("50-minute time budget ran out", out)
+        self.assertIn("Modules not started: `coverage_badge.py`.", out)
+        self.assertIn("No surviving mutant outside the ledger among the mutants that ran.", out)
+        self.assertNotIn("No module in the mutation table changed.", out)
+
+    def test_zero_means_no_limit(self) -> None:
+        check = mock.Mock(return_value=({"killed": 1}, []))
+        code, out = self.run_main(["--budget-minutes", "0"], check=check, git=mock.Mock(return_value="coverage_badge.py\n"))
+        self.assertEqual(code, 0)
+        self.assertIsNone(check.call_args.args[3])
+        self.assertNotIn("Incomplete", out)
+
+    def test_rejects_a_negative_budget(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            mutation_check.main(["--base", "b", "--budget-minutes", "-1"])
+
+
+class RunUntilTests(unittest.TestCase):
+    def test_a_command_that_fails_in_time_raises_with_its_stderr(self) -> None:
+        command = [sys.executable, "-c", "import sys; sys.exit('boom')"]
+        with self.assertRaises(subprocess.CalledProcessError) as raised:
+            mutation_check.run_until(command, time.monotonic() + 60)
+        self.assertEqual((raised.exception.cmd, raised.exception.stderr), (command, "boom\n"))
+        mutation_check.run_until([sys.executable, "-c", ""], None)
+
+    def test_a_terminated_run_stops_its_command_and_restores_the_handler(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "pid"
+            code = (
+                "import os, signal, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); "
+                "os.kill(os.getppid(), signal.SIGTERM); time.sleep(60)"
+            )
+            before = signal.getsignal(signal.SIGTERM)
+            with self.assertRaises(SystemExit) as raised:
+                mutation_check.run_until([sys.executable, "-c", code, str(pid_file)], None)
+            self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
+            self.assertFalse(running(int(pid_file.read_text())))
+            self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_descendants_are_the_tree_below_the_root_only(self) -> None:
+        listing = " 1 0\n 10 1\n 11 10\n 12 11\n 20 1\n 21 20\n"
+        self.assertEqual(mutation_check.descendants(listing, 10), [10, 11, 12])
 
 
 class TargetTableTests(unittest.TestCase):
