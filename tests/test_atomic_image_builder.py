@@ -9727,7 +9727,7 @@ class BuilderTests(unittest.TestCase):
 
         stub.confirm = confirm
         app.gum = stub
-        older = str(int(FEDORA_ATOMIC_DEFAULT_TAG) - 1)
+        older = str(int(FEDORA_ATOMIC_FALLBACK_TAG) - 1)
         status_payload = self.classic_fedora_status(f"fedora:fedora/{older}/x86_64/kinoite", [])
         with patch("atomic_image_builder.command_exists", side_effect=lambda name: name == "rpm-ostree"):
             with patch(
@@ -10011,11 +10011,62 @@ class BuilderTests(unittest.TestCase):
         warnings = [m for level, m in app.gum.messages if level == "warn"]
         self.assertEqual(warnings, [])
 
+    def scan_fedora_tag(self, tag: str, tool_release: int) -> tuple[App, list[str]]:
+        """Scan a Silverblue host on `tag` with the tool running on Fedora `tool_release`.
+
+        Returns the app and every question that offered another tag.
+        """
+        images = tuple(
+            dataclasses.replace(image, image_uri=f"{image.image_uri.rsplit(':', 1)[0]}:{tool_release}")
+            if image.provider == "Fedora Atomic"
+            else image
+            for image in BASE_IMAGES
+        )
+        stub = GumStub()
+        offers: list[str] = []
+
+        def confirm(prompt: str, default: bool = False) -> bool:
+            offers.append(prompt)
+            return default
+
+        stub.confirm = confirm
+        with patch("atomic_image_builder.BASE_IMAGES", images):
+            result, app, _stub = self.run_scan_with_status(
+                {
+                    "container-image-reference": f"ostree-unverified-registry:quay.io/fedora-ostree-desktops/silverblue:{tag}",
+                    "requested-packages": ["htop"],
+                },
+                gum=stub,
+            )
+        self.assertEqual(result, SCAN_OK)
+        return app, offers
+
+    def test_scan_os_keeps_a_supported_fedora_release_wherever_the_tool_runs(self) -> None:
+        # The recommended tag follows the system the tool runs on. That is the
+        # host under Homebrew and Fedora's container image under `aib`, so the
+        # same host was offered an upgrade by one, and by a tool on an older
+        # system than the host, a downgrade. Both had Yes as the default.
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for tool_release in (oldest, oldest + 1):
+            for tag in (str(oldest), str(oldest + 1), str(oldest + 2), "rawhide"):
+                with self.subTest(tool_release=tool_release, tag=tag):
+                    app, offers = self.scan_fedora_tag(tag, tool_release)
+                    self.assertEqual(offers, [])
+                    self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{tag}")
+
+    def test_scan_os_still_offers_a_newer_tag_to_an_unsupported_fedora_release(self) -> None:
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for tag in (str(oldest - 1), "testing"):
+            with self.subTest(tag=tag):
+                app, offers = self.scan_fedora_tag(tag, oldest)
+                self.assertEqual(offers, [f"Use the recommended :{oldest} tag instead?"])
+                self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{oldest}")
+
     def test_scan_os_offers_the_curated_tag_to_a_fedora_official_location_host(self) -> None:
         # The tag comparison is against the curated entry the alias resolved
         # to, so a host behind the recommended release is offered it exactly
         # as one on fedora-ostree-desktops would be.
-        app = self.scan_fedora_official_location(str(int(FEDORA_ATOMIC_DEFAULT_TAG) - 1))
+        app = self.scan_fedora_official_location(str(int(FEDORA_ATOMIC_FALLBACK_TAG) - 1))
 
         self.assertEqual(app.config.base_image_name, "Fedora Silverblue")
         self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{FEDORA_ATOMIC_DEFAULT_TAG}")
