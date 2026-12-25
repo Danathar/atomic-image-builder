@@ -2635,6 +2635,14 @@ def run(
     # catches, so the session died and the pending update with it (#372).
     # Showing U+FFFD in its place is the right outcome: the diff is still
     # readable, and the byte is the user's to fix in their own repo.
+    #
+    # gh also has to forget two settings of the user's shell. Either one makes
+    # it put colour codes in output it writes to a pipe, --json included, and
+    # json.loads() cannot read those. Some gh commands run under "gum spin".
+    if args[0] == "gh" or tuple(args[:2]) == ("gum", "spin"):
+        env = dict(os.environ if env is None else env)
+        for name in ("CLICOLOR_FORCE", "GH_FORCE_TTY"):
+            env.pop(name, None)
     proc = subprocess.run(
         list(args),
         cwd=str(cwd) if cwd else None,
