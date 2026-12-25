@@ -12698,7 +12698,12 @@ class BuilderTests(unittest.TestCase):
         stub.confirm = lambda _prompt, default=False: True
         stub.pager = Gum.pager.__get__(stub, GumStub)
         app.gum = stub
-        completed = subprocess.CompletedProcess(["gum", "pager"], 1, None, None)
+
+        def fake_run(args, *, capture=True, **_kwargs):
+            # Like the real run(): the output is None only when it is not captured.
+            output = "" if capture else None
+            return subprocess.CompletedProcess(list(args), 1 if args[0] == "gum" else 0, output, output)
+
         with tempfile.TemporaryDirectory() as tmp:
             repo_dir = Path(tmp)
             with patch.object(app, "repo_default_branch", return_value="main"):
@@ -12706,7 +12711,7 @@ class BuilderTests(unittest.TestCase):
                     with patch.object(app, "repo_diff_summary", return_value=" M Containerfile"):
                         with patch.object(app, "show_managed_repo_warning"):
                             with patch.object(app, "repo_full_diff", return_value="diff --git a b"):
-                                with patch("atomic_image_builder.run", return_value=completed) as run_mock:
+                                with patch("atomic_image_builder.run", side_effect=fake_run) as run_mock:
                                     with redirect_stdout(io.StringIO()):
                                         with self.assertRaises(CommandError):
                                             app.push_update("example", "repo", repo_dir)
