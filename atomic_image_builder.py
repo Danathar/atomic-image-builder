@@ -4812,7 +4812,16 @@ class App:
                 self.gum.warn(
                     f"Your system is pinned to a digest rather than a tag, but this tool recommends :{curated_tag} for {matched.name}."
                 )
-            if self.gum.confirm(f"Use the recommended :{curated_tag} tag instead?", default=True):
+            question = f"Use the recommended :{curated_tag} tag instead?"
+            default = True
+            if matched.provider == "Fedora Atomic" and not scanned_tag:
+                # Same rule as choose_method: a bare digest does not say which
+                # release it is, so the curated tag may be a move to another
+                # one. Name it, and do not let Enter alone accept it.
+                self.gum.hint("The digest does not say which Fedora release your system is on.")
+                question = f"Use Fedora release {curated_tag} ({matched.image_uri}) instead?"
+                default = False
+            if self.gum.confirm(question, default=default):
                 self.config.base_image_uri = matched.image_uri
 
         self.gum.header("Scan Results")
@@ -8043,15 +8052,10 @@ class App:
             f"image-version: {yaml_scalar(image_version)}",
             "",
             "modules:",
-            "  - type: files",
-            "    files:",
-            "      - source: system",
-            "        destination: /",
         ]
 
         if self.config.brew_enabled:
             lines.extend([
-                "",
                 "  - type: containerfile",
                 "    snippets:",
                 f"      - COPY --from={UNIVERSAL_BLUE_BREW_IMAGE} /system_files /",
@@ -8073,7 +8077,20 @@ class App:
                 # BlueBuild hands each to the build shell intact.
                 "      - |",
                 *brew_setup_staging_run_lines(indent="        "),
+                "",
             ])
+
+        # After the Homebrew module, which fails the build if anything in a
+        # login-shell directory still mentions brew. That check is about the
+        # brew layer's files; copied in first, a PATH file the owner keeps in
+        # files/system would trip it. build.sh copies system_files/ after the
+        # same step.
+        lines.extend([
+            "  - type: files",
+            "    files:",
+            "      - source: system",
+            "        destination: /",
+        ])
 
         if self.config.removed_packages:
             # The dnf module runs remove and install as two transactions, which

@@ -19,7 +19,7 @@ The detection works like this:
   and offers the detected version only to hosts on an older release.
   choose_method() follows the same rule when BlueBuild has to drop a digest: it
   offers the host's own tag.  A digest with no tag does not say which release it
-  is, so there the question names the release it offers and defaults to No.
+  is, so there both questions name the release they offer and default to No.
 
 Universal Blue images are unaffected — they use :stable, which floats
 automatically.
