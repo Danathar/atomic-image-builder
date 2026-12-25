@@ -224,6 +224,13 @@ COPR_REPO_RE = re.compile(r"^@?[A-Za-z0-9._][A-Za-z0-9._-]*/[A-Za-z0-9._:-]+$")
 # fails under `set -e` on every build, and the BlueBuild systemd module passes
 # the same token to its own systemctl call, where no "--" can be added.
 SERVICE_TOKEN_RE = re.compile(r"^[A-Za-z0-9@._:+][A-Za-z0-9@._:+-]*$")
+# Characters that would end, escape or expand something inside a double-quoted
+# value in a file this tool does not render itself: the Justfile puts the
+# values of image-template.env into shell commands, and BlueBuild puts the
+# recipe's description, unescaped, into a Containerfile LABEL. They are removed
+# rather than escaped: an escape that suits BlueBuild today would show up as a
+# stray backslash once BlueBuild escapes the value itself.
+QUOTED_VALUE_UNSAFE_RE = re.compile(r'["\\$`]')
 # The repo name becomes the image name in ghcr.io/<owner>/<repo>, so it has to
 # satisfy the container-reference grammar as well as GitHub's naming rules.
 # This is distribution/reference's path-component production: alphanumeric runs
@@ -2745,6 +2752,14 @@ def run(
     # catches, so the session died and the pending update with it (#372).
     # Showing U+FFFD in its place is the right outcome: the diff is still
     # readable, and the byte is the user's to fix in their own repo.
+    #
+    # gh also has to forget two settings of the user's shell. Either one makes
+    # it put colour codes in output it writes to a pipe, --json included, and
+    # json.loads() cannot read those. Some gh commands run under "gum spin".
+    if args[0] == "gh" or tuple(args[:2]) == ("gum", "spin"):
+        env = dict(os.environ if env is None else env)
+        for name in ("CLICOLOR_FORCE", "GH_FORCE_TTY"):
+            env.pop(name, None)
     proc = subprocess.run(
         list(args),
         cwd=str(cwd) if cwd else None,
@@ -2948,7 +2963,20 @@ class Gum:
         print(self.style(f"━━━  {title}  ━━━", foreground=ACCENT_COLOR, bold=True))
         print()
 
+    def command(self, line: str) -> None:
+        # For a command or URL the user copies. `gum style --width` wraps by
+        # writing real newlines into the text, and it breaks after a hyphen,
+        # so a long switch command came off the screen without the end of its
+        # image name. Printed as it is, only the terminal folds the line and a
+        # copy of it stays whole.
+        print(line)
+
     def hint(self, message: str) -> None:
+        # Half a URL is as useless as half a command, and callers build these
+        # lines from owner and repo names, so none can know if its line fits.
+        if "https://" in message:
+            self.command(message)
+            return
         print(self.style(message, width=self.content_width()))
 
     def instruction(self, message: str) -> None:
@@ -2992,7 +3020,11 @@ class Gum:
         # description like "- Doug's daily driver" could be typed in once and
         # never edited again: require_interactive_success() read the usage
         # error as Esc and the menu came straight back. See #362.
-        args = ["gum", "input", "--no-show-help", f"--prompt={prompt}"]
+        #
+        # gum input stops at 400 characters by default and drops the rest
+        # without a word, which cut a pasted package list in the middle of a
+        # name. 0 means no limit, and is already the default of `gum write`.
+        args = ["gum", "input", "--no-show-help", "--char-limit=0", f"--prompt={prompt}"]
         args.extend(["--prompt.foreground", str(ACCENT_COLOR), "--cursor.foreground", str(ACCENT_COLOR)])
         if value is not None:
             args.append(f"--value={value}")
@@ -3859,9 +3891,12 @@ class App:
         if outcome == SCAN_OK:
             self.create_new_image(scanned=True)
             return
-        if outcome in (SCAN_CANCELLED, SCAN_UNPUBLISHED_ARCHITECTURE):
-            # For the architecture, scan_os has already said why: any base
-            # chosen by hand is an image this machine cannot switch to.
+        if outcome == SCAN_CANCELLED:
+            return
+        if outcome == SCAN_UNPUBLISHED_ARCHITECTURE:
+            # scan_os has already said why: any base chosen by hand is an image
+            # this machine cannot switch to. main_menu clears the screen next.
+            self.gum.enter_to_continue("Press Enter to return to the main menu...")
             return
         if outcome == SCAN_UNSUPPORTED_BASE:
             # scan_os has already explained what it found. Defaulting to no:
@@ -4023,6 +4058,8 @@ class App:
             else:
                 self.config.method = "containerfile"
                 self.gum.hint("Using the Containerfile method instead, which supports digest pins.")
+                # The next step's header clears the screen.
+                self.gum.enter_to_continue()
         self.gum.success(f"Build method: {METHOD_DISPLAY[self.config.method]}")
 
     def choose_base_image(self, *, step: int | None = None, total_steps: int | None = None) -> None:
@@ -4322,6 +4359,9 @@ class App:
     def add_copr(self) -> None:
         # COPR is powerful but advanced. The UI copy here tries to frame it as
         # optional so new users do not feel forced to understand it immediately.
+        #
+        # Both rejections below pause: the calling menu's header clears the
+        # screen next, and the entry would seem to vanish without a reason.
         self.gum.header("Add COPR Repository")
         self.menu_section(
             "When To Use COPR",
@@ -4341,6 +4381,7 @@ class App:
             return
         if not COPR_REPO_RE.fullmatch(repo):
             self.gum.error("Enter the COPR repo as owner/project or @group/project.")
+            self.gum.enter_to_continue("The COPR was not added. Press Enter to go back...")
             return
         proposed_copr_repos = unique([*self.config.copr_repos, repo])
         print()
@@ -4358,6 +4399,7 @@ class App:
         # otherwise read as a rejected name and drop the repo as well.
         packages = [package for package in pkgs.replace(",", " ").split() if package not in self.config.packages]
         if packages and not self.add_packages_to_config(packages, source_label=f"COPR {repo}"):
+            self.gum.enter_to_continue("The COPR and its packages were not added. Press Enter to go back...")
             return
         self.config.copr_repos = proposed_copr_repos
         self.config.normalize()
@@ -4444,6 +4486,8 @@ class App:
             self.validate_token_list(services, SERVICE_TOKEN_RE, "systemd service")
         except CommandError as exc:
             self.gum.error(str(exc))
+            # add_services redraws with a clearing header next.
+            self.gum.enter_to_continue("No services were added. Press Enter to go back...")
             return
         self.config.services.extend(services)
         self.config.normalize()
@@ -5256,6 +5300,30 @@ class App:
             self.gum.enter_to_continue(return_hint)
             return
 
+        # The clone is as old as this menu. A pull request merged since then
+        # makes GitHub refuse the push below, and by that time the secrets are
+        # replaced. Catch up while nothing has changed yet. The rebase also
+        # carries along the commit an earlier refused push left here.
+        #
+        # Not when another session saved its settings: self.config still holds
+        # the old ones, and "Save and push changes" would write them back over
+        # the new. GitHub refuses that push only while this clone is behind.
+        try:
+            self.configure_temp_repo_git_identity(repo_dir)
+            run(["git", "fetch", "origin", "HEAD"], cwd=repo_dir)
+            changed = run(["git", "diff", "--name-only", "HEAD...FETCH_HEAD", "--", STATE_FILE], cwd=repo_dir)
+            if changed.stdout.strip() == STATE_FILE:
+                raise CommandError("someone saved new settings to the repo after this menu opened.")
+            run(["git", "rebase", "--autostash", "FETCH_HEAD"], cwd=repo_dir)
+        except CommandError as exc:
+            run(["git", "rebase", "--abort"], cwd=repo_dir, check=False)
+            self.gum.error(
+                f"The signing key was not changed. This copy of {owner}/{repo} could not catch up with GitHub: {exc}"
+            )
+            self.gum.hint("Go back to the main menu, open 'Update Existing Image' again, and rotate the key from there.")
+            self.gum.enter_to_continue(return_hint)
+            return
+
         bluebuild_signing = self.config.method == "bluebuild"
         try:
             pub_text = self.generate_and_upload_signing_key(
@@ -5281,23 +5349,27 @@ class App:
                 )
             self.gum.enter_to_continue(return_hint)
             return
+        out_of_sync_note = (
+            "Rotation is half-complete: GitHub secrets and the repo's cosign.pub are out of sync. "
+            "Re-run 'Rotate signing key (cosign)' before pushing new commits."
+        )
         try:
             managed_path(repo_dir, "cosign.pub").write_text(pub_text)
-            self.configure_temp_repo_git_identity(repo_dir)
             run(["git", "add", "cosign.pub"], cwd=repo_dir)
             run(["git", "commit", "-m", "Rotate cosign signing key"], cwd=repo_dir)
             commit_sha = run(["git", "rev-parse", "--short", "HEAD"], cwd=repo_dir).stdout.strip()
             run(["git", "push", "origin", "HEAD"], cwd=repo_dir, capture=False)
+        except KeyboardInterrupt:
+            # Ctrl+C quits the tool, so this is the last chance to say it.
+            self.gum.warn(out_of_sync_note)
+            raise
         except (CommandError, OSError) as exc:
             # GitHub already has the new secrets. Surface the split state so the
             # user knows to re-run rotation instead of trusting a silent failure.
             self.gum.error(
                 f"Uploaded new signing secrets to GitHub but could not write, commit, or push cosign.pub: {exc}"
             )
-            self.gum.warn(
-                "Rotation is half-complete — GitHub secrets and the repo's cosign.pub are out of sync. "
-                "Re-run 'Rotate signing key (cosign)' before pushing new commits."
-            )
+            self.gum.warn(out_of_sync_note)
             self.gum.enter_to_continue(return_hint)
             return
         self.gum.success(f"Rotated cosign signing key in commit {commit_sha}. GitHub secrets were updated.")
@@ -6031,7 +6103,8 @@ class App:
                     detail = "\n".join(part for part in [delete_proc.stdout, delete_proc.stderr] if part).strip()
                     if "delete_repo" in detail:
                         self.gum.hint("Your GitHub token needs the delete_repo scope to remove repos automatically.")
-                        self.gum.hint("Delete the repo manually, or run: gh auth refresh -h github.com -s delete_repo")
+                        self.gum.hint("Delete the repo manually, or add the scope with:")
+                        self.gum.command("  gh auth refresh -h github.com -s delete_repo")
                     else:
                         self.gum.hint("Delete the repo manually on GitHub before trying again.")
             raise
@@ -6091,6 +6164,22 @@ class App:
                 border="double",
             )
         )
+        # The box breaks whatever does not fit its width, and selecting a line
+        # in it picks up the border, so what has to be copied is repeated here.
+        self.gum.instruction("Links:")
+        self.gum.command(f"  https://github.com/{owner}/{repo}")
+        self.gum.command(f"  {ghcr_package_page_url(owner, repo)}")
+        self.gum.command(f"  https://github.com/{owner}/{repo}/actions")
+        print()
+        # No image exists yet. Whoever runs the reset now loses their packages
+        # and has nothing to switch to, so say when before the commands.
+        ready = "the first build has finished and the package is public"
+        if self.config.signing_enabled:
+            ready = "the first build has finished, the package is public and 'Trusting The Signing Key' is done"
+        self.gum.instruction(f"Only after {ready}, switch with:")
+        if self.carried_scan_customizations():
+            self.gum.command("  sudo rpm-ostree reset")
+        self.gum.command(f"  {self.bootc_switch_command(image_uri, signing_enabled=self.config.signing_enabled)}")
         print()
         self.show_managed_repo_warning()
         self.gum.enter_to_continue("Press Enter to return to the main menu...")
@@ -6131,7 +6220,8 @@ class App:
             )
             if proc.returncode == 0:
                 self.gum.success(f"Local test build succeeded: {tag}")
-                self.gum.hint(f"Try inspecting it with: podman image inspect {tag}")
+                self.gum.hint("Try inspecting it with:")
+                self.gum.command(f"  podman image inspect {tag}")
             else:
                 self.report_local_build_failure("Local podman build", proc)
         self.gum.enter_to_continue("Press Enter to return to the menu...")
@@ -6477,12 +6567,12 @@ class App:
                     else ()
                 ),
                 "Run both in the same session, and do not reboot in between:",
-                "  sudo rpm-ostree reset",
-                # Built from the arguments, not from self.config: this screen is
-                # reachable via the repo picker, which does not load the config.
-                f"  {self.bootc_switch_command(image_ref, signing_enabled=signing_enabled)}",
-                "  systemctl reboot",
             )
+            self.gum.command("  sudo rpm-ostree reset")
+            # Built from the arguments, not from self.config: this screen is
+            # reachable via the repo picker, which does not load the config.
+            self.gum.command(f"  {self.bootc_switch_command(image_ref, signing_enabled=signing_enabled)}")
+            self.gum.command("  systemctl reboot")
         self.gum.enter_to_continue("Press Enter to return to the main menu...")
 
     def image_build_succeeded(self, owner: str, repo: str) -> bool:
@@ -6815,6 +6905,26 @@ class App:
             "so images will be signed with a key the repo's cosign.pub cannot verify. "
             "Use 'Rotate signing key (cosign)' from the update menu before the next build."
         )
+        try:
+            self.push_signed_update(owner, repo, repo_dir, default_branch, diff, new_signing_secrets, split_note)
+        except KeyboardInterrupt:
+            # Ctrl+C is a way out too. push_signed_update clears the key once
+            # it is pushed.
+            if self.generated_cosign_pub is not None:
+                self.gum.warn(split_note)
+            raise
+
+    def push_signed_update(
+        self,
+        owner: str,
+        repo: str,
+        repo_dir: Path,
+        default_branch: str,
+        diff: str,
+        new_signing_secrets: bool,
+        split_note: str,
+    ) -> None:
+        # The second half of push_update: everything after signing is ready.
         self.write_project_files(repo_dir, include_workflow=True, default_branch=default_branch)
         final_diff = self.repo_diff_summary(repo_dir)
         if not final_diff:
@@ -6845,6 +6955,7 @@ class App:
             # main_menu reports a CommandError and pauses, so the split state
             # rides along with the push failure itself.
             raise CommandError(f"{exc}\n{split_note}") from exc
+        self.generated_cosign_pub = None
         self.gum.success(f"Pushed changes to {owner}/{repo}.")
         self.gum.enter_to_continue("Press Enter to return to the main menu...")
 
@@ -7215,8 +7326,7 @@ class App:
             # is split on real line endings only (file_lines), but a U+2028 (or
             # \v, \f, U+0085) in a value the tool writes is still a line break
             # to some readers of this file, so it is dropped (#527).
-            for char in ('"', "\\", "$", "`"):
-                value = value.replace(char, "")
+            value = QUOTED_VALUE_UNSAFE_RE.sub("", value)
             return re.sub("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]", "", value)
 
         repo_name = self.config.repo_name
@@ -7936,7 +8046,7 @@ class App:
             "---",
             f"# yaml-language-server: $schema={BLUEBUILD_RECIPE_SCHEMA}",
             f"name: {yaml_scalar(self.config.repo_name)}",
-            f"description: {yaml_scalar(self.config.image_desc)}",
+            f"description: {yaml_scalar(QUOTED_VALUE_UNSAFE_RE.sub('', self.config.image_desc))}",
             "",
             f"base-image: {base_image}",
             f"image-version: {yaml_scalar(image_version)}",

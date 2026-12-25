@@ -154,6 +154,9 @@ class GumStub:
     def hint(self, message: str = "", *_args, **_kwargs) -> None:
         self.messages.append(("hint", message))
 
+    def command(self, line: str) -> None:
+        self.messages.append(("command", line))
+
     def instruction(self, *_args, **_kwargs) -> None:
         pass
 
@@ -4585,6 +4588,156 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(any(level == "warn" and "half-complete" in message for level, message in app.gum.messages))
         self.assertFalse(any(call[:2] == ["git", "push"] for call in calls))
 
+    # --- rotating when the clone is not the newest copy ------------------
+    # Real git against a local bare repo. The clone is as old as the update
+    # menu, and GitHub refuses a push that lacks a commit it already has.
+
+    def git_in(self, repo_dir: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", "-c", "user.name=Test User", "-c", "user.email=test@example.com", *args],
+            cwd=repo_dir, check=True, text=True, capture_output=True,
+        )
+        return proc.stdout
+
+    def clone_with_origin(self, root: Path) -> tuple[Path, Path]:
+        origin, clone = root / "origin.git", root / "clone"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        clone.mkdir()
+        self.init_signing_repo(clone)
+        (clone / STATE_FILE).write_text("{}\n")
+        self.git_in(clone, "add", STATE_FILE)
+        self.git_in(clone, "commit", "-q", "-m", "Settings")
+        self.git_in(clone, "branch", "-M", "main")
+        self.git_in(clone, "remote", "add", "origin", str(origin))
+        self.git_in(clone, "push", "-q", "origin", "main")
+        return origin, clone
+
+    def commit_from_elsewhere(self, root: Path, name: str) -> None:
+        """Change file ``name`` on the origin, the way a merged pull request or a second session does."""
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            self.git_in(root, "clone", "-q", str(root / "origin.git"), tmp)
+            (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(tmp) / name).write_text("FROM ELSEWHERE\n")
+            self.git_in(Path(tmp), "add", name)
+            self.git_in(Path(tmp), "commit", "-q", "-m", "From elsewhere")
+            self.git_in(Path(tmp), "push", "-q", "origin", "HEAD")
+
+    def rotate_with_real_git(
+        self, repo_dir: Path, *, new_key: str = "NEW PUBLIC KEY\n", on_push=None
+    ) -> tuple[GumStub, list[str]]:
+        """Rotate the key; return what was shown and the names of the secrets that were replaced."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.confirm = lambda _prompt, default=False: True
+        app.gum = stub
+        real_run = atomic_image_builder.run
+        stand_in = self.signing_run_stub()
+        replaced: list[str] = []
+
+        def fake_run(args, **options):
+            if args[:2] == ["git", "push"] and on_push is not None:
+                on_push()
+            if args[0] == "git":
+                return real_run(args, **{**options, "capture": True})
+            if args[:3] == ["gh", "secret", "set"]:
+                replaced.append(args[3])
+            result = stand_in(args, **options)
+            if args[0] == "cosign":
+                (options["cwd"] / "cosign.pub").write_text(new_key)
+            return result
+
+        with patch("atomic_image_builder.command_exists", return_value=True):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                try:
+                    app.rotate_signing_key(repo_dir)
+                except KeyboardInterrupt:
+                    stub.messages.append(("raised", "KeyboardInterrupt"))
+        return stub, replaced
+
+    def test_rotate_signing_key_pushes_when_the_repo_gained_a_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, clone = self.clone_with_origin(Path(tmp))
+            self.commit_from_elsewhere(Path(tmp), ".github/workflows/build.yml")
+            stub, _replaced = self.rotate_with_real_git(clone)
+            self.assertEqual([message for level, message in stub.messages if level == "error"], [])
+            self.assertEqual(self.git_in(origin, "show", "main:cosign.pub"), "NEW PUBLIC KEY\n")
+            self.assertEqual(self.git_in(origin, "show", "main:.github/workflows/build.yml"), "FROM ELSEWHERE\n")
+
+    def test_rotate_signing_key_can_be_run_again_after_a_refused_push(self) -> None:
+        # The warning after a failed push says to run it again. The first try
+        # left its commit in the clone.
+        def refuse() -> None:
+            raise CommandError("push refused")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, clone = self.clone_with_origin(Path(tmp))
+            stub, _replaced = self.rotate_with_real_git(clone, new_key="FIRST TRY\n", on_push=refuse)
+            self.assertTrue(any("half-complete" in message for level, message in stub.messages if level == "warn"))
+            self.commit_from_elsewhere(Path(tmp), ".github/workflows/build.yml")
+            (clone / "cosign.pub").write_text("LEFT BY A FAILED COMMIT\n")
+            stub, _replaced = self.rotate_with_real_git(clone)
+            self.assertEqual([message for level, message in stub.messages if level == "error"], [])
+            self.assertEqual(self.git_in(origin, "show", "main:cosign.pub"), "NEW PUBLIC KEY\n")
+
+    def test_rotate_signing_key_replaces_nothing_when_the_clone_cannot_catch_up(self) -> None:
+        # Another session pushed its own new key, so the commit left by a
+        # refused push conflicts with it.
+        with tempfile.TemporaryDirectory() as tmp:
+            _origin, clone = self.clone_with_origin(Path(tmp))
+            (clone / "cosign.pub").write_text("NEVER PUSHED\n")
+            self.git_in(clone, "commit", "-q", "-a", "-m", "Rotate cosign signing key")
+            self.commit_from_elsewhere(Path(tmp), "cosign.pub")
+            stub, replaced = self.rotate_with_real_git(clone)
+            self.assertEqual(replaced, [])
+            errors = [message for level, message in stub.messages if level == "error"]
+            self.assertEqual(len(errors), 1)
+            self.assertIn("The signing key was not changed.", errors[0])
+            self.assertEqual(stub.prompts, ["Press Enter to return to the update menu..."])
+            # The clone is still usable: no rebase is left half done in it.
+            self.assertEqual(self.git_in(clone, "branch", "--show-current"), "main\n")
+            self.assertEqual((clone / "cosign.pub").read_text(), "NEVER PUSHED\n")
+
+    def test_rotate_signing_key_replaces_nothing_when_another_session_saved_settings(self) -> None:
+        # Catching up here would let this session's next "Save and push
+        # changes" write its older settings over the ones just saved.
+        with tempfile.TemporaryDirectory() as tmp:
+            _origin, clone = self.clone_with_origin(Path(tmp))
+            before = self.git_in(clone, "rev-parse", "HEAD")
+            self.commit_from_elsewhere(Path(tmp), STATE_FILE)
+            stub, replaced = self.rotate_with_real_git(clone)
+            self.assertEqual(replaced, [])
+            errors = [message for level, message in stub.messages if level == "error"]
+            self.assertEqual(len(errors), 1)
+            self.assertIn("The signing key was not changed.", errors[0])
+            self.assertIn("someone saved new settings", errors[0])
+            self.assertEqual(stub.prompts, ["Press Enter to return to the update menu..."])
+            self.assertEqual(self.git_in(clone, "rev-parse", "HEAD"), before)
+            self.assertEqual(self.git_in(clone, "status", "--porcelain"), "")
+
+    def test_rotate_signing_key_replaces_nothing_when_github_cannot_be_reached(self) -> None:
+        # Here the fetch fails and no rebase starts, so there is none to
+        # undo, and that must not hide the message.
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, clone = self.clone_with_origin(Path(tmp))
+            origin.rename(Path(tmp) / "gone")
+            stub, replaced = self.rotate_with_real_git(clone)
+        self.assertEqual(replaced, [])
+        errors = [message for level, message in stub.messages if level == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("The signing key was not changed.", errors[0])
+        self.assertEqual(stub.prompts, ["Press Enter to return to the update menu..."])
+
+    def test_rotate_signing_key_ctrl_c_during_the_push_says_it_is_half_done(self) -> None:
+        def interrupt() -> None:
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _origin, clone = self.clone_with_origin(Path(tmp))
+            stub, replaced = self.rotate_with_real_git(clone, on_push=interrupt)
+        self.assertEqual(replaced, ["COSIGN_PASSWORD", "SIGNING_SECRET"])
+        self.assertIn("half-complete", " ".join(message for level, message in stub.messages if level == "warn"))
+        self.assertIn(("raised", "KeyboardInterrupt"), stub.messages)
+
     # ── shared signing-key provisioning ─────────────────────────────────
     # ensure_signing_ready and rotate_signing_key run the same generate-and-
     # upload sequence through generate_and_upload_signing_key. These pin the
@@ -7684,6 +7837,64 @@ class BuilderTests(unittest.TestCase):
                     output.getvalue(),
                 )
 
+    def test_do_build_repeats_what_to_copy_below_the_box(self) -> None:
+        # The box is at most the terminal's width less its border and padding,
+        # so it breaks the switch command and the longer URLs in two, and
+        # selecting them picks up the border as well.
+        #
+        # There is no image yet when this is on screen. Someone who ran the
+        # reset now would lose their packages and have nothing to switch to, so
+        # both commands stay below a line that says when to run them.
+        for carried, signed in ((True, True), (False, True), (False, False)):
+            with self.subTest(carried=carried, signed=signed):
+                app = self.make_app()
+                app.github_available = True
+                app.github_user = "example"
+                app.config.github_user = "example"
+                app.config.scan_omitted_customizations = carried
+                app.gum = GumStub()
+                app.gum.instruction = lambda message, shown=app.gum.messages: shown.append(("instruction", message))
+
+                def fake_run(args, **_kwargs):
+                    if args[:3] == ["gh", "repo", "view"]:
+                        return subprocess.CompletedProcess(list(args), 1, "", "")
+                    return subprocess.CompletedProcess(list(args), 0, "", "")
+
+                with redirect_stdout(io.StringIO()):
+                    with patch("atomic_image_builder.command_exists", return_value=True):
+                        with patch("atomic_image_builder.run", side_effect=fake_run):
+                            with patch.object(app, "ensure_signing_ready", return_value=signed):
+                                with patch.object(app, "repo_default_branch", return_value="main"):
+                                    with patch.object(app, "seed_project_template", return_value=None):
+                                        with patch.object(app, "write_project_files", return_value=None):
+                                            self.assertTrue(app.do_build())
+
+                self.assertEqual(
+                    [(level, message) for level, message in app.gum.messages if level in ("instruction", "command")],
+                    [
+                        ("instruction", "Links:"),
+                        ("command", "  https://github.com/example/test-image"),
+                        ("command", "  https://github.com/example/test-image/pkgs/container/test-image"),
+                        ("command", "  https://github.com/example/test-image/actions"),
+                        (
+                            "instruction",
+                            "Only after the first build has finished, the package is public and "
+                            "'Trusting The Signing Key' is done, switch with:"
+                            if signed
+                            else "Only after the first build has finished and the package is public, switch with:",
+                        ),
+                        # The reset has to run before the switch, so it is
+                        # listed first, and only when there is one to run.
+                        *([("command", "  sudo rpm-ostree reset")] if carried else []),
+                        (
+                            "command",
+                            "  sudo bootc switch --enforce-container-sigpolicy ghcr.io/example/test-image:latest"
+                            if signed
+                            else "  sudo bootc switch ghcr.io/example/test-image:latest",
+                        ),
+                    ],
+                )
+
     def test_do_build_omits_reset_hint_for_normal_build(self) -> None:
         app = self.make_app()
         app.github_available = True
@@ -7804,6 +8015,7 @@ class BuilderTests(unittest.TestCase):
                         app.do_build()
 
         self.assertTrue(any("delete_repo scope" in message for level, message in app.gum.messages if level == "hint"))
+        self.assertIn(("command", "  gh auth refresh -h github.com -s delete_repo"), app.gum.messages)
 
     def test_do_build_deletes_new_repo_when_interrupted_before_first_push(self) -> None:
         app = self.make_app()
@@ -8441,6 +8653,45 @@ class BuilderTests(unittest.TestCase):
             self._push_update_after_new_signing_secrets([False, True, False, True], push_rc=1, generated=False)
 
         self.assertEqual(str(caught.exception), "git push failed: rejected")
+
+    def test_push_update_ctrl_c_before_the_push_lands_warns_of_the_split(self) -> None:
+        # Ctrl+C quits the tool, so it is an exit like the others: it says that
+        # the uploaded key and cosign.pub differ, until the push has landed.
+        for interrupt_at, generated, warnings in (
+            ("Push final changes", True, 1),
+            ("git push", True, 1),
+            ("Press Enter", True, 0),
+            ("git push", False, 0),
+        ):
+            with self.subTest(interrupt_at=interrupt_at, generated=generated), tempfile.TemporaryDirectory() as tmp:
+                app = self.make_app()
+                stub = GumStub()
+
+                def reach(step: str, result=None, interrupt_at=interrupt_at):
+                    if step.startswith(interrupt_at):
+                        raise KeyboardInterrupt
+                    return result
+
+                def fake_ensure(*_args, app=app, generated=generated, **_kwargs) -> bool:
+                    app.generated_cosign_pub = "NEW PUBLIC KEY\n" if generated else None
+                    return True
+
+                def fake_run(args, reach=reach, **_kwargs):
+                    return reach(" ".join(args), subprocess.CompletedProcess(list(args), 0, "", ""))
+
+                stub.confirm = lambda prompt, default=False, reach=reach: reach(prompt, default)
+                stub.enter_to_continue = reach
+                app.gum = stub
+                with patch("atomic_image_builder.run", side_effect=fake_run):
+                    with patch.object(app, "repo_default_branch", return_value="main"):
+                        with patch.object(app, "ensure_signing_ready", side_effect=fake_ensure):
+                            with patch.object(app, "write_project_files"):
+                                with patch.object(app, "repo_diff_summary", side_effect=["one", "two"]):
+                                    with redirect_stdout(io.StringIO()):
+                                        with self.assertRaises(KeyboardInterrupt):
+                                            app.push_update("example", "test-image", Path(tmp))
+                split = [message for level, message in stub.messages if level == "warn" and "cosign.pub was not pushed" in message]
+                self.assertEqual(len(split), warnings, "warnings that cosign.pub was not pushed")
 
     def test_push_update_shows_final_full_diff_before_reconfirming(self) -> None:
         # When signing changes the diff, asking to view the final full diff
@@ -9190,8 +9441,18 @@ class BuilderTests(unittest.TestCase):
                 with patch.object(app, "repo_signing_enabled", return_value=True):
                     with redirect_stdout(io.StringIO()):
                         app.render_build_status("Example", "my-image")
-        hints = " ".join(m for level, m in stub.messages if level == "hint")
+        hints = " ".join(m for level, m in stub.messages if level in ("hint", "command"))
         self.assertIn("sudo rpm-ostree reset", hints)
+        # Printed by command(), which never breaks a line. hint() does, and a
+        # switch command that comes off the screen in two halves names no image.
+        self.assertEqual(
+            [m for level, m in stub.messages if level == "command"],
+            [
+                "  sudo rpm-ostree reset",
+                "  sudo bootc switch --enforce-container-sigpolicy ghcr.io/example/my-image:latest",
+                "  systemctl reboot",
+            ],
+        )
         # The screen only has the state file's single flag, so the lead-in has
         # to be true whether the scan carried packages or only omitted some.
         self.assertIn("This repo was created from a scan of your current system's rpm-ostree customizations.", hints)
@@ -9204,6 +9465,40 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("every later bootc upgrade", hints)
         self.assertIn("dropping it disables both checks", hints.lower())
 
+    def test_build_status_keeps_commands_and_urls_whole_at_80_columns_with_real_gum(self) -> None:
+        # gum wraps a long line by writing real newlines into it, and it breaks
+        # after a hyphen, so on an 80-column terminal the switch command lost
+        # the end of its image name. Every line below is longer than 80.
+        if shutil.which("gum") is None:
+            self.skipTest("gum is not installed")
+        app = self.make_app()
+        app.gum = Gum()
+        run_url = "https://github.com/Example/my-atomic-image/actions/runs/1234567890"
+        runs = json.dumps(
+            [{"conclusion": "success", "event": "push", "workflowName": "Build container image", "displayTitle": "Initial image", "url": run_url}]
+        )
+        real_run = atomic_image_builder.run
+
+        def fake_run(args, **kwargs):
+            if args[0] == "gum":
+                return real_run(args, **kwargs)
+            return subprocess.CompletedProcess(list(args), 0, runs, "")
+
+        with patch.object(Gum, "terminal_width", return_value=80), patch.object(Gum, "enter_to_continue"):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                with patch.object(app, "repo_carried_scan_customizations", return_value=True):
+                    with patch.object(app, "repo_signing_enabled", return_value=True):
+                        with redirect_stdout(io.StringIO()) as out:
+                            app.render_build_status("Example", "my-atomic-image")
+        for whole in (
+            "  sudo bootc switch --enforce-container-sigpolicy ghcr.io/example/my-atomic-image:latest\n",
+            "Make it public: https://github.com/Example/my-atomic-image/pkgs/container/my-atomic-image -> Package settings",
+            f"instead: {atomic_image_builder.BOOTC_REGISTRY_DOCS_URL}\n",
+            f" {run_url}\n",
+        ):
+            with self.subTest(whole):
+                self.assertIn(whole, out.getvalue())
+
     def test_build_status_lowercases_the_repo_in_the_image_reference(self) -> None:
         app = self.make_app()
         stub = GumStub()
@@ -9214,7 +9509,7 @@ class BuilderTests(unittest.TestCase):
                 with patch.object(app, "repo_signing_enabled", return_value=True):
                     with redirect_stdout(io.StringIO()):
                         app.render_build_status("Example", "My-Image")
-        hints = " ".join(m for level, m in stub.messages if level == "hint")
+        hints = " ".join(m for level, m in stub.messages if level in ("hint", "command"))
         self.assertIn("ghcr.io/example/my-image:latest", hints)
         self.assertNotIn("My-Image:latest", hints)
 
@@ -11591,6 +11886,7 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(context_exists[0])
         self.assertTrue(containerfile_exists[0])
         self.assertTrue(any(level == "success" and "atomic-image-builder-local-test:dryrun" in message for level, message in stub.messages))
+        self.assertIn(("command", "  podman image inspect atomic-image-builder-local-test:dryrun"), stub.messages)
 
     def bluebuild_local_build_app(self) -> tuple[App, GumStub, list[tuple[list[str], Path | None]], list[list[str]]]:
         """A BlueBuild app whose spinner records commands and fakes podman.
@@ -13490,6 +13786,32 @@ class BuilderTests(unittest.TestCase):
         emit = "import sys; sys.stderr.buffer.write(b'fatal: bad \\x92 path\\n'); sys.exit(1)"
         with self.assertRaisesRegex(CommandError, "fatal: bad � path"):
             atomic_image_builder.run([sys.executable, "-c", emit])
+
+    def test_gh_output_stays_plain_when_the_user_forces_colour(self) -> None:
+        # Real gh colours --json output even into a pipe when either variable
+        # is set, and json.loads() stops at the first escape code. The stand-ins
+        # do what gh and "gum spin" do, so this covers both ways to run gh.
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, script in {
+                "gh": 'if [ -n "$CLICOLOR_FORCE$GH_FORCE_TTY" ]; then printf "\\033[1;37m{}\\033[m"; else printf "{}$KEPT"; fi',
+                "gum": 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"',
+            }.items():
+                program = Path(tmp) / name
+                program.write_text(f"#!/bin/sh\n{script}\n")
+                program.chmod(0o755)
+            path = f"{tmp}:{os.environ['PATH']}"
+            for variable in ("CLICOLOR_FORCE", "GH_FORCE_TTY"):
+                with self.subTest(variable), patch.dict(os.environ, {"PATH": path, variable: "1"}):
+                    self.assertEqual(atomic_image_builder.run(["gh", "api", "user"]).stdout, "{}")
+                    self.assertEqual(Gum().spinner_capture("Loading...", ["gh", "repo", "list"]), "{}")
+                    # An environment the caller passes keeps its other values.
+                    env = {**os.environ, "KEPT": " kept"}
+                    self.assertEqual(atomic_image_builder.run(["gh", "api", "user"], env=env).stdout, "{} kept")
+
+    def test_run_leaves_the_users_colour_settings_to_other_commands(self) -> None:
+        with patch.dict(os.environ, {"CLICOLOR_FORCE": "1"}):
+            proc = atomic_image_builder.run(["sh", "-c", "printf %s $CLICOLOR_FORCE"])
+        self.assertEqual(proc.stdout, "1")
 
     def test_spinner_result_replaces_undecodable_output_instead_of_raising(self) -> None:
         # The spinner path reads the command's output back from temp files,
@@ -16760,6 +17082,15 @@ class BuilderTests(unittest.TestCase):
         if libyaml_document is not None:
             self.assertEqual(libyaml_document["description"], "My 🚀 Ünïcødé 图像")
 
+    def test_generate_recipe_drops_description_characters_that_break_the_image_label(self) -> None:
+        # The recipe is valid YAML with these characters in it. BlueBuild then
+        # writes the description, unescaped, into `LABEL <name>="<text>"` in
+        # the Containerfile it builds from, where a double quote ends the
+        # value, a backslash escapes and a dollar sign expands a variable.
+        app = self.make_bluebuild_app()
+        app.config.image_desc = 'My "really nice" 14" desktop, `$5` C:\\'
+        self.assertEqual(self.recipe_document(app)["description"], "My really nice 14 desktop, 5 C:")
+
     def test_generate_recipe_escapes_a_control_character_in_the_description(self) -> None:
         # The other side of the #360 fix: writing non-ASCII raw must stop at
         # what YAML forbids in a stream. A C1 control such as U+0080 -- a
@@ -18625,6 +18956,86 @@ class BuilderTests(unittest.TestCase):
         app.gum = stub
         app.manage_copr_repos()
         self.assertEqual(app.config.copr_repos, ["foo/bar"])
+
+    # --- messages that wait to be read -----------------------------------
+
+    def messages_cleared_unread(self, app: App, choices: list[str], action, **answers) -> list[str]:
+        """Run a menu action; return each error and hint a clearing header removed before the user could read it.
+
+        A message counts as read once the tool waits for a key: an Enter
+        prompt, a yes/no question or a menu shown below it.
+        """
+        shown: list[str] = []
+        cleared: list[str] = []
+        picks = iter(choices)
+
+        def waited(result=None):
+            shown.clear()
+            return result
+
+        def choose(options, **_kwargs):
+            pick = next(picks)
+            return waited([option for option in options if option.startswith(pick)])
+
+        stub = GumStub()
+        stub.header = lambda *_args, **_kwargs: cleared.extend(shown)
+        stub.error = stub.hint = shown.append
+        stub.enter_to_continue = lambda *_args, **_kwargs: waited()
+        stub.confirm = lambda _prompt, default=False: waited(answers.get("confirm", default))
+        stub.choose = choose
+        stub.input = lambda *, prompt, **_kwargs: waited(answers[prompt])
+        stub.write = lambda **_kwargs: waited(answers["write"])
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            with contextlib.suppress(SystemExit):
+                action()
+        return cleared
+
+    def test_a_rejected_copr_entry_stays_on_screen_until_read(self) -> None:
+        for label, answers in {
+            "address instead of a name": {"COPR repo: ": "https://copr.fedorainfracloud.org/coprs/kwizart/fedy"},
+            "invalid package name": {"COPR repo: ": "kwizart/fedy", "Packages: ": "tmux bad;name"},
+        }.items():
+            with self.subTest(label):
+                app = self.make_app()
+                cleared = self.messages_cleared_unread(app, ["Add a COPR", "Back"], app.manage_copr_repos, **answers)
+                self.assertEqual(cleared, [])
+                self.assertEqual(app.config.copr_repos, [])
+
+    def test_a_rejected_service_name_stays_on_screen_until_read(self) -> None:
+        app = self.make_app()
+        cleared = self.messages_cleared_unread(
+            app, ["Type service names", "Back"], app.add_services, write="sshd.service bad$name"
+        )
+        self.assertEqual(cleared, [])
+        self.assertEqual(app.config.services, [])
+
+    def test_the_unpublished_architecture_message_stays_on_screen_until_read(self) -> None:
+        for label, status in {
+            "container image": self.container_status_with_architecture({"architecture": "arm64"}),
+            "classic install": self.classic_fedora_status("fedora:fedora/44/aarch64/kinoite", ["tmux"]),
+        }.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                status_path = Path(tmp) / "status.json"
+                status_path.write_text(status)
+                app = self.make_app()
+                with patch.dict(os.environ, {"AIB_RPM_OSTREE_STATUS_FILE": str(status_path)}):
+                    cleared = self.messages_cleared_unread(app, ["Create Image", "Quit"], app.main_menu)
+                self.assertEqual(cleared, [])
+
+    def test_the_switch_away_from_bluebuild_stays_on_screen_until_read(self) -> None:
+        # The user chose BlueBuild and gets the other method, so the line that
+        # says so has to outlast the next step's header.
+        app = self.make_app()
+        app.config.base_image_uri = "ghcr.io/ublue-os/bazzite:stable@sha256:" + "0" * 64
+
+        def choose_then_next_step() -> None:
+            app.choose_method(step=1, total_steps=4)
+            app.show_step_header("Repository Configuration", step=2, total_steps=4)
+
+        cleared = self.messages_cleared_unread(app, ["BlueBuild"], choose_then_next_step, confirm=False)
+        self.assertEqual(cleared, [])
+        self.assertEqual(app.config.method, "containerfile")
 
     # ── edit_description update flow ───────────────────────────────────
 
@@ -20974,6 +21385,17 @@ class BuilderTests(unittest.TestCase):
         style_mock.assert_called_once_with("a helpful hint", width=60)
         self.assertEqual(out.getvalue(), "styled hint\n")
 
+    def test_hint_prints_a_line_with_a_url_in_one_piece(self) -> None:
+        # style(width=...) breaks a long line with real newlines, so a URL
+        # copied off the screen stopped at the break and opened another page.
+        gum = Gum()
+        line = "Make it public: https://github.com/example/my-image/pkgs/container/my-image"
+        with patch.object(Gum, "content_width", return_value=40):
+            with patch.object(Gum, "style", return_value="broken in two"):
+                with redirect_stdout(io.StringIO()) as out:
+                    gum.hint(line)
+        self.assertEqual(out.getvalue(), f"{line}\n")
+
     def test_instruction_prints_styled_message_with_accent_and_bold(self) -> None:
         gum = Gum()
         with patch.object(Gum, "content_width", return_value=60):
@@ -21080,6 +21502,27 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("--placeholder=- Doug's daily driver", args)
         for token in ("- Description: ", "--current", "- Doug's daily driver"):
             self.assertNotIn(token, args)
+
+    def test_input_turns_off_gums_character_limit(self) -> None:
+        gum = Gum()
+        completed = subprocess.CompletedProcess(["gum", "input"], 0, "typed\n", "")
+        with patch.object(Gum, "interactive_stdout", return_value=completed) as interactive_mock:
+            gum.input(prompt="Packages: ")
+        self.assertIn("--char-limit=0", interactive_mock.call_args[0][0])
+
+    def test_input_returns_a_long_entry_whole_with_real_gum(self) -> None:
+        # gum input keeps 400 characters unless told otherwise and says nothing
+        # about the rest, so a pasted package list lost its last names and the
+        # one at the cut became a different name.
+        if shutil.which("gum") is None:
+            self.skipTest("gum is not installed")
+        names = " ".join(f"python3-example-package-{number:02}" for number in range(20))
+        gum = Gum()
+        gum.interactive_stdout = lambda args, *, stdin=None: drive_real_gum(args, stdin=stdin, keys=[names.encode(), b"\r"])
+        # See write_with_real_gum() for why the terminal probe is answered.
+        with patch.object(Gum, "terminal_available", return_value=True):
+            entered = gum.input(prompt="Packages: ", placeholder="package1 package2", width=70)
+        self.assertEqual(entered, names)
 
     def test_write_passes_placeholder_height_and_width_and_strips_trailing_newline(self) -> None:
         gum = Gum()
