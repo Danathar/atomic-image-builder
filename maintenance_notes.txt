@@ -22,7 +22,9 @@ Universal Blue images are unaffected — they use :stable, which floats
 automatically.
 
 Action required: when a Fedora release goes EOL, bump FEDORA_ATOMIC_FALLBACK_TAG
-to the current stable Fedora version.  This is a one-line change.  The
+to the oldest Fedora release that is still supported, not the newest.  scan_os()
+treats anything below it as unsupported, so a higher value offers hosts on a
+supported release a move off it.  This is a one-line change.  The
 maintenance audit (maintenance_audit.py) is the right place to add a check for
 this if desired.
 
