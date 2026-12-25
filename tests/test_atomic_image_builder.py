@@ -8774,6 +8774,60 @@ class BuilderTests(unittest.TestCase):
         self.assertNotIn("rpm-ostree reset", " ".join(m for _l, m in stub.messages))
         carried.assert_not_called()
 
+    def build_status_messages(self, image_builds: subprocess.CompletedProcess[str]) -> str:
+        """Render the screen with a green Dependabot run, and `image_builds` as the answer about build.yml."""
+        app = self.make_app()
+        stub = GumStub()
+        app.gum = stub
+        recent = json.dumps(
+            [
+                {"conclusion": "success", "workflowName": "Dependabot Updates", "displayTitle": "github_actions in /.", "url": "u"},
+                {"conclusion": None, "workflowName": "Build container image", "displayTitle": "Initial image", "url": "u"},
+            ]
+        )
+
+        def fake_run(args, **kwargs):
+            if "--workflow" in args:
+                self.assertEqual(args[args.index("--workflow") + 1], "build.yml")
+                # run() raises on a failed command unless told not to.
+                if image_builds.returncode != 0 and kwargs.get("check", True):
+                    raise CommandError(image_builds.stderr)
+                return image_builds
+            return subprocess.CompletedProcess([], 0, recent, "")
+
+        with patch("atomic_image_builder.run", side_effect=fake_run):
+            with patch("atomic_image_builder.ghcr_package_exists", return_value=False):
+                with patch.object(app, "repo_carried_scan_customizations", return_value=True):
+                    with patch.object(app, "repo_signing_enabled", return_value=True):
+                        with redirect_stdout(io.StringIO()):
+                            app.render_build_status("Example", "my-image")
+        return " ".join(message for _level, message in stub.messages)
+
+    def test_build_status_ignores_a_green_run_that_built_no_image(self) -> None:
+        # GitHub starts a "Dependabot Updates" run seconds after the first push
+        # and it goes green in about a minute, while the image is still building.
+        cases = {
+            "no finished image build": subprocess.CompletedProcess([], 0, "[]", ""),
+            "only a pull request build": subprocess.CompletedProcess([], 0, json.dumps([{"conclusion": "success", "event": "pull_request"}]), ""),
+            "gh call failed": subprocess.CompletedProcess([], 1, "", "boom"),
+            "malformed json": subprocess.CompletedProcess([], 0, "not json", ""),
+            "not a list": subprocess.CompletedProcess([], 0, '{"runs": []}', ""),
+        }
+        for label, image_builds in cases.items():
+            with self.subTest(label):
+                messages = self.build_status_messages(image_builds)
+                self.assertNotIn("rpm-ostree reset", messages)
+                self.assertNotIn("anonymously", messages)
+
+    def test_build_status_shows_the_switch_steps_once_the_image_is_built(self) -> None:
+        for event in ("push", "schedule", "workflow_dispatch"):
+            with self.subTest(event):
+                messages = self.build_status_messages(
+                    subprocess.CompletedProcess([], 0, json.dumps([{"conclusion": "success", "event": event}]), "")
+                )
+                self.assertIn("rpm-ostree reset", messages)
+                self.assertIn("anonymously", messages)
+
     def test_render_build_status_reports_unparseable_run_data(self) -> None:
         # `gh run list` succeeded (returncode 0) but printed something that is
         # not valid JSON -- seen in practice when gh emits a warning banner on
@@ -14871,7 +14925,7 @@ class BuilderTests(unittest.TestCase):
 
         trust = doc.section("Trusting The Signing Key")
         blocks = trust.code_blocks()
-        self.assertEqual([block.info for block in blocks], ["bash", "bash", "json", "yaml"])
+        self.assertEqual([block.info for block in blocks], ["bash", "bash", "yaml"])
         self.assertEqual(
             blocks[0].lines,
             ("sudo install -Dm0644 cosign.pub /etc/pki/containers/example-test-image.pub",),
@@ -14881,25 +14935,14 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(
             blocks[2].lines,
             (
-                '"ghcr.io/example/test-image": [',
-                "  {",
-                '    "type": "sigstoreSigned",',
-                '    "keyPath": "/etc/pki/containers/example-test-image.pub",',
-                '    "signedIdentity": { "type": "matchRepository" }',
-                "  }",
-                "]",
-            ),
-        )
-        self.assertEqual(
-            blocks[3].lines,
-            (
                 "docker:",
                 "  ghcr.io/example/test-image:",
                 "    use-sigstore-attachments: true",
             ),
         )
         trust_text = " ".join(paragraph.text for paragraph in trust.paragraphs())
-        self.assertIn("comma-separated from whatever is already there", trust_text)
+        self.assertIn("bootc refuses to verify any image while", trust_text)
+        self.assertIn("so other images keep working", trust_text)
         self.assertIn("Reinstall `cosign.pub` after rotating", trust_text)
 
         using = doc.section("Using The Image")
@@ -14914,53 +14957,155 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("later `bootc upgrade` operations", enforcement)
         self.assertIn("Dropping the flag disables verification for both", enforcement)
 
+    # What a stock Fedora Atomic host has, copied from Fedora's packages. Up to
+    # Fedora 44 it is /etc/containers/policy.json. From Fedora 45 on it is
+    # /usr/share/containers/policy.json, and /etc has no policy file.
+    ACCEPT_ANYTHING = [{"type": "insecureAcceptAnything"}]
+    FEDORA_44_POLICY = {
+        "default": ACCEPT_ANYTHING,
+        "transports": {"docker-daemon": {"": ACCEPT_ANYTHING}},
+    }
+    RED_HAT_SIGNED = {
+        "type": "sigstoreSigned",
+        "keyPath": "/etc/pki/sigstore/SIGSTORE-redhat-release3",
+        "rekorPublicKeyPath": "/etc/pki/sigstore/REKOR-signing-key",
+    }
+    FEDORA_45_POLICY = {
+        "default": ACCEPT_ANYTHING,
+        "transports": {
+            "docker": {
+                "registry.access.redhat.com": [RED_HAT_SIGNED],
+                "registry.redhat.io": [RED_HAT_SIGNED],
+            },
+            "docker-daemon": {"": ACCEPT_ANYTHING},
+        },
+    }
+    TEST_IMAGE_SIGNED = {
+        "type": "sigstoreSigned",
+        "keyPath": "/etc/pki/containers/example-test-image.pub",
+        "signedIdentity": {"type": "matchRepository"},
+    }
+
     def policy_merge_script(self, app: App, policy_path: Path) -> str:
         """The Python the README's policy.json block feeds to ``sudo python3``.
 
         Pulled out of the rendered document rather than restated here: the point
         of the tests below is that the text a reader pastes is the text that
         runs, so a generator that stopped emitting a working merge has to fail
-        them.
+        them. ``policy_path`` stands in for the file in /etc, and
+        ``vendor-policy.json`` beside it for the one in /usr/share.
         """
         block = self.readme_doc(app).section("Trusting The Signing Key").code_blocks()[1]
-        body = block.lines[1:-1]
-        return "\n".join(body).replace('"/etc/containers/policy.json"', json.dumps(str(policy_path)))
+        script = "\n".join(block.lines[1:-1])
+        for real, stand_in in (
+            ("/etc/containers/policy.json", policy_path),
+            ("/usr/share/containers/policy.json", policy_path.with_name("vendor-policy.json")),
+        ):
+            script = script.replace(f'"{real}"', json.dumps(str(stand_in)))
+        return script
 
-    def test_generated_policy_merge_adds_the_entry_to_a_stock_fedora_policy(self) -> None:
-        # The stock Fedora policy has no `transports.docker` object at all, so
-        # "add this entry to the existing docker object" had no object to add
-        # to and no comma to place. Running the generated command has to leave
-        # parseable JSON with both the old transport and the new entry (#278).
+    def merged_policy(self, *, etc: dict | None, vendor: dict | None = None, times: int = 1) -> dict:
+        """Run the README's policy block ``times`` times and return the /etc file."""
         app = self.make_app()
         app.config.signing_enabled = True
         with tempfile.TemporaryDirectory() as tmp:
-            policy_path = Path(tmp) / "policy.json"
-            policy_path.write_text(
-                json.dumps(
-                    {
-                        "default": [{"type": "insecureAcceptAnything"}],
-                        "transports": {"docker-daemon": {"": [{"type": "insecureAcceptAnything"}]}},
-                    }
-                )
-            )
-            subprocess.run(
-                [sys.executable, "-c", self.policy_merge_script(app, policy_path)],
-                check=True,
-            )
-            merged = json.loads(policy_path.read_text())
+            etc_path = Path(tmp) / "policy.json"
+            vendor_path = Path(tmp) / "vendor-policy.json"
+            for path, policy in ((etc_path, etc), (vendor_path, vendor)):
+                if policy is not None:
+                    path.write_text(json.dumps(policy))
+            script = self.policy_merge_script(app, etc_path)
+            for _ in range(times):
+                result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            if vendor is not None:
+                self.assertEqual(json.loads(vendor_path.read_text()), vendor)
+            return json.loads(etc_path.read_text())
 
-        self.assertEqual(merged["default"], [{"type": "insecureAcceptAnything"}])
-        self.assertIn("docker-daemon", merged["transports"])
+    def assert_policy_enforces_only_the_test_image(self, policy: dict, docker_scopes: dict) -> None:
+        # bootc refuses to verify anything while the default accepts anything,
+        # so the default has to change. The other image sources then need their
+        # own accept entry, or podman stops pulling and loading other images.
+        self.assertEqual(policy["default"], [{"type": "reject"}])
+        accept = {"": self.ACCEPT_ANYTHING}
         self.assertEqual(
-            merged["transports"]["docker"]["ghcr.io/example/test-image"],
-            [
-                {
-                    "type": "sigstoreSigned",
-                    "keyPath": "/etc/pki/containers/example-test-image.pub",
-                    "signedIdentity": {"type": "matchRepository"},
-                }
-            ],
+            policy["transports"],
+            {
+                "docker": {
+                    **accept,
+                    **docker_scopes,
+                    "ghcr.io/example/test-image": [self.TEST_IMAGE_SIGNED],
+                },
+                "docker-daemon": accept,
+                "docker-archive": accept,
+                "containers-storage": accept,
+                "dir": accept,
+                "oci": accept,
+                "oci-archive": accept,
+                "atomic": accept,
+                "tarball": accept,
+            },
         )
+
+    def test_generated_policy_merge_adds_the_entry_to_a_stock_fedora_policy(self) -> None:
+        # The stock Fedora 44 policy has no `transports.docker` object at all,
+        # so "add this entry to the existing docker object" had no object to
+        # add to and no comma to place (#278).
+        policy = self.merged_policy(etc=self.FEDORA_44_POLICY)
+        self.assert_policy_enforces_only_the_test_image(policy, {})
+
+    def test_generated_policy_merge_starts_from_the_vendor_policy_without_an_etc_file(self) -> None:
+        policy = self.merged_policy(etc=None, vendor=self.FEDORA_45_POLICY)
+        self.assert_policy_enforces_only_the_test_image(
+            policy,
+            {
+                "registry.access.redhat.com": [self.RED_HAT_SIGNED],
+                "registry.redhat.io": [self.RED_HAT_SIGNED],
+            },
+        )
+
+    def test_generated_policy_merge_keeps_what_each_image_source_did_before(self) -> None:
+        # `sif` is not a source the command names, so it is only covered by
+        # being in the file. The `reject` for docker is the owner's own rule.
+        etc = {
+            "default": self.ACCEPT_ANYTHING,
+            "transports": {"docker": {"": [{"type": "reject"}]}, "sif": {"/srv/images": [{"type": "reject"}]}},
+        }
+        policy = self.merged_policy(etc=etc)
+        self.assertEqual(policy["default"], [{"type": "reject"}])
+        self.assertEqual(policy["transports"]["docker"][""], [{"type": "reject"}])
+        self.assertEqual(
+            policy["transports"]["sif"],
+            {"/srv/images": [{"type": "reject"}], "": self.ACCEPT_ANYTHING},
+        )
+
+    def test_generated_policy_merge_pasted_twice_changes_nothing_more(self) -> None:
+        for name, stock in (
+            ("Fedora 44", {"etc": self.FEDORA_44_POLICY}),
+            ("Fedora 45", {"etc": None, "vendor": self.FEDORA_45_POLICY}),
+        ):
+            with self.subTest(stock=name):
+                twice = self.merged_policy(**stock, times=2)
+                self.assertEqual(twice["default"], [{"type": "reject"}])
+                self.assertEqual(twice, self.merged_policy(**stock))
+
+    def test_generated_policy_merge_leaves_a_stricter_default_alone(self) -> None:
+        # Universal Blue hosts have both files and already reject by default.
+        # The owner's file in /etc is the one in force, and a source it does
+        # not accept today must not become accepted because of this command.
+        signed_only = [{"type": "signedBy", "keyType": "GPGKeys", "keyPath": "/etc/pki/rpm-gpg/example"}]
+        for default in ([{"type": "reject"}], signed_only):
+            with self.subTest(default=default):
+                etc = {"default": default, "transports": {"docker-daemon": {"": self.ACCEPT_ANYTHING}}}
+                policy = self.merged_policy(etc=etc, vendor=self.FEDORA_45_POLICY)
+                self.assertEqual(policy["default"], default)
+                self.assertEqual(
+                    policy["transports"],
+                    {
+                        "docker-daemon": {"": self.ACCEPT_ANYTHING},
+                        "docker": {"ghcr.io/example/test-image": [self.TEST_IMAGE_SIGNED]},
+                    },
+                )
 
     def test_generated_policy_merge_keeps_an_existing_docker_entry(self) -> None:
         app = self.make_app()
@@ -14994,7 +15139,7 @@ class BuilderTests(unittest.TestCase):
             blocks = trust.code_blocks()
             rendered[github_user] = (
                 blocks[0].lines[0],
-                blocks[2].lines[3],
+                [line.strip() for line in blocks[1].lines if "keyPath" in line],
                 " ".join(paragraph.text for paragraph in trust.paragraphs()),
             )
 
@@ -15008,7 +15153,7 @@ class BuilderTests(unittest.TestCase):
             # enforcement reads a key that is not there.
             self.assertEqual(
                 key_path_entry,
-                f'    "keyPath": "/etc/pki/containers/{slug}-test-image.pub",',
+                [f'"keyPath": "/etc/pki/containers/{slug}-test-image.pub",'],
             )
             self.assertIn(f"`/etc/containers/registries.d/{slug}-test-image.yaml`", prose)
 
