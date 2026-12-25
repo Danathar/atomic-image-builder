@@ -8774,6 +8774,57 @@ class BuilderTests(unittest.TestCase):
         self.assertNotIn("rpm-ostree reset", " ".join(m for _l, m in stub.messages))
         carried.assert_not_called()
 
+    def build_status_messages(self, image_builds: subprocess.CompletedProcess[str]) -> str:
+        """Render the screen with a green Dependabot run, and `image_builds` as the answer about build.yml."""
+        app = self.make_app()
+        stub = GumStub()
+        app.gum = stub
+        recent = json.dumps(
+            [
+                {"conclusion": "success", "workflowName": "Dependabot Updates", "displayTitle": "github_actions in /.", "url": "u"},
+                {"conclusion": None, "workflowName": "Build container image", "displayTitle": "Initial image", "url": "u"},
+            ]
+        )
+
+        def fake_run(args, **_kwargs):
+            if "--workflow" in args:
+                self.assertEqual(args[args.index("--workflow") + 1], "build.yml")
+                return image_builds
+            return subprocess.CompletedProcess([], 0, recent, "")
+
+        with patch("atomic_image_builder.run", side_effect=fake_run):
+            with patch("atomic_image_builder.ghcr_package_exists", return_value=False):
+                with patch.object(app, "repo_carried_scan_customizations", return_value=True):
+                    with patch.object(app, "repo_signing_enabled", return_value=True):
+                        with redirect_stdout(io.StringIO()):
+                            app.render_build_status("Example", "my-image")
+        return " ".join(message for _level, message in stub.messages)
+
+    def test_build_status_ignores_a_green_run_that_built_no_image(self) -> None:
+        # GitHub starts a "Dependabot Updates" run seconds after the first push
+        # and it goes green in about a minute, while the image is still building.
+        cases = {
+            "no finished image build": subprocess.CompletedProcess([], 0, "[]", ""),
+            "only a pull request build": subprocess.CompletedProcess([], 0, json.dumps([{"conclusion": "success", "event": "pull_request"}]), ""),
+            "gh call failed": subprocess.CompletedProcess([], 1, "", "boom"),
+            "malformed json": subprocess.CompletedProcess([], 0, "not json", ""),
+            "not a list": subprocess.CompletedProcess([], 0, '{"runs": []}', ""),
+        }
+        for label, image_builds in cases.items():
+            with self.subTest(label):
+                messages = self.build_status_messages(image_builds)
+                self.assertNotIn("rpm-ostree reset", messages)
+                self.assertNotIn("anonymously", messages)
+
+    def test_build_status_shows_the_switch_steps_once_the_image_is_built(self) -> None:
+        for event in ("push", "schedule", "workflow_dispatch"):
+            with self.subTest(event):
+                messages = self.build_status_messages(
+                    subprocess.CompletedProcess([], 0, json.dumps([{"conclusion": "success", "event": event}]), "")
+                )
+                self.assertIn("rpm-ostree reset", messages)
+                self.assertIn("anonymously", messages)
+
     def test_render_build_status_reports_unparseable_run_data(self) -> None:
         # `gh run list` succeeded (returncode 0) but printed something that is
         # not valid JSON -- seen in practice when gh emits a warning banner on
