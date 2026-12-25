@@ -7933,15 +7933,10 @@ class App:
             f"image-version: {yaml_scalar(image_version)}",
             "",
             "modules:",
-            "  - type: files",
-            "    files:",
-            "      - source: system",
-            "        destination: /",
         ]
 
         if self.config.brew_enabled:
             lines.extend([
-                "",
                 "  - type: containerfile",
                 "    snippets:",
                 f"      - COPY --from={UNIVERSAL_BLUE_BREW_IMAGE} /system_files /",
@@ -7963,7 +7958,20 @@ class App:
                 # BlueBuild hands each to the build shell intact.
                 "      - |",
                 *brew_setup_staging_run_lines(indent="        "),
+                "",
             ])
+
+        # After the Homebrew module, which fails the build if anything in a
+        # login-shell directory still mentions brew. That check is about the
+        # brew layer's files; copied in first, a PATH file the owner keeps in
+        # files/system would trip it. build.sh copies system_files/ after the
+        # same step.
+        lines.extend([
+            "  - type: files",
+            "    files:",
+            "      - source: system",
+            "        destination: /",
+        ])
 
         if self.config.removed_packages:
             # The dnf module runs remove and install as two transactions, which
