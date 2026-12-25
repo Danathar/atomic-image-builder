@@ -13,12 +13,21 @@ The detection works like this:
   picks it up automatically.
 - On non-Fedora systems (Ubuntu, macOS, containers without os-release), the
   tool falls back to FEDORA_ATOMIC_FALLBACK_TAG.
+- "The system" is the one the tool runs on.  Under `aib` that is the tool's own
+  container, a Fedora image, and not the host.  So scan_os() keeps the host's
+  own Fedora Atomic tag when it is rawhide, FEDORA_ATOMIC_FALLBACK_TAG or newer,
+  and offers the detected version only to hosts on an older release.
+  choose_method() follows the same rule when BlueBuild has to drop a digest: it
+  offers the host's own tag.  A digest with no tag does not say which release it
+  is, so there the question names the release it offers and defaults to No.
 
 Universal Blue images are unaffected — they use :stable, which floats
 automatically.
 
 Action required: when a Fedora release goes EOL, bump FEDORA_ATOMIC_FALLBACK_TAG
-to the current stable Fedora version.  This is a one-line change.  The
+to the oldest Fedora release that is still supported, not the newest.  scan_os()
+treats anything below it as unsupported, so a higher value offers hosts on a
+supported release a move off it.  This is a one-line change.  The
 maintenance audit (maintenance_audit.py) is the right place to add a check for
 this if desired.
 
@@ -334,18 +343,20 @@ missing or unreadable file, or a file whose contents are not valid JSON, produce
 the same "Failed to read rpm-ostree status." error path as a real invocation
 failure would.
 
-The container wrapper (contrib/aib) is the only intended consumer: it captures
-`rpm-ostree status --json` on the host, mounts the result read-only into the
-container, and points this variable at the in-container path. This variable is
-not documented in the beginner-facing README; it is an integration detail of the
-container distribution, not a user-facing setting.
+The container wrapper (contrib/aib) captures `rpm-ostree status --json` on the
+host, mounts the result read-only into the container, and points this variable
+at the in-container path. The Distrobox section of docs/installing.md has the
+user do the same by hand, because Distrobox does not link the host's system
+D-Bus socket into a box either. Nothing else sets it: it is an integration
+detail of the container distribution, not a user-facing setting.
 
 Local Build Disable: AIB_DISABLE_LOCAL_BUILD
 --------------------------------------------
 When AIB_DISABLE_LOCAL_BUILD is set (to any non-empty value), the "Test build
 locally (podman)" option in test_build_locally() short-circuits with a clean
 "not available in this environment" message instead of rendering the project
-and invoking podman.
+and invoking podman.  lookup_removable_host_packages() reads it as well, to know
+that rpm shows the container's packages and not the host's.
 
 The container image (Containerfile) sets this. Inside the image, podman is
 present only as a transitive dependency of rpm-ostree (rpm-ostree -> bootc ->
@@ -575,6 +586,32 @@ repositories would require an explicit, targeted patcher; do not turn a future
 snapshot refresh into an automatic runner migration that overwrites a user's
 custom runner choice.
 
+Disk Builds on Ubuntu 26.04
+---------------------------
+Ubuntu 26.04 loads an AppArmor profile, `bwrap-userns-restrict`, that attaches
+to /usr/bin/bwrap by path. It applies inside a privileged container too, and it
+takes away the right to mount. bootc-image-builder runs its stages under bwrap,
+so on `ubuntu-26.04` every disk build stopped with "mount:
+/run/osbuild/tree/dev: permission denied". The same workflow passes on
+`ubuntu-24.04`, where the profile is not in force. Image builds are not affected.
+
+patch_disk_builder_step() writes a step in front of the builder step that
+unloads the profile for that one job; GitHub throws the runner away afterwards.
+A workflow that already names `bwrap-userns-restrict` gets no second one. Moving
+the disk workflow back to `ubuntu-24.04` was not chosen, because the label comes
+from the upstream snapshot and that runner goes away in time.
+
+The step can go once upstream's build-disk.yml, on its own runner, builds
+without it: when bootc-image-builder or its successor (upstream points to
+osbuild/image-builder-action) no longer needs it, or Ubuntu changes the
+profile. Check with a real run of the disk workflow, both formats; nothing in
+CI here builds a disk image.
+
+The same patcher adds `--rootfs=btrfs` to the builder's `additional-args` when
+the step names no root filesystem. Bazzite and Aurora set a default in
+/usr/lib/bootc/install; Bluefin does not, and the builder refuses to guess. The
+bundled Justfile passes the same value for a local build, so keep the two equal.
+
 Disk Workflow Architecture: Restricted, Not Chosen
 --------------------------------------------------
 The bundled disk workflow offers an arm64 dispatch option and picks a native
@@ -606,6 +643,20 @@ a workflow with an expression nothing can resolve.
 Offering ARM again is not a runner label away. It needs the image workflow to
 build and publish the ARM variant first; only then is the disk side worth
 changing back.
+
+An Update Keeps a Newer Action Version
+--------------------------------------
+Generated repositories ship .github/dependabot.yml, so an owner can merge an
+action release this tool does not pin yet. pin_action_uses_line() keeps such a
+line (uses_ref_is_newer()) and rewrites every other ref of a known action to the
+pin, as before. The version comes from the comment after a full SHA, or from a
+tag ref, and only the parts both versions have are compared, which is also how
+the weekly freshness audit reads a label.
+
+Known limits. A pin labelled `v7` cannot tell v7.1.0 from v7.0.0, so v7.1.0 goes
+back to the pin; label a pin with its full version to keep minor releases. The
+comment is trusted, not checked against GitHub: the tool patches text and does
+not look up commits. A newer tag ref (`@v8`) stays a tag.
 
 remove-unwanted-software Pin Tracks a Branch, Not a Tag
 -------------------------------------------------------
@@ -772,6 +823,11 @@ host may have overridden the package away already, or be running a
 different base than the one being built, and the repo answer for those is
 the one the screen always gave. Nothing that was accepted before is rejected
 now.
+
+In the published container (AIB_DISABLE_LOCAL_BUILD is set) rpm reads the
+container's own database, so uupd was refused there after #371 as well. A name
+neither lookup finds is kept as "could not check" there instead: build.sh skips
+a removal that is not installed, so a typo costs nothing.
 
 Two details of the rpm call are load-bearing. It is `rpm -q`, not `dnf5
 repoquery --installed`: the dnf5 form opens /var/lib/dnf/system-repo.lock

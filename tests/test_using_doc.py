@@ -512,6 +512,13 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(self.commands[0], "sudo rpm-ostree reset")
         self.assertEqual(self.commands[2], "systemctl reboot")
 
+    def test_the_section_says_which_repositories_a_package_can_come_from(self) -> None:
+        # "Packages requested from a repository" covered Chrome and RPM Fusion
+        # too, and the generated build cannot install either of them.
+        text = " ".join(self.section.split())
+        self.assertIn("RPM Fusion", text)
+        self.assertIn("fails the build", text)
+
     def test_the_switch_command_is_the_one_the_tool_itself_prints(self) -> None:
         app = App()
         app.config = Config(

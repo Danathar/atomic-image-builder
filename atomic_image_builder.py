@@ -249,9 +249,12 @@ DISK_ARTIFACT_NAME = "${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}"
 # The disk workflow's runner ternary. The amd64 label is captured rather than
 # written out, so a snapshot refresh that bumps the runner image is followed
 # automatically instead of being pinned to whatever was current when this was
-# written.
+# written. The value may be quoted -- single quotes double the ones inside --
+# and may carry a comment, which is the owner's and stays: the input this reads
+# is dropped either way, and a ternary left behind always picks the ARM runner.
 DISK_RUNNER_CHOICE_RE = re.compile(
-    r"^(\s*runs-on:\s*)\$\{\{\s*inputs\.platform\s*==\s*'amd64'\s*&&\s*'([^']+)'\s*\|\|\s*'[^']+'\s*\}\}\s*$"
+    r"""^(\s*runs-on:\s*)(['"]?)\$\{\{\s*inputs\.platform\s*==\s*'{1,2}amd64'{1,2}"""
+    r"""\s*&&\s*'{1,2}([^']+)'{1,2}\s*\|\|\s*'{1,2}[^']+'{1,2}\s*\}\}\2(\s*(?:#.*)?)$"""
 )
 # The two conditions upstream ships on the platform input. The first gates a
 # step that only ever ran on ARM, so it goes with ARM; the second is now
@@ -443,7 +446,9 @@ STALE_CHUNKAH_COMMENT_BLOCKS: tuple[str, ...] = tuple(
 GH_AUTH_PROBE = ("gh", "auth", "status", "--hostname", "github.com", "--active")
 PRECHECK_REQUIRED_TOOLS: tuple[str, ...] = ("gum", "git", "gh", "cosign")
 BREW_INSTALLABLE_TOOLS: tuple[str, ...] = ("gum", "git", "gh", "cosign")
-HOST_REQUIRED_TOOLS: tuple[str, ...] = ("dnf5", "rpm-ostree")
+# Not dnf5: Fedora leaves it out of the Silverblue and Kinoite its installer sets
+# up, and only package search and the name checks use it. preflight() warns.
+HOST_REQUIRED_TOOLS: tuple[str, ...] = ("rpm-ostree",)
 
 
 @dataclass(frozen=True)
@@ -563,6 +568,13 @@ BASE_IMAGES: tuple[BaseImage, ...] = (
 )
 
 
+# One package per desktop in BASE_IMAGES. `dnf5 remove -y` also removes whatever
+# needs the packages it is given, so taking out a library can take the desktop
+# with it, and the build would still pass. With these protected, dnf5 stops and
+# names the package that is in the way. It adds them to its own protected list.
+PROTECTED_DESKTOP_PACKAGES = ("gnome-shell", "plasma-workspace", "sway", "budgie-desktop", "cosmic-session")
+
+
 def supported_base_image_names() -> str:
     return ", ".join(image.name for image in BASE_IMAGES)
 
@@ -590,6 +602,11 @@ SCAN_UNSUPPORTED_BASE = "unsupported-base"
 # answer, so the caller stops rather than offering one.
 SCAN_UNPUBLISHED_ARCHITECTURE = "unpublished-architecture"
 
+# Bluefin LTS is published in Bluefin's own repositories, under these tags. It is
+# built on CentOS Stream, not Fedora, so it has no dnf5 for build.sh to run, and
+# Bluefin does not support switching a machine between the two.
+BLUEFIN_LTS_RE = re.compile(r"ghcr\.io/ublue-os/bluefin(?:-dx)?:(?:lts|stream10|10)(?:[-.@]|$)")
+
 # rpm-ostree records customizations in more fields than this tool reads.
 # `requested-packages` and `requested-base-removals` are the two it can carry,
 # because both are names an image build can install or remove from a
@@ -616,10 +633,14 @@ INITRAMFS_SCAN_FIELDS: tuple[tuple[str, str], ...] = (
     ("initramfs-args", "Custom initramfs arguments"),
 )
 
-COMMON_SERVICES: tuple[tuple[str, str], ...] = (
-    ("SSH remote access", "sshd.service"),
-    ("Tailscale VPN", "tailscaled.service"),
-    ("Cockpit web admin", "cockpit.socket"),
+# Label, unit, and the package to install with it. Not every base image has
+# Tailscale or Cockpit, and enabling a unit that is not there fails the build.
+# All of them have openssh-server. `cockpit` pulls in cockpit-ws, which owns the
+# socket, and the parts that make the web page usable.
+COMMON_SERVICES: tuple[tuple[str, str, str], ...] = (
+    ("SSH remote access", "sshd.service", ""),
+    ("Tailscale VPN", "tailscaled.service", "tailscale"),
+    ("Cockpit web admin", "cockpit.socket", "cockpit"),
 )
 
 
@@ -1101,6 +1122,15 @@ def image_reference_tag_and_digest(image_ref: str) -> tuple[str, str]:
     return tag, digest
 
 
+def is_supported_fedora_tag(image: BaseImage, tag: str) -> bool:
+    # A Fedora release that is not end of life is the host's own choice. The
+    # curated tag follows the system this tool runs on, which under `aib` is
+    # a container, so offering it could move the host up or down a release.
+    return image.provider == "Fedora Atomic" and (
+        tag == "rawhide" or (tag.isdigit() and int(tag) >= int(FEDORA_ATOMIC_FALLBACK_TAG))
+    )
+
+
 def format_daily_rebuild_note(
     cron: str,
     *,
@@ -1490,12 +1520,64 @@ WORKFLOW_USES_LINE_RE = re.compile(
 )
 
 
+# The step that turns the published image into qcow2 and ISO files, and its
+# `additional-args:` input when that is plain arguments on one line, bare or
+# quoted. A block scalar or an expression does not match: there is no one
+# place in either to add an argument.
+DISK_BUILDER_ACTION = "osbuild/bootc-image-builder-action"
+DISK_BUILDER_ARGS_RE = re.compile(
+    rf"""^(?P<args>\s*{yaml_key_pattern("additional-args")}\s+(?P<quote>['"]?)--[^'"#]*?)"""
+    r"""(?P<rest>(?P=quote)\s*(?:#.*)?)$"""
+)
+# Written in front of that step, at its indent. `|| true` because a profile
+# that is already unloaded -- an owner's `aa-teardown`, a second disk step in
+# the same job -- makes apparmor_parser fail over nothing.
+UNLOAD_BWRAP_PROFILE_STEP = (
+    "- name: Unload the bwrap AppArmor profile",
+    "  # Ubuntu 26.04 confines bwrap, which the disk image builder runs its",
+    "  # stages in, even inside the builder's privileged container. The build",
+    "  # then stops with \"mount: ... permission denied\".",
+    "  run: |",
+    "    if [ -f /etc/apparmor.d/bwrap-userns-restrict ]; then",
+    "      sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true",
+    "    fi",
+    "",
+)
+
+
 def step_uses_action(step_lines: Sequence[str], action: str) -> bool:
     """Whether a step block runs `action`, at any ref and in any `uses:` spelling."""
     return any(
         match is not None and match.group(3) == action
         for match in map(WORKFLOW_USES_LINE_RE.fullmatch, step_lines)
     )
+
+
+def action_version(text: str) -> tuple[int, ...] | None:
+    """Read an action version like `v4.1.4` or `v7` as numbers, or None."""
+    match = re.fullmatch(r"v(\d+(?:\.\d+)*)", text)
+    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+
+
+def uses_ref_is_newer(ref: str, suffix: str, label: str) -> bool:
+    """Whether a `uses:` line is already at a later version than the pin `label`.
+
+    The version is the ref itself when that is a tag, and the first word of
+    the comment when the ref is a full SHA -- where Dependabot, Renovate and
+    this tool all write it. Only the parts both versions have are compared:
+    a pin labelled `v7` says nothing about minor releases, so `v7.0.0` is not
+    newer than it. A branch, or a SHA with no version beside it, is not known
+    to be newer, and neither is anything next to a pin that names a branch.
+    """
+    written = ref
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        comment = re.match(r"\s+#\s*(\S+)", suffix)
+        written = comment.group(1) if comment else ""
+    theirs, ours = action_version(written), action_version(label)
+    if theirs is None or ours is None:
+        return False
+    shared = min(len(theirs), len(ours))
+    return theirs[:shared] > ours[:shared]
 
 
 def pin_action_uses_line(line: str) -> str:
@@ -1513,8 +1595,8 @@ def pin_action_uses_line(line: str) -> str:
     match = WORKFLOW_USES_LINE_RE.fullmatch(line)
     if not match:
         return line
-    prefix, quote, action, _ref, _suffix = match.groups()
-    pin = ACTION_REF_PINS.get(f"{action}@{_ref}") or ACTION_PINS.get(action)
+    prefix, quote, action, ref, suffix = match.groups()
+    pin = ACTION_REF_PINS.get(f"{action}@{ref}") or ACTION_PINS.get(action)
     if not pin:
         return line
     sha, label = pin
@@ -1529,6 +1611,12 @@ def pin_action_uses_line(line: str) -> str:
     current = ACTION_PINS.get(action)
     if current is not None and current[0] == sha:
         label = current[1]
+    # Generated repositories ship a Dependabot config for their actions, so
+    # between two releases of this tool an owner can be ahead of its pins.
+    # Writing the pin back would undo a bump they reviewed and merged, the way
+    # an update once undid a newer cosign-release (#347).
+    if uses_ref_is_newer(ref, suffix, label):
+        return line
     return f"{prefix}{quote}{action}@{sha}{quote} # {label}"
 
 
@@ -2478,6 +2566,16 @@ def workflow_job_env_keys(job: Sequence[str], env_at: int) -> set[str]:
     return defined
 
 
+# What to do about a job that workflow_job_ranges() or
+# workflow_job_level_key_index() cannot read. Telling the owner to add the
+# variable by hand sent them in a circle: a job that already had it, at any
+# other indentation, got the same message on every update.
+WORKFLOW_JOB_INDENT_ADVICE = (
+    "This tool reads a job only when its name is indented by two spaces and the job's own keys, "
+    "such as 'steps:', by four. Indent the jobs that way, then run this update again."
+)
+
+
 def ensure_workflow_job_env_entries(workflow_text: str, entries: Sequence[tuple[str, str]]) -> str:
     """Define each variable, at job level, in every job that reads it.
 
@@ -2510,7 +2608,7 @@ def ensure_workflow_job_env_entries(workflow_text: str, entries: Sequence[tuple[
     A job that reads the variable but has neither an `env:` nor a `steps:`
     key at the expected indentation cannot be patched, and the only outcome
     of leaving it is the silent-unsigned one above. So that case fails
-    closed with a message saying what to add by hand. So does a reference
+    closed with a message saying how to indent the job. So does a reference
     that sits outside every job this parser recognizes -- a job nested at
     an indentation it does not expect, say -- because a reader the walk
     cannot see is a reader that never gets its definition. A workflow in
@@ -2530,8 +2628,7 @@ def ensure_workflow_job_env_entries(workflow_text: str, entries: Sequence[tuple[
                 f"This workflow refers to env.{name} on line {index + 1}, outside every job this "
                 f"tool recognizes under 'jobs:', so it cannot tell which job to define the variable "
                 f"in. Left undefined, every condition that tests it is false and the steps it guards "
-                f"are skipped. Add '{name}: {value}' under that job's 'env:' by hand, then run this "
-                f"update again."
+                f"are skipped. {WORKFLOW_JOB_INDENT_ADVICE}"
             )
         # Walk the jobs back to front so an insertion never shifts a range
         # that is still to be visited.
@@ -2563,8 +2660,7 @@ def ensure_workflow_job_env_entries(workflow_text: str, entries: Sequence[tuple[
                         f"This workflow's '{job_name}' job reads env.{name}, but the job has no 'env:' "
                         f"or 'steps:' key where this tool expects one, so it cannot define the variable "
                         f"there. Left undefined, every condition that tests it is false and the steps "
-                        f"it guards are skipped. Add '{name}: {value}' under that job's 'env:' by hand, "
-                        f"then run this update again."
+                        f"it guards are skipped. {WORKFLOW_JOB_INDENT_ADVICE}"
                     )
                 # Job-level keys are at four, so a new env block's entries go at six.
                 lines[start + steps_at:start + steps_at] = ["    env:", f"      {entry}"]
@@ -2619,6 +2715,20 @@ def managed_path(base_dir: Path, relative: str) -> Path:
                 "and run the update again."
             )
     return current
+
+
+def read_managed_text(base_dir: Path, path: Path) -> str:
+    # The user may have edited this file in an editor that saves another
+    # encoding. The caller writes the text back, so replacing the bytes that do
+    # not decode, as run() does for output, would push the damage to the repo.
+    try:
+        return path.read_text()
+    except UnicodeDecodeError as exc:
+        line = exc.object[: exc.start].count(b"\n") + 1
+        raise CommandError(
+            f"Line {line} of `{path.relative_to(base_dir)}` is not UTF-8 text, so this tool cannot update the file. "
+            "Save the file as UTF-8 in your repo, commit it, and run the update again."
+        ) from exc
 
 
 def run(
@@ -3461,7 +3571,7 @@ class App:
                 self.menu_section(
                     "Host Requirements",
                     f"Missing host tools: {', '.join(host_tools)}",
-                    "This tool expects a supported rpm-ostree / bootc desktop image with dnf5 and rpm-ostree available.",
+                    "This tool expects a supported rpm-ostree / bootc desktop image with rpm-ostree available.",
                 )
                 print()
             # Esc here leaves just as Enter does: enter_to_continue() reads
@@ -3490,7 +3600,7 @@ class App:
             print()
             print(f"Missing host tools: {', '.join(host_tools)}")
             print()
-            print("This tool expects a supported rpm-ostree / bootc desktop image with dnf5 and rpm-ostree available.")
+            print("This tool expects a supported rpm-ostree / bootc desktop image with rpm-ostree available.")
         print()
 
     def menu_section(self, title: str, *lines: str) -> None:
@@ -3613,6 +3723,10 @@ class App:
         self.gum.success("git found")
         self.gum.success(f"GitHub CLI authenticated as: {self.github_user}")
         self.gum.success("cosign found (new repos can configure signing automatically)")
+        if not command_exists("dnf5"):
+            print()
+            self.gum.warn("dnf5 is not installed, so package search and package name checks are off.")
+            self.gum.hint("You can still type exact package names. A wrong name shows up when GitHub builds the image.")
 
         print()
         self.gum.enter_to_continue("Press Enter to continue...")
@@ -3717,12 +3831,12 @@ class App:
             raise SystemExit(0)
         if run(["gh", "auth", "login"], check=False, capture=False).returncode != 0:
             raise SystemExit("GitHub login failed. Try: gh auth login")
-        # The build and update flows push over HTTPS with raw `git push`, which
-        # needs gh configured as git's credential helper. `gh auth login` only
-        # does that if the user answered yes to its "Authenticate Git" prompt,
-        # so configure it explicitly here (best-effort, mirroring
-        # container/entrypoint.sh) — otherwise the first push fails even though
-        # login and preflight succeeded.
+        # Unless gh is set to SSH, the build and update flows push over HTTPS
+        # with raw `git push`, which needs gh configured as git's credential
+        # helper. `gh auth login` only does that if the user answered yes to its
+        # "Authenticate Git" prompt, so configure it explicitly here
+        # (best-effort, mirroring container/entrypoint.sh) — otherwise the first
+        # push fails even though login and preflight succeeded.
         run(["gh", "auth", "setup-git"], check=False, capture=False)
 
     def main_menu(self) -> None:
@@ -3793,7 +3907,8 @@ class App:
             return
         print()
         self.gum.hint("Without your system's details, the base image has to be chosen by hand.")
-        self.gum.hint("Running through the aib wrapper or distrobox lets the tool read it for you.")
+        self.gum.hint("Running through the aib wrapper lets the tool read it for you.")
+        self.gum.hint("In a distrobox, hand it over first, as docs/installing.md#distrobox shows.")
         print()
         if self.gum.confirm("Choose a base image and continue?", default=True):
             self.create_new_image()
@@ -3921,8 +4036,25 @@ class App:
             # it, so settle it here rather than at "Start GitHub build".
             matched = self.match_base_image(self.config.base_image_uri)
             self.gum.warn("BlueBuild cannot use a digest-pinned base image, and your system is pinned to one.")
-            if matched and self.gum.confirm(f"Use the tagged {matched.image_uri} instead?", default=True):
-                self.config.base_image_uri = matched.image_uri
+            tagged_uri = matched.image_uri if matched else ""
+            question = f"Use the tagged {tagged_uri} instead?"
+            default = True
+            if matched and matched.provider == "Fedora Atomic":
+                pinned_tag, _ = image_reference_tag_and_digest(self.config.base_image_uri)
+                if is_supported_fedora_tag(matched, pinned_tag):
+                    # Drop only the digest, so the host stays on its release.
+                    tagged_uri = self.config.base_image_uri.partition("@")[0]
+                    question = f"Use the tagged {tagged_uri} instead?"
+                elif not pinned_tag:
+                    # A bare digest does not say which release it is, so the
+                    # curated tag may be a move to another one. Name it, and
+                    # do not let Enter alone accept it.
+                    release, _ = image_reference_tag_and_digest(tagged_uri)
+                    self.gum.hint("The digest does not say which Fedora release your system is on.")
+                    question = f"Use Fedora release {release} ({tagged_uri}) instead?"
+                    default = False
+            if matched and self.gum.confirm(question, default=default):
+                self.config.base_image_uri = tagged_uri
             else:
                 self.config.method = "containerfile"
                 self.gum.hint("Using the Containerfile method instead, which supports digest pins.")
@@ -4308,7 +4440,9 @@ class App:
     def select_common_services(self) -> None:
         self.gum.header("Common Services")
         self.gum.controls("Up/Down move", "x select", "Enter save", "Esc back", "Ctrl+C quit")
-        label_to_service = {f"{label} ({service})": service for label, service in COMMON_SERVICES}
+        label_to_service = {f"{label} ({service})": service for label, service, _package in COMMON_SERVICES}
+        service_packages = {service: package for _label, service, package in COMMON_SERVICES if package}
+        self.gum.hint(f"Not every base image has these packages, so ticking their service adds them: {', '.join(service_packages.values())}.")
         options = list(label_to_service)
         selected = [label for label, service in label_to_service.items() if service in self.config.services]
         try:
@@ -4325,6 +4459,8 @@ class App:
         remaining = [service for service in self.config.services if service not in label_to_service.values()]
         chosen_services = [label_to_service[label] for label in picked]
         self.config.services = unique([*remaining, *chosen_services])
+        needed = [service_packages[service] for service in chosen_services if service in service_packages]
+        self.config.packages = unique([*self.config.packages, *needed])
         self.gum.success(f"Total services configured: {len(self.config.services)}")
 
     def add_services_manually(self) -> None:
@@ -4639,6 +4775,13 @@ class App:
                     "Use 'Update Existing Image' to change it -- its saved settings are the source of truth.",
                     "Building a new image on top of it would lose them.",
                 )
+            elif BLUEFIN_LTS_RE.match(base):
+                self.menu_section(
+                    "Why This Stops Here",
+                    "This is Bluefin LTS, which is built on CentOS Stream. This tool only builds on Fedora-based images.",
+                    "Bluefin does not support switching a machine between the two.",
+                    "You can still make a Fedora-based image here, but this machine would need a fresh install to use it.",
+                )
             else:
                 self.menu_section(
                     "Why This Stops Here",
@@ -4659,7 +4802,8 @@ class App:
         # about: the tag matches, and the digest is what the host asked for.
         scanned_tag, scanned_digest = image_reference_tag_and_digest(base)
         curated_tag, _ = image_reference_tag_and_digest(matched.image_uri)
-        if curated_tag and scanned_tag != curated_tag and (scanned_tag or scanned_digest):
+        supported_fedora = is_supported_fedora_tag(matched, scanned_tag)
+        if curated_tag and scanned_tag != curated_tag and (scanned_tag or scanned_digest) and not supported_fedora:
             if scanned_tag:
                 self.gum.warn(
                     f"Your system is {host_state} :{scanned_tag}, but this tool recommends :{curated_tag} for {matched.name}."
@@ -4722,6 +4866,14 @@ class App:
             self.gum.header("Packages To Carry Over")
             self.gum.controls("Up/Down move", "x select", "Enter continue", "Esc back", "Ctrl+C quit")
             self.menu_section("Selection", "Leave everything unselected if you want to skip carrying these packages over.")
+            # The status JSON does not say which repository a package came from,
+            # so the tool cannot sort these out for the user.
+            self.menu_section(
+                "Packages From Other Repositories",
+                "Your image can only install packages from the repositories its base image has turned on.",
+                "One from anywhere else (RPM Fusion, a COPR, a vendor such as Google) fails the build, so untick it.",
+                "You can keep a COPR package if you add its COPR in Software Selection.",
+            )
             print()
             try:
                 selected = self.gum.choose(
@@ -4846,6 +4998,8 @@ class App:
             return None
 
     def match_base_image(self, value: str) -> BaseImage | None:
+        if BLUEFIN_LTS_RE.match(value):
+            return None
         for image in BASE_IMAGES:
             if value == image.image_uri:
                 return image
@@ -5220,18 +5374,56 @@ class App:
         self.gum.enter_to_continue(return_hint)
 
     def clone_repo(self, owner: str, repo: str, target: Path) -> None:
-        self.gum.spinner(f"Cloning {owner}/{repo}...", ["gh", "repo", "clone", f"{owner}/{repo}", str(target)])
+        # Every push names the remote "origin". The user's git config can choose
+        # another name for new clones (clone.defaultRemoteName).
+        self.gum.spinner(
+            f"Cloning {owner}/{repo}...",
+            ["gh", "repo", "clone", f"{owner}/{repo}", str(target), "--", "--origin", "origin"],
+        )
+
+    def configure_temp_repo_push_login(self, repo_dir: Path) -> None:
+        # A gh login does not always give git a password for github.com. Ask
+        # git first, without prompting, whether the user's own config has one.
+        # The answer holds the password, so it is never shown.
+        answer = run(
+            ["git", "credential", "fill"],
+            cwd=repo_dir,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GCM_INTERACTIVE": "never"},
+            stdin="protocol=https\nhost=github.com\n\n",
+            check=False,
+        ).stdout
+        if any(line.startswith("password=") for line in answer.splitlines()):
+            return
+        # It has none, so gh supplies it. After a push that works, git hands the
+        # password to every helper to save, and "store" writes it to disk as
+        # plain text. The empty value drops the user's helpers in this repo only,
+        # so the gh token is not copied anywhere.
+        key = "credential.https://github.com.helper"
+        run(["git", "config", "--replace-all", key, ""], cwd=repo_dir)
+        run(["git", "config", "--add", key, "!gh auth git-credential"], cwd=repo_dir)
 
     def configure_temp_repo_git_identity(self, repo_dir: Path) -> None:
         # Temp repos are created in scratch directories, so they cannot rely on
         # the user's global git config already being set. We always configure a
         # local author identity before committing so first-time users do not hit
         # "please tell me who you are" commit failures.
+        #
+        # The same goes for the push (see configure_temp_repo_push_login).
+        self.configure_temp_repo_push_login(repo_dir)
         login = self.github_user or self.config.github_user or TOOL_SLUG
         name = self.github_user or self.config.github_user or TOOL_NAME
         email = f"{login}@users.noreply.github.com"
         run(["git", "config", "user.name", name], cwd=repo_dir)
         run(["git", "config", "user.email", email], cwd=repo_dir)
+        # The rest of the user's git config still applies here, and three of
+        # its settings are meant for their own work, not for this repo. Signing
+        # looks for a key that matches the author set above. A shared hook can
+        # refuse the commit, and during a key rotation the new secrets are on
+        # GitHub by then. A personal ignore rule such as *.env or *.pub makes
+        # "git add -A" and the diffs skip generated files without a word.
+        run(["git", "config", "commit.gpgsign", "false"], cwd=repo_dir)
+        run(["git", "config", "core.hooksPath", os.devnull], cwd=repo_dir)
+        run(["git", "config", "core.excludesFile", os.devnull], cwd=repo_dir)
 
     def copy_template_snapshot(self, target: Path, *, repo: str, source_dir: Path) -> None:
         # We copy from a bundled snapshot instead of pulling a live template from
@@ -5677,6 +5869,11 @@ class App:
         remaining = [package for package in unique(packages) if results[package] is not True]
         if remaining:
             results.update(self.lookup_host_packages(remaining, resolve_provides=False))
+        if os.environ.get("AIB_DISABLE_LOCAL_BUILD"):
+            # Set by the container image, where rpm sees the container's
+            # packages and not the host's. "Not found" is then not an answer,
+            # so keep the name as unchecked. build.sh skips it if it is wrong.
+            results = {package: found or None for package, found in results.items()}
         return results
 
     def lookup_installed_host_packages(self, packages: Sequence[str]) -> dict[str, bool | None]:
@@ -5873,7 +6070,12 @@ class App:
                 self.seed_project_template(tmpdir)
                 branch = self.repo_default_branch(owner, repo)
                 run(["git", "init", "-b", branch], cwd=tmpdir)
-                run(["git", "remote", "add", "origin", f"https://github.com/{owner}/{repo}.git"], cwd=tmpdir)
+                # Ask gh which address to push to, as "gh repo clone" does for
+                # an update. A login that chose SSH often has a key and nothing
+                # that works over HTTPS.
+                protocol = run(["gh", "config", "get", "git_protocol", "--host", "github.com"], check=False).stdout.strip()
+                remote = f"git@github.com:{owner}/{repo}.git" if protocol == "ssh" else f"https://github.com/{owner}/{repo}.git"
+                run(["git", "remote", "add", "origin", remote], cwd=tmpdir)
                 self.configure_temp_repo_git_identity(tmpdir)
                 self.write_project_files(tmpdir, include_workflow=True, default_branch=branch)
                 run(["git", "add", "-A"], cwd=tmpdir)
@@ -6662,6 +6864,9 @@ class App:
         #      pushing.
         self.generated_cosign_pub = None
         self.config.signing_enabled = True
+        # Before the first diff, so that the user's own ignore rules cannot
+        # hide a file from it.
+        self.configure_temp_repo_git_identity(repo_dir)
         default_branch = self.repo_default_branch(owner, repo)
         self.write_project_files(repo_dir, include_workflow=True, default_branch=default_branch)
         diff = self.repo_diff_summary(repo_dir)
@@ -6731,7 +6936,6 @@ class App:
                     self.gum.warn(split_note)
                     self.gum.enter_to_continue("Press Enter to return to the main menu...")
                 return
-        self.configure_temp_repo_git_identity(repo_dir)
         try:
             run(["git", "add", "-A"], cwd=repo_dir)
             run(["git", "commit", "-m", f"Update image configuration via {TOOL_SLUG} v{VERSION}"], cwd=repo_dir)
@@ -6767,12 +6971,14 @@ class App:
         return [path for path in proc.stdout.split("\0") if path]
 
     def repo_full_diff(self, repo_dir: Path) -> str:
+        # --no-ext-diff: a diff.external program in the user's git config writes
+        # for their terminal, and git stops when it is not installed here.
         parts: list[str] = []
-        tracked_diff = run(["git", "diff"], cwd=repo_dir).stdout.strip()
+        tracked_diff = run(["git", "diff", "--no-ext-diff"], cwd=repo_dir).stdout.strip()
         if tracked_diff:
             parts.append(tracked_diff)
         for path in self.repo_untracked_files(repo_dir):
-            proc = run(["git", "diff", "--no-index", "--", "/dev/null", path], cwd=repo_dir, check=False)
+            proc = run(["git", "diff", "--no-ext-diff", "--no-index", "--", "/dev/null", path], cwd=repo_dir, check=False)
             if proc.returncode not in (0, 1):
                 raise CommandError(f"Could not generate a full diff for untracked file {path}.")
             untracked_diff = proc.stdout.strip()
@@ -6819,6 +7025,13 @@ class App:
             raise CommandError("Choose a supported build method before writing project files.")
         if not self.config.base_image_uri or re.search(r"\s", self.config.base_image_uri):
             raise CommandError("Base image URI is missing or invalid.")
+        if BLUEFIN_LTS_RE.match(self.config.base_image_uri):
+            raise CommandError(
+                f"This repo is based on Bluefin LTS ({self.config.base_image_uri}), which is built on CentOS "
+                "Stream. This tool only builds on Fedora-based images, so its builds fail. Pick another image "
+                "under 'Base image' in the update menu. A machine that runs Bluefin LTS needs a fresh install "
+                "to use it."
+            )
         if not self.match_base_image(self.config.base_image_uri):
             raise CommandError(f"Choose one of the supported base images: {supported_base_image_names()}.")
         if self.config.method == "bluebuild" and "@" in self.config.base_image_uri:
@@ -7257,6 +7470,7 @@ class App:
         text = self.patch_disk_artifact_names(text)
         text = self.patch_disk_workflow_platform(text)
         text = self.patch_disk_builder_image(text)
+        text = self.patch_disk_builder_step(text)
         text = strip_permission_entries(text, UNUSED_WORKFLOW_PERMISSIONS)
         return self.patch_workflow_branch_filters(text, default_branch)
 
@@ -7317,9 +7531,10 @@ class App:
             if not any(UPLOAD_ARTIFACT_ACTION in line for line in step_lines):
                 return step_lines
             with_indent: int | None = None
-            # Always assigned before it is read: the `with:` line that sets
-            # with_indent sets this too, and nothing reads it until then.
+            # Always assigned before they are read: the `with:` line that sets
+            # with_indent sets these too, and nothing reads them until then.
             insert_at = 0
+            entry_prefix = ""
             for index, line in enumerate(step_lines):
                 stripped = line.strip()
                 indent = len(line) - len(line.lstrip())
@@ -7327,6 +7542,10 @@ class App:
                     if workflow_block_key(stripped) == "with":
                         with_indent = indent
                         insert_at = index + 1
+                        # Where the owner's own inputs sit. A name at `with:`
+                        # plus two under inputs at plus four is a parse error,
+                        # the trap block_mapping_entry_indent() exists for.
+                        entry_prefix = block_mapping_entry_indent(step_lines, index)
                     continue
                 if not stripped:
                     # The bundled step ends on a whitespace-only line. Skipping
@@ -7342,7 +7561,7 @@ class App:
                 insert_at = index + 1
             if with_indent is None:
                 return step_lines
-            named = f"{' ' * (with_indent + 2)}name: {DISK_ARTIFACT_NAME}"
+            named = f"{entry_prefix}name: {DISK_ARTIFACT_NAME}"
             return step_lines[:insert_at] + [named] + step_lines[insert_at:]
 
         return ensure_trailing_newline("\n".join(patch_workflow_steps(workflow_text, patch_step)))
@@ -7374,10 +7593,10 @@ class App:
         for line in lines:
             match = DISK_RUNNER_CHOICE_RE.match(line)
             if match:
-                prefix, amd64_runner = match.groups()
+                prefix, _quote, amd64_runner, comment = match.groups()
                 indent = line[: len(line) - len(line.lstrip())]
                 output.append(f"{indent}# Only x86_64 is published, so disk builds run on the x86_64 runner.")
-                output.append(f"{prefix}{amd64_runner}")
+                output.append(f"{prefix}{amd64_runner}{comment.rstrip()}")
                 continue
             output.append(line)
         output = self.strip_disk_platform_conditions(output)
@@ -7456,6 +7675,56 @@ class App:
             pinned = pin_disk_builder_image_line(line) if in_env else None
             output.append(line if pinned is None else pinned)
         return ensure_trailing_newline("\n".join(output))
+
+    def patch_disk_builder_step(self, workflow_text: str) -> str:
+        # Upstream's disk workflow cannot build on the runner it selects, and
+        # cannot build every base this tool offers.
+        #
+        # bootc-image-builder runs its stages under bwrap. Ubuntu 26.04 loads
+        # an AppArmor profile that follows /usr/bin/bwrap into privileged
+        # containers and takes away the right to mount, so both formats fail.
+        # See "Disk Builds on Ubuntu 26.04" in maintenance_notes.txt.
+        #
+        # The builder also needs a root filesystem type. Bazzite and Aurora
+        # carry a default in the image; Bluefin does not, and its build stops
+        # with 'please use "--rootfs" to set manually'. The bundled Justfile
+        # already passes --rootfs=btrfs for the same build done locally.
+        #
+        # Whatever the owner wrote about either stays: a workflow that names
+        # the profile has its own answer to it, and so has a step that names a
+        # rootfs, whether in additional-args or in the action's own `rootfs:`
+        # input, which additional-args would override.
+        names_profile = "bwrap-userns-restrict" in workflow_text
+
+        def patch_step(step_lines: list[str]) -> list[str]:
+            if not step_uses_action(step_lines, DISK_BUILDER_ACTION):
+                return step_lines
+            if not any("rootfs" in line for line in step_lines if not line.lstrip().startswith("#")):
+                step_lines = [
+                    DISK_BUILDER_ARGS_RE.sub(r"\g<args> --rootfs=btrfs\g<rest>", line) for line in step_lines
+                ]
+            if names_profile:
+                return step_lines
+            indent = " " * (len(step_lines[0]) - len(step_lines[0].lstrip()))
+            return [*(f"{indent}{line}" if line else line for line in UNLOAD_BWRAP_PROFILE_STEP), *step_lines]
+
+        lines = patch_workflow_steps(workflow_text, patch_step)
+        if names_profile:
+            return ensure_trailing_newline("\n".join(lines))
+        # The walk counts a comment above a step as the end of the step before
+        # it, so one the owner wrote for the builder step is now above the
+        # added step. Carry it back down to the step it is about.
+        added = [line.strip() for line in UNLOAD_BWRAP_PROFILE_STEP]
+        for start in range(len(lines)):
+            end = start + len(added)
+            if [line.strip() for line in lines[start:end]] != added:
+                continue
+            comment = lines[start][: len(lines[start]) - len(lines[start].lstrip())] + "#"
+            above = start
+            while lines[above - 1].startswith(comment):
+                above -= 1
+            lines[above:end] = [*lines[start:end], *lines[above:start]]
+        return ensure_trailing_newline("\n".join(lines))
 
     def patch_workflow_branch_filters(self, workflow_text: str, default_branch: str) -> str:
         # Points every pull_request and push trigger at the default branch.
@@ -7586,14 +7855,20 @@ class App:
             entry_prefix = block_mapping_entry_indent(step_lines, with_index)
             entry_indent = len(entry_prefix)
 
-            def drop_entries(source: list[str], prefixes: tuple[str, ...]) -> list[str]:
+            def is_entry(line: str, keys: tuple[str, ...]) -> bool:
+                # By parsed key: `"push": 'true'` is the push input too, and
+                # left beside the one written below it is a duplicate key,
+                # which GitHub Actions rejects (#525).
+                return line.startswith(entry_prefix) and workflow_key(line[entry_indent:]) in keys
+
+            def drop_entries(source: list[str], keys: tuple[str, ...]) -> list[str]:
                 # Drop "key: value" entries by key, along with any block-scalar
                 # or continuation lines indented under them, so removing an
                 # entry cannot leave orphaned value lines behind.
                 kept: list[str] = []
                 skipping = False
                 for candidate in source:
-                    if candidate.startswith(prefixes):
+                    if is_entry(candidate, keys):
                         skipping = True
                         continue
                     if skipping:
@@ -7615,15 +7890,17 @@ class App:
             # rechunk/build_chunked_oci conflict with chunkah in the action's
             # input validation, so drop them before adding chunkah below (a
             # hand-edited or previously-generated workflow may already set one).
-            conflicting_prefixes = (f"{entry_prefix}rechunk:", f"{entry_prefix}build_chunked_oci:")
-            step_lines = drop_entries(step_lines, conflicting_prefixes)
+            step_lines = drop_entries(step_lines, ("rechunk", "build_chunked_oci"))
             wanted_lines = [
                 f"{entry_prefix}push: ${{{{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{{0}}', github.event.repository.default_branch) && 'true' || 'false' }}}}",
                 f"{entry_prefix}build_opts: ${{{{ github.event_name == 'pull_request' && '--no-sign' || '' }}}}",
                 # Chunkah is the newer, distro-agnostic rechunker (blue-build/github-action v1.12+).
                 f"{entry_prefix}chunkah: 'true'",
             ]
-            if all(line in step_lines for line in wanted_lines):
+            wanted_keys = ("push", "build_opts", "chunkah")
+            # Exactly these three and no second spelling of one beside them,
+            # which an earlier version of this tool could leave behind.
+            if sorted(line for line in step_lines if is_entry(line, wanted_keys)) == sorted(wanted_lines):
                 return step_lines
             # These three inputs are ours to own, so strip any existing spelling
             # by key and reinsert canonically. Deciding "missing" by exact line
@@ -7631,12 +7908,9 @@ class App:
             # or written by an older version of this tool with different
             # expression text) and inserted a second one, producing duplicate
             # keys in a single mapping - which GitHub Actions rejects outright,
-            # so no build runs at all. This is the same prefix-based removal
-            # already used for rechunk/build_chunked_oci just above.
-            wanted_prefixes = tuple(
-                f"{entry_prefix}{key}:" for key in ("push", "build_opts", "chunkah")
-            )
-            step_lines = drop_entries(step_lines, wanted_prefixes)
+            # so no build runs at all. This is the same removal by key already
+            # used for rechunk/build_chunked_oci just above.
+            step_lines = drop_entries(step_lines, wanted_keys)
             with_index = next(
                 idx for idx, step_line in enumerate(step_lines) if step_line.strip() == "with:"
             )
@@ -7715,11 +7989,11 @@ class App:
         for name in ("iso-gnome.toml", "iso-kde.toml"):
             path = managed_path(base_dir, f"disk_config/{name}")
             if path.exists():
-                path.write_text(self.patch_installer_config(path.read_text()))
+                path.write_text(self.patch_installer_config(read_managed_text(base_dir, path)))
         selected_name = self.installer_config_name()
         selected_path = managed_path(base_dir, f"disk_config/{selected_name}")
         if selected_path.exists():
-            iso_text = selected_path.read_text()
+            iso_text = read_managed_text(base_dir, selected_path)
         else:
             template_path = CONTAINERFILE_TEMPLATE_DIR / "disk_config" / selected_name
             if not template_path.is_file():
@@ -7801,7 +8075,14 @@ class App:
                 *brew_setup_staging_run_lines(indent="        "),
             ])
 
-        if self.config.copr_repos or self.config.packages or self.config.removed_packages:
+        if self.config.removed_packages:
+            # The dnf module runs remove and install as two transactions, which
+            # breaks a swap (see package_change_lines). It has no setting for
+            # that, so a removal runs build.sh's own commands instead. The
+            # script module only sets -eu, hence the first line.
+            script = "\n".join(["set -ouex pipefail", "", *self.package_change_lines()]).rstrip()
+            lines.extend(["", "  - type: script", "    snippets:", "      - |", textwrap.indent(script, " " * 8)])
+        elif self.config.copr_repos or self.config.packages:
             lines.extend(["", "  - type: dnf"])
             if self.config.copr_repos:
                 # BlueBuild's dnf module leaves the COPRs it enabled in place
@@ -7814,10 +8095,6 @@ class App:
             if self.config.packages:
                 lines.extend(["    install:", "      packages:"])
                 for pkg in self.config.packages:
-                    lines.append(f"        - {yaml_scalar(pkg)}")
-            if self.config.removed_packages:
-                lines.extend(["    remove:", "      packages:"])
-                for pkg in self.config.removed_packages:
                     lines.append(f"        - {yaml_scalar(pkg)}")
 
         if self.config.services:
@@ -7838,7 +8115,7 @@ class App:
 
         readme_path.write_text(self.generate_readme())
 
-        existing_gitignore = file_lines(gitignore_path.read_text()) if gitignore_path.exists() else []
+        existing_gitignore = file_lines(read_managed_text(base_dir, gitignore_path)) if gitignore_path.exists() else []
         for entry in ["cosign.key", "cosign.private"]:
             if entry not in existing_gitignore:
                 existing_gitignore.append(entry)
@@ -7859,7 +8136,7 @@ class App:
                 if template_workflow.exists():
                     shutil.copy2(template_workflow, workflow_path)
             if workflow_path.exists():
-                workflow_path.write_text(self.patch_bluebuild_workflow(workflow_path.read_text(), default_branch=default_branch))
+                workflow_path.write_text(self.patch_bluebuild_workflow(read_managed_text(base_dir, workflow_path), default_branch=default_branch))
 
     def write_container_project_files(self, base_dir: Path, *, include_workflow: bool, default_branch: str = "main") -> None:
         # This is the "materialize the repo" step for Containerfile mode. It
@@ -7874,7 +8151,7 @@ class App:
 
         readme_path.write_text(self.generate_readme())
 
-        existing_gitignore = file_lines(gitignore_path.read_text()) if gitignore_path.exists() else []
+        existing_gitignore = file_lines(read_managed_text(base_dir, gitignore_path)) if gitignore_path.exists() else []
         for entry in ["cosign.key", "_build*/", "output/", "*_chunkah_*"]:
             if entry not in existing_gitignore:
                 existing_gitignore.append(entry)
@@ -7890,7 +8167,7 @@ class App:
         managed_path(base_dir, "system_files").mkdir(parents=True, exist_ok=True)
         if not any(managed_path(base_dir, "system_files").iterdir()):
             managed_path(base_dir, "system_files/.gitkeep").write_text("")
-        existing_containerfile = containerfile_path.read_text() if containerfile_path.exists() else None
+        existing_containerfile = read_managed_text(base_dir, containerfile_path) if containerfile_path.exists() else None
         containerfile_path.write_text(self.render_containerfile(existing_containerfile))
         build_sh = managed_path(base_dir, "build_files/build.sh")
         build_sh.write_text(self.generate_build_sh())
@@ -7907,7 +8184,7 @@ class App:
                 shutil.copy2(template_justfile, justfile_path)
         justfile_text = ""
         if justfile_path.exists():
-            justfile_text = justfile_path.read_text()
+            justfile_text = read_managed_text(base_dir, justfile_path)
             justfile_path.write_text(self.patch_container_justfile(justfile_text))
         if not env_path.exists() and "image-template.env" in justfile_text:
             # Restored independently of the Justfile above: a repo can lose
@@ -7920,7 +8197,7 @@ class App:
             if template_env.exists():
                 shutil.copy2(template_env, env_path)
         if env_path.exists():
-            env_path.write_text(self.patch_image_template_env(env_path.read_text()))
+            env_path.write_text(self.patch_image_template_env(read_managed_text(base_dir, env_path)))
 
         self.write_installer_configs(base_dir)
 
@@ -7936,10 +8213,10 @@ class App:
                 if template_workflow.exists():
                     shutil.copy2(template_workflow, workflow_path)
             if workflow_path.exists():
-                workflow_path.write_text(self.patch_container_workflow(workflow_path.read_text(), default_branch=default_branch))
+                workflow_path.write_text(self.patch_container_workflow(read_managed_text(base_dir, workflow_path), default_branch=default_branch))
             disk_workflow_path = managed_path(base_dir, ".github/workflows/build-disk.yml")
             if disk_workflow_path.exists():
-                disk_workflow_path.write_text(self.patch_container_disk_workflow(disk_workflow_path.read_text(), default_branch=default_branch))
+                disk_workflow_path.write_text(self.patch_container_disk_workflow(read_managed_text(base_dir, disk_workflow_path), default_branch=default_branch))
 
     def write_project_files(self, base_dir: Path, *, include_workflow: bool, default_branch: str = "main") -> None:
         # Always write the canonical state file first. That way the repo can be
@@ -8003,16 +8280,33 @@ class App:
                 "",
             ]
         )
+        lines.extend(self.package_change_lines())
+        if self.config.services:
+            lines.append("# Enable systemd services")
+            for service in self.config.services:
+                lines.append(f"systemctl enable {shell_quote(service)}")
+            lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
+
+    def package_change_lines(self) -> list[str]:
+        # The package part of build.sh, shared with the BlueBuild recipe so
+        # both methods build the same image.
+        lines: list[str] = []
         if self.config.copr_repos:
             lines.append("# Enable COPR repositories")
             for repo in self.config.copr_repos:
                 lines.append(f"dnf5 -y copr enable {shell_quote(repo)}")
             lines.append("")
-        if self.config.removed_packages:
+        # Asking one transaction to remove and install the same name is a
+        # contradiction dnf5 can refuse. The image should end up with it.
+        removed = [pkg for pkg in self.config.removed_packages if pkg not in self.config.packages]
+        protected = ",".join(name for name in PROTECTED_DESKTOP_PACKAGES if name not in removed)
+        protect = f"--setopt=protected_packages={protected}"
+        if removed:
             lines.append("# Remove packages from the base image when they are installed")
             lines.append("packages_to_remove=()")
             lines.append("for pkg in \\")
-            for pkg in self.config.removed_packages:
+            for pkg in removed:
                 lines.append(f"    {shell_quote(pkg)} \\")
             lines[-1] = lines[-1].removesuffix(" \\")
             lines.extend(
@@ -8024,13 +8318,40 @@ class App:
                     '        echo "Skipping removal of $pkg because it is not installed in the base image."',
                     "    fi",
                     "done",
-                    'if ((${#packages_to_remove[@]})); then',
-                    '    dnf5 remove -y "${packages_to_remove[@]}"',
+                ]
+            )
+        if removed and self.config.packages:
+            # One transaction, so a replacement is there to keep what needed
+            # the removed package. In two, `dnf5 remove` first takes all of
+            # that along. --allowerasing gives "do" the same removals as
+            # `dnf5 remove`; without it, it refuses if anything else has to go.
+            lines.extend(["", "# Install packages, in the same transaction as the removals", "packages_to_install=("])
+            lines.extend(f"    {shell_quote(pkg)}" for pkg in self.config.packages)
+            lines.extend(
+                [
+                    ")",
+                    "if ((${#packages_to_remove[@]})); then",
+                    f"    dnf5 do -y --allowerasing {protect} \\",
+                    '        --action=remove "${packages_to_remove[@]}" \\',
+                    '        --action=install "${packages_to_install[@]}"',
+                    "else",
+                    '    dnf5 install -y "${packages_to_install[@]}"',
                     "fi",
                     "",
                 ]
             )
-        if self.config.packages:
+        elif removed:
+            lines.extend(
+                [
+                    "if ((${#packages_to_remove[@]})); then",
+                    f'    dnf5 remove -y {protect} "${{packages_to_remove[@]}}"',
+                    "fi",
+                    "",
+                    "# dnf5 install -y <your-packages-here>",
+                    "",
+                ]
+            )
+        elif self.config.packages:
             lines.append("# Install packages")
             lines.append("dnf5 install -y \\")
             for index, pkg in enumerate(self.config.packages):
@@ -8048,12 +8369,7 @@ class App:
             lines.append("# Clean dnf metadata before the final image is committed")
             lines.append("dnf5 clean all")
             lines.append("")
-        if self.config.services:
-            lines.append("# Enable systemd services")
-            for service in self.config.services:
-                lines.append(f"systemctl enable {shell_quote(service)}")
-            lines.append("")
-        return "\n".join(lines).rstrip() + "\n"
+        return lines
 
     def generate_readme(self) -> str:
         # The generated project README is intentionally brief and practical:
@@ -8306,6 +8622,7 @@ def usage_text() -> str:
             "",
             f"Requires {', '.join(PRECHECK_REQUIRED_TOOLS)} and a GitHub login (gh auth login).",
             f"Also requires {', '.join(HOST_REQUIRED_TOOLS)}, already present on rpm-ostree desktops.",
+            "Uses dnf5, when it is there, for package search and name checks.",
         ]
     )
 

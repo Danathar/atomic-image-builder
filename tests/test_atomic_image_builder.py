@@ -3448,6 +3448,122 @@ class BuilderTests(unittest.TestCase):
                 f"        uses: example/action@{held} # v1",
             )
 
+    # Pins with a full label and a major-only one, as ACTION_PINS holds both.
+    VERSIONED_PINS = {"example/action": ("a" * 40, "v4.1.3"), "example/major": ("a" * 40, "v7")}
+
+    def test_pin_action_uses_line_keeps_a_newer_version(self) -> None:
+        # Generated repositories ship a Dependabot config for their actions. A
+        # bump the owner merged from it was put back to this tool's older pin
+        # on the next update, and Dependabot then opened the same bump again.
+        theirs = "b" * 40
+        with patch.dict(atomic_image_builder.ACTION_PINS, self.VERSIONED_PINS):
+            for line in (
+                f"        uses: example/action@{theirs} # v4.1.4",
+                # Compared as numbers: "4.1.10" sorts before "4.1.3" as text.
+                f"        uses: example/action@{theirs} # v4.1.10",
+                f"        uses: example/action@{theirs} # v4.2",
+                f"        uses: example/action@{theirs} # v5",
+                f"      - uses: 'example/action@{theirs}' #v5.0.0 (reviewed)",
+                "        uses: example/action@v4.2.0",
+                "        uses: example/action@v5",
+                f"        uses: example/major@{theirs} # v8.0.0",
+            ):
+                with self.subTest(line=line):
+                    self.assertEqual(pin_action_uses_line(line), line)
+
+    def test_pin_action_uses_line_still_replaces_what_is_not_newer(self) -> None:
+        # Only the parts both versions have are compared, so v7.0.0 is not
+        # newer than v7. A ref that names no version is pinned as before.
+        theirs = "b" * 40
+        with patch.dict(atomic_image_builder.ACTION_PINS, self.VERSIONED_PINS):
+            for action, ref in (
+                ("example/action", f"{theirs} # v4.1.2"),
+                ("example/action", f"{theirs} # v4.1.3"),
+                ("example/action", f"{theirs} # v4"),
+                ("example/action", f"{theirs} # v3.9.9"),
+                ("example/action", theirs),
+                ("example/action", f"{theirs} # newest, see v9"),
+                ("example/action", f"{theirs} # v5-beta"),
+                ("example/action", "v4"),
+                ("example/action", "main # v9"),
+                ("example/major", f"{theirs} # v7.0.0"),
+                ("example/major", f"{theirs} # v6.9"),
+            ):
+                with self.subTest(action=action, ref=ref):
+                    sha, label = self.VERSIONED_PINS[action]
+                    self.assertEqual(
+                        pin_action_uses_line(f"        uses: {action}@{ref}"),
+                        f"        uses: {action}@{sha} # {label}",
+                    )
+
+    def test_pin_action_uses_line_replaces_a_version_when_the_pin_names_a_branch(self) -> None:
+        # A pin labelled with a branch has no version to compare, so the pin
+        # wins, also when the ref table labels the same commit with one.
+        sha = "a" * 40
+        with (
+            patch.dict(atomic_image_builder.ACTION_PINS, {"example/action": (sha, "master")}),
+            patch.dict(atomic_image_builder.ACTION_REF_PINS, {f"example/action@{sha}": (sha, "v8")}),
+        ):
+            for ref in (f"{sha} # v9", "v9"):
+                with self.subTest(ref=ref):
+                    self.assertEqual(
+                        pin_action_uses_line(f"        uses: example/action@{ref}"),
+                        f"        uses: example/action@{sha} # master",
+                    )
+
+    def test_updating_a_repository_keeps_the_action_versions_its_owner_moved_to(self) -> None:
+        # Through the patchers an update runs, over each generated workflow
+        # with every versioned action moved forward the way Dependabot does.
+        newer = "b" * 40
+
+        def bump(workflow: str) -> str:
+            for action, (sha, label) in ACTION_PINS.items():
+                if label.startswith("v"):
+                    workflow = workflow.replace(f"{action}@{sha} # {label}", f"{action}@{newer} # v99.0.0")
+            return workflow
+
+        app = self.make_app()
+        bluebuild = self.make_bluebuild_app()
+        for source, patch_workflow in (
+            (CONTAINERFILE_TEMPLATE_DIR / ".github/workflows/build.yml", app.patch_container_workflow),
+            (CONTAINERFILE_TEMPLATE_DIR / ".github/workflows/build-disk.yml", app.patch_container_disk_workflow),
+            (BLUEBUILD_TEMPLATE_DIR / ".github/workflows/build.yml", bluebuild.patch_bluebuild_workflow),
+        ):
+            with self.subTest(source=source.parts[-4:]):
+                bumped = bump(patch_workflow(source.read_text()))
+                self.assertIn(f"@{newer} # v99.0.0", bumped)
+                self.assertEqual(patch_workflow(bumped), bumped)
+
+    def test_a_newer_action_still_gets_the_inputs_this_tool_owns(self) -> None:
+        # Keeping the owner's ref must not take the step out of the patchers
+        # that find it by action name: the Cosign floor, and the push guard.
+        newer = "b" * 40
+        installer = (
+            "jobs:\n"
+            "  build_push:\n"
+            "    steps:\n"
+            "      - name: Install Cosign\n"
+            f"        uses: sigstore/cosign-installer@{newer} # v99.0.0\n"
+            "        with:\n"
+            "          cosign-release: 'v2.6.3'\n"
+        )
+        patched = self.make_app().patch_container_workflow(installer)
+        self.assertIn(f"        uses: sigstore/cosign-installer@{newer} # v99.0.0\n", patched)
+        self.assertIn(f"          cosign-release: '{COSIGN_COMPATIBILITY_FLOOR}'\n", patched)
+
+        bluebuild = (
+            "jobs:\n"
+            "  bluebuild:\n"
+            "    steps:\n"
+            "      - name: Build Custom Image\n"
+            f"        uses: blue-build/github-action@{newer} # v99.0.0\n"
+            "        with:\n"
+            "          recipe: recipe.yml\n"
+        )
+        patched = self.make_bluebuild_app().patch_bluebuild_workflow(bluebuild)
+        self.assertIn(f"        uses: blue-build/github-action@{newer} # v99.0.0\n", patched)
+        self.assertIn("          push: ${{ github.event_name != 'pull_request'", patched)
+
     def test_ensure_workflow_job_env_entries_returns_unchanged_when_no_job_reads_the_variable(self) -> None:
         # Nothing tests env.FOO, so there is nothing an undefined FOO can break
         # and nothing to add. This is also the shape of a workflow whose owner
@@ -3762,9 +3878,9 @@ class BuilderTests(unittest.TestCase):
         # silent-unsigned outcome waiting to happen: the guard is false, the
         # steps are skipped, the run is green. Returning the text unchanged
         # here is what maintenance_notes.txt warns is hard to notice, so the
-        # update stops and says what to add by hand instead.
+        # update stops and says how to indent the job instead.
         workflow_text = "jobs:\n  build:\n      steps:\n        - if: env.FOO == 'true'\n          run: echo build\n"
-        with self.assertRaisesRegex(CommandError, r"'build' job reads env\.FOO.*Add 'FOO: bar'"):
+        with self.assertRaisesRegex(CommandError, r"'build' job reads env\.FOO.*by two spaces.*by four"):
             ensure_workflow_job_env_entries(workflow_text, [("FOO", "bar")])
 
     def test_ensure_workflow_job_env_entries_recognizes_quoted_job_ids(self) -> None:
@@ -3838,8 +3954,37 @@ class BuilderTests(unittest.TestCase):
                         run: echo build
             """
         )
-        with self.assertRaisesRegex(CommandError, r"env\.FOO on line 4, outside every job.*Add 'FOO: bar'"):
+        with self.assertRaisesRegex(CommandError, r"env\.FOO on line 4, outside every job.*by two spaces.*by four"):
             ensure_workflow_job_env_entries(workflow_text, [("FOO", "bar")])
+
+    def test_ensure_workflow_job_env_entries_says_how_to_indent_a_job_it_cannot_read(self) -> None:
+        # Both messages used to say to add the variable by hand and run the
+        # update again. The owner here already has it, in the right place, and
+        # following that advice printed the same message forever: what is in
+        # the way is the indentation.
+        for name_indent, key_indent in ((4, 8), (2, 6)):
+            with self.subTest(name_indent=name_indent, key_indent=key_indent):
+
+                def workflow(name_at: int, keys_at: int) -> str:
+                    return (
+                        "jobs:\n"
+                        f"{' ' * name_at}build:\n"
+                        f"{' ' * keys_at}env:\n"
+                        f"{' ' * keys_at}  FOO: bar\n"
+                        f"{' ' * keys_at}steps:\n"
+                        f"{' ' * keys_at}  - if: env.FOO == 'true'\n"
+                        f"{' ' * keys_at}    run: echo build\n"
+                    )
+
+                with self.assertRaises(CommandError) as caught:
+                    ensure_workflow_job_env_entries(workflow(name_indent, key_indent), [("FOO", "bar")])
+                message = str(caught.exception)
+                self.assertIn("its name is indented by two spaces", message)
+                self.assertIn("own keys, such as 'steps:', by four", message)
+                self.assertNotIn("by hand", message)
+                # Doing what it says gets the update through.
+                fixed = workflow(2, 4)
+                self.assertEqual(ensure_workflow_job_env_entries(fixed, [("FOO", "bar")]), fixed)
 
     def test_validate_config_rejects_unsupported_base_image(self) -> None:
         app = self.make_app()
@@ -3847,6 +3992,52 @@ class BuilderTests(unittest.TestCase):
         app.config.base_image_name = "Bazzite Deck"
         with self.assertRaisesRegex(CommandError, "supported base images"):
             app.validate_config()
+
+    # Bluefin LTS is published in the same repositories as Bluefin and told
+    # apart only by the tag. These are the shapes its tags take.
+    BLUEFIN_LTS_REFS = (
+        "ghcr.io/ublue-os/bluefin:lts",
+        "ghcr.io/ublue-os/bluefin:lts-hwe",
+        "ghcr.io/ublue-os/bluefin:lts.20261222",
+        "ghcr.io/ublue-os/bluefin:stream10",
+        "ghcr.io/ublue-os/bluefin:10-testing",
+        "ghcr.io/ublue-os/bluefin-dx:lts",
+        "ghcr.io/ublue-os/bluefin-dx:lts@sha256:" + "a" * 64,
+    )
+
+    def test_validate_config_rejects_a_saved_bluefin_lts_base(self) -> None:
+        # Earlier versions let a scan save this base. The generated build runs
+        # dnf5, which CentOS Stream does not have, so no build of such a repo
+        # ever worked and an update has to say why.
+        for ref in self.BLUEFIN_LTS_REFS:
+            with self.subTest(ref=ref):
+                app = self.make_app()
+                app.config.base_image_uri = ref
+                app.config.base_image_name = "Bluefin (GNOME)"
+                message = ""
+                try:
+                    app.validate_config()
+                except CommandError as exc:
+                    message = str(exc)
+                self.assertIn("Bluefin LTS", message)
+                self.assertIn("CentOS Stream", message)
+                self.assertIn("Base image", message)
+
+    def test_match_base_image_tells_bluefin_from_bluefin_lts(self) -> None:
+        app = self.make_app()
+        for ref in self.BLUEFIN_LTS_REFS:
+            with self.subTest(ref=ref):
+                self.assertIsNone(app.match_base_image(ref))
+        for ref in (
+            "ghcr.io/ublue-os/bluefin:stable",
+            "ghcr.io/ublue-os/bluefin:latest",
+            "ghcr.io/ublue-os/bluefin:gts",
+            "ghcr.io/ublue-os/bluefin:45",
+            "ghcr.io/ublue-os/bluefin-dx:stable-daily",
+            "ghcr.io/ublue-os/bluefin@sha256:" + "a" * 64,
+        ):
+            with self.subTest(ref=ref):
+                self.assertIsNotNone(app.match_base_image(ref))
 
     def test_validate_config_rejects_empty_base_image_uri(self) -> None:
         app = self.make_app()
@@ -4048,7 +4239,9 @@ class BuilderTests(unittest.TestCase):
             app.clone_repo("example", "test-image", target)
         spinner_mock.assert_called_once_with(
             "Cloning example/test-image...",
-            ["gh", "repo", "clone", "example/test-image", str(target)],
+            # clone.defaultRemoteName in the user's git config would otherwise
+            # rename the remote that every push here calls "origin".
+            ["gh", "repo", "clone", "example/test-image", str(target), "--", "--origin", "origin"],
         )
 
     def test_ensure_signing_ready_fails_closed_when_cosign_password_missing(self) -> None:
@@ -4977,6 +5170,45 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(any("brew install cosign" in message for level, message in app.gum.messages if level == "hint"))
         self.assertEqual(stub.prompts, ["Press Enter to exit to the terminal..."])
 
+    def run_preflight_without(self, missing: str) -> tuple[bool, "GumStub"]:
+        """preflight() with everything present but `missing`. Returns (started, gum)."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.ensure_available = lambda: None
+        app.gum = stub
+        with patch("atomic_image_builder.command_exists", side_effect=lambda name: name != missing):
+            with patch("atomic_image_builder.run", return_value=subprocess.CompletedProcess(["gh"], 0, "", "")):
+                with patch.object(app, "github_login_name", return_value="example"):
+                    with redirect_stdout(io.StringIO()):
+                        try:
+                            app.preflight()
+                        except SystemExit:
+                            return False, stub
+        return True, stub
+
+    def test_preflight_starts_without_dnf5_and_says_what_is_off(self) -> None:
+        # Fedora leaves dnf5 out of the Silverblue and Kinoite its installer
+        # sets up. The scan needs only rpm-ostree there, and package search
+        # and the name checks already cope without dnf5.
+        started, stub = self.run_preflight_without("dnf5")
+        self.assertTrue(started, stub.messages)
+        warnings = [message for level, message in stub.messages if level == "warn"]
+        self.assertEqual(len(warnings), 1, stub.messages)
+        self.assertIn("dnf5 is not installed", warnings[0])
+        self.assertIn("package search", warnings[0])
+        # Shown before the pause, or the main menu clears it unread.
+        self.assertEqual(stub.prompts, ["Press Enter to continue..."])
+
+    def test_preflight_says_nothing_about_dnf5_when_it_is_there(self) -> None:
+        started, stub = self.run_preflight_without("podman")
+        self.assertTrue(started, stub.messages)
+        self.assertFalse([message for _level, message in stub.messages if "dnf5" in message])
+
+    def test_preflight_still_requires_rpm_ostree(self) -> None:
+        started, stub = self.run_preflight_without("rpm-ostree")
+        self.assertFalse(started)
+        self.assertTrue(any("Missing host tools: rpm-ostree" in message for _level, message in stub.messages), stub.messages)
+
     def test_preflight_requires_github_cli(self) -> None:
         app = self.make_app()
         stub = GumStub()
@@ -5310,6 +5542,7 @@ class BuilderTests(unittest.TestCase):
         # text has to name both or it sends someone down a dead end.
         for tool in (*atomic_image_builder.PRECHECK_REQUIRED_TOOLS, *atomic_image_builder.HOST_REQUIRED_TOOLS):
             self.assertIn(tool, usage)
+        self.assertNotIn("requires dnf5", usage)
 
     def test_main_prints_help_and_exits_without_running_app(self) -> None:
         for flag in ("--help", "-h"):
@@ -6077,6 +6310,38 @@ class BuilderTests(unittest.TestCase):
         errors = [message for level, message in stub.messages if level == "error"]
         self.assertTrue(any("not found: typoone, typotwo" in message for message in errors), errors)
         self.assertFalse(any("uupd" in message for message in errors), errors)
+
+    def check_unlisted_removal(self, *, in_container: bool) -> tuple[App, list[str]]:
+        """Type `uupd` as a removal where neither rpm nor the repositories list it."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.spinner_result = lambda _title, command, *, cwd=None: subprocess.CompletedProcess(list(command), 0, "", "")
+        app.gum = stub
+        rpm = subprocess.CompletedProcess(["rpm"], 1, "package uupd is not installed\n", "")
+        with (
+            patch.dict("os.environ", {"AIB_DISABLE_LOCAL_BUILD": "1"} if in_container else {}),
+            patch("atomic_image_builder.command_exists", return_value=True),
+            patch("atomic_image_builder.run", return_value=rpm),
+        ):
+            kept = app.filter_available_manual_removed_packages(["uupd"])
+        return app, kept
+
+    def test_manual_removal_entry_in_the_container_keeps_a_name_it_cannot_check(self) -> None:
+        # In the published container rpm reads the container's own packages.
+        # uupd is on every Universal Blue host and in no Fedora repository, so
+        # it was refused as "not installed here" to a user who has it (#371
+        # fixed the same refusal for installs outside the container).
+        app, kept = self.check_unlisted_removal(in_container=True)
+        self.assertEqual(kept, ["uupd"])
+        self.assertFalse(app.last_manual_removed_package_check_had_missing)
+        self.assertEqual([message for level, message in app.gum.messages if level == "error"], [])
+        warnings = [message for level, message in app.gum.messages if level == "warn"]
+        self.assertEqual(warnings, ["Could not fully check some package removals on this system."])
+
+    def test_manual_removal_entry_on_the_host_still_refuses_an_unknown_name(self) -> None:
+        app, kept = self.check_unlisted_removal(in_container=False)
+        self.assertEqual(kept, [])
+        self.assertTrue(app.last_manual_removed_package_check_had_missing)
 
     def test_filter_modes_ask_the_lookup_for_their_own_build_step(self) -> None:
         app = self.make_app()
@@ -7216,6 +7481,51 @@ class BuilderTests(unittest.TestCase):
         app.select_common_services()
         self.assertEqual(app.config.services, ["custom.service", COMMON_SERVICES[1][1]])
 
+    def pick_common_services(self, app: App, *names: str) -> list[str]:
+        """Tick exactly `names` on the Common Services screen. Returns what it said before the list."""
+        stub = GumStub()
+        shown: list[str] = []
+
+        def choose(options: list[str], **_kwargs: object) -> list[str]:
+            shown.extend(message for _level, message in stub.messages)
+            return [option for option in options if any(f"({name})" in option for name in names)]
+
+        stub.choose = choose
+        app.gum = stub
+        app.select_common_services()
+        return shown
+
+    def test_select_common_services_adds_the_package_a_service_needs(self) -> None:
+        # Fedora Atomic images have neither Tailscale nor Cockpit, and Bluefin
+        # has no Cockpit. `systemctl enable` for a unit that is not installed
+        # fails, and with it every build of the new repo.
+        app = self.make_app()
+        app.config.packages = ["htop"]
+        shown = self.pick_common_services(app, "sshd.service", "tailscaled.service", "cockpit.socket")
+        self.assertEqual(app.config.services, ["sshd.service", "tailscaled.service", "cockpit.socket"])
+        self.assertEqual(app.config.packages, ["htop", "tailscale", "cockpit"])
+        self.assertIn("tailscale, cockpit", " ".join(shown))
+        build_sh = app.generate_build_sh()
+        self.assertLess(build_sh.index("    cockpit"), build_sh.index("systemctl enable cockpit.socket"))
+
+    def test_select_common_services_adds_a_package_once_and_never_removes_one(self) -> None:
+        # The package may be wanted without the service, so unticking the
+        # service is no reason to drop it.
+        app = self.make_app()
+        self.pick_common_services(app, "tailscaled.service")
+        self.pick_common_services(app, "tailscaled.service")
+        self.assertEqual(app.config.packages, ["tailscale"])
+        self.pick_common_services(app)
+        self.assertEqual(app.config.services, [])
+        self.assertEqual(app.config.packages, ["tailscale"])
+
+    def test_select_common_services_adds_no_package_for_sshd(self) -> None:
+        # Every supported base image ships openssh-server.
+        app = self.make_app()
+        self.pick_common_services(app, "sshd.service")
+        self.assertEqual(app.config.services, ["sshd.service"])
+        self.assertEqual(app.config.packages, [])
+
     def test_select_common_services_back_is_noop(self) -> None:
         app = self.make_app()
         app.config.services = ["custom.service", COMMON_SERVICES[0][1]]
@@ -7374,6 +7684,95 @@ class BuilderTests(unittest.TestCase):
         self.assertIn(["git", "config", "user.name", "example"], run_calls)
         self.assertIn(["git", "config", "user.email", "example@users.noreply.github.com"], run_calls)
         self.assertIn(["git", "commit", "-m", f"Initial image configuration via {TOOL_SLUG}"], run_calls)
+
+    def remote_added_by_do_build(self, git_protocol: str) -> list[str]:
+        """The address do_build pushes a new repo to when gh's git_protocol setting is ``git_protocol``.
+
+        An empty string stands for a gh that cannot answer and exits 1.
+        """
+        app = self.make_app()
+        app.github_available = True
+        app.github_user = "example"
+        app.gum = GumStub()
+        remotes: list[str] = []
+
+        def fake_run(args, *, check=True, **_kwargs):
+            if args[:3] == ["gh", "repo", "view"]:
+                return subprocess.CompletedProcess(list(args), 1, "", "")
+            if args[:4] == ["gh", "config", "get", "git_protocol"]:
+                if check and not git_protocol:
+                    raise CommandError("gh config get failed")
+                return subprocess.CompletedProcess(list(args), 0 if git_protocol else 1, f"{git_protocol}\n", "")
+            if args[:4] == ["git", "remote", "add", "origin"]:
+                remotes.append(args[4])
+            return subprocess.CompletedProcess(list(args), 0, "", "")
+
+        with patch("atomic_image_builder.command_exists", return_value=True):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                with patch.object(app, "ensure_signing_ready", return_value=True):
+                    with patch.object(app, "repo_default_branch", return_value="main"):
+                        with patch.object(app, "seed_project_template", return_value=None):
+                            with patch.object(app, "write_project_files", return_value=None):
+                                self.assertTrue(app.do_build())
+        return remotes
+
+    def test_do_build_pushes_over_ssh_when_gh_is_set_to_ssh(self) -> None:
+        self.assertEqual(self.remote_added_by_do_build("ssh"), ["git@github.com:example/test-image.git"])
+
+    def test_do_build_pushes_over_https_unless_gh_is_set_to_ssh(self) -> None:
+        for git_protocol in ("https", ""):
+            with self.subTest(git_protocol=git_protocol):
+                self.assertEqual(
+                    self.remote_added_by_do_build(git_protocol), ["https://github.com/example/test-image.git"]
+                )
+
+    def github_password_for_a_push(self, global_config: str, *, saved: list[str] | None = None) -> str:
+        """The password real git would send to github.com from a repo this tool prepared, or an empty string."""
+        app = self.make_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh = root / "bin/gh"
+            gh.parent.mkdir()
+            gh.write_text(
+                '#!/bin/sh\n[ "$*" = "auth git-credential get" ] && printf "username=example\\npassword=from-gh\\n"\n'
+            )
+            gh.chmod(0o755)
+            (root / "gitconfig").write_text(global_config)
+            # setUp() puts os.environ back. An empty GIT_ASKPASS stops git from
+            # opening a password window on a desktop.
+            # HOME and XDG_CONFIG_HOME keep the "store" helper inside tmp.
+            os.environ.update(
+                GIT_CONFIG_GLOBAL=str(root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1", GIT_ASKPASS="", GIT_TERMINAL_PROMPT="0",
+                HOME=str(root), XDG_CONFIG_HOME=str(root / "xdg"), PATH=f"{gh.parent}:{os.environ['PATH']}",
+            )
+            repo_dir = root / "repo"
+            subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
+            app.configure_temp_repo_git_identity(repo_dir)
+            answer = subprocess.run(
+                ["git", "credential", "fill"], cwd=repo_dir, input="protocol=https\nhost=github.com\n\n",
+                text=True, capture_output=True, check=False,
+            ).stdout
+            if saved is not None:
+                # What git does after a push that works.
+                subprocess.run(["git", "credential", "approve"], cwd=repo_dir, input=answer, text=True, check=True)
+                saved.extend(str(path) for path in root.rglob("*credentials"))
+        return "".join(line.removeprefix("password=") for line in answer.splitlines() if line.startswith("password="))
+
+    def test_push_uses_the_gh_login_when_git_has_no_credentials(self) -> None:
+        # A user who answered no to gh's "Authenticate Git with your GitHub
+        # credentials?" is logged in, but git still asks for a password.
+        self.assertEqual(self.github_password_for_a_push(""), "from-gh")
+
+    def test_push_asks_the_users_own_credential_helper_first(self) -> None:
+        helper = "\thelper = \"!f() { test $1 = get && printf 'username=me\\\\npassword=mine\\\\n'; }; f\"\n"
+        for section in ("[credential]\n", '[credential "https://github.com"]\n'):
+            with self.subTest(section):
+                self.assertEqual(self.github_password_for_a_push(section + helper), "mine")
+
+    def test_push_does_not_save_the_gh_login_in_the_users_store(self) -> None:
+        saved: list[str] = []
+        self.assertEqual(self.github_password_for_a_push("[credential]\n\thelper = store\n", saved=saved), "from-gh")
+        self.assertEqual(saved, [])
 
     def test_do_build_warns_about_hand_edited_managed_repos(self) -> None:
         app = self.make_app()
@@ -7826,6 +8225,140 @@ class BuilderTests(unittest.TestCase):
         self.assertIn(["git", "config", "user.email", "example@users.noreply.github.com"], run_calls)
         self.assertIn(["git", "commit", "-m", f"Update image configuration via {TOOL_SLUG} v{VERSION}"], run_calls)
 
+    # --- the user's own git settings -------------------------------------
+    # These run real git under a global config the test writes: the settings
+    # that matter here are ones git reads by itself, so no argv shows them.
+
+    USER_GIT_SETTINGS = {
+        "commit signing with no usable key": "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n",
+        "a hook that refuses the commit": "[core]\n\thooksPath = {root}/hooks\n",
+        "an ignore rule that matches generated files": "[core]\n\texcludesFile = {root}/ignore\n",
+    }
+
+    def use_git_settings(self, root: Path, settings: str) -> Path:
+        """Make ``settings`` the user's global git config; return the local bare repo that answers for GitHub."""
+        origin = root / "origin.git"
+        config = root / "gitconfig"
+        (root / "ignore").write_text("*.env\n*.pub\n")
+        (root / "hooks").mkdir()
+        hook = root / "hooks/commit-msg"
+        hook.write_text("#!/bin/sh\necho 'commit message refused' >&2\nexit 1\n")
+        hook.chmod(0o755)
+        config.write_text(
+            f'[url "{origin}"]\n\tinsteadOf = https://github.com/example/test-image.git\n{settings.format(root=root)}'
+        )
+        # setUp() puts os.environ back.
+        os.environ.update(GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        return origin
+
+    def run_with_real_git(self, action, **kwargs) -> str:
+        """Call an App method with real git and stand-ins for gh and cosign; return its error, or an empty string."""
+        real_run = atomic_image_builder.run
+        stand_in = self.signing_run_stub()
+
+        def fake_run(args, **options):
+            if args[0] == "git":
+                return real_run(args, **{**options, "capture": True})
+            if args[:3] == ["gh", "repo", "view"]:
+                return subprocess.CompletedProcess(list(args), 1, "", "")
+            return stand_in(args, **options)
+
+        with patch("atomic_image_builder.command_exists", return_value=True):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                with patch.object(App, "repo_default_branch", return_value="main"):
+                    with redirect_stdout(io.StringIO()):
+                        try:
+                            action(**kwargs)
+                        except CommandError as exc:
+                            return str(exc)
+        return ""
+
+    def signed_in_app(self) -> App:
+        app = self.make_app()
+        app.github_available = True
+        app.github_user = "example"
+        app.gum = GumStub()
+        return app
+
+    def clone_missing_generated_files(self, app: App, origin: Path, repo_dir: Path) -> None:
+        """Clone ``origin`` after filling it with an up-to-date image repo that lacks two generated files."""
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", "-c", "user.name=Test User", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null", *args],
+                cwd=repo_dir, check=True, capture_output=True,
+            )
+
+        subprocess.run(["git", "clone", "-q", str(origin), str(repo_dir)], check=True, capture_output=True)
+        app.write_project_files(repo_dir, include_workflow=True)
+        (repo_dir / "image-template.env").unlink()
+        self.assertFalse((repo_dir / "cosign.pub").exists())
+        git("add", "-A")
+        git("commit", "-q", "-m", "Initial")
+        git("push", "-q", "origin", "HEAD")
+
+    def published_files(self, origin: Path) -> list[str]:
+        listing = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", "main"], cwd=origin, text=True, capture_output=True, check=False
+        )
+        return listing.stdout.splitlines()
+
+    def test_do_build_pushes_every_file_whatever_the_users_git_settings(self) -> None:
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                self.assertEqual(self.run_with_real_git(app.do_build), "")
+                published = self.published_files(origin)
+                self.assertIn("image-template.env", published)
+                self.assertIn("cosign.pub", published)
+
+    def test_push_update_restores_missing_files_whatever_the_users_git_settings(self) -> None:
+        # The first diff has to see an ignored file too. Otherwise an update
+        # answers "No changes detected." for the repo that lost it.
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                repo_dir = Path(tmp) / "clone"
+                self.clone_missing_generated_files(app, origin, repo_dir)
+                error = self.run_with_real_git(app.push_update, owner="example", repo="test-image", repo_dir=repo_dir)
+                self.assertEqual(error, "")
+                published = self.published_files(origin)
+                self.assertIn("image-template.env", published)
+                self.assertIn("cosign.pub", published)
+
+    def test_rotate_signing_key_pushes_the_key_whatever_the_users_git_settings(self) -> None:
+        # The new secrets are on GitHub before the commit, so a commit the
+        # user's settings refuse leaves the image signed with a key nobody has.
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                app.gum.confirm = lambda _prompt, default=False: True
+                repo_dir = Path(tmp) / "clone"
+                self.clone_missing_generated_files(app, origin, repo_dir)
+                self.run_with_real_git(app.rotate_signing_key, repo_dir=repo_dir)
+                self.assertEqual([message for level, message in app.gum.messages if level == "error"], [])
+                self.assertIn("cosign.pub", self.published_files(origin))
+
+    def test_repo_full_diff_ignores_the_users_external_diff_program(self) -> None:
+        # The program may be missing here, or draw side by side for a terminal.
+        app = self.signed_in_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = self.use_git_settings(Path(tmp), "[diff]\n\texternal = {root}/no-such-program\n")
+            repo_dir = Path(tmp) / "clone"
+            self.clone_missing_generated_files(app, origin, repo_dir)
+            (repo_dir / "README.md").write_text("changed line\n")
+            (repo_dir / "new.txt").write_text("new file line\n")
+            shown: list[str] = []
+            error = self.run_with_real_git(lambda: shown.append(app.repo_full_diff(repo_dir)))
+        self.assertEqual(error, "")
+        self.assertIn("+changed line", shown[0])
+        self.assertIn("+new file line", shown[0])
+
     def test_push_update_does_not_configure_signing_until_push_is_confirmed(self) -> None:
         app = self.make_app()
         app.github_user = "example"
@@ -7968,7 +8501,7 @@ class BuilderTests(unittest.TestCase):
         def fake_run(args, **_kwargs):
             if list(args) == ["git", "diff", "--stat"]:
                 return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n", "")
-            if list(args) == ["git", "diff"]:
+            if list(args)[:2] == ["git", "diff"]:
                 return subprocess.CompletedProcess(list(args), 0, "diff --git a/x b/x\n", "")
             return subprocess.CompletedProcess(list(args), 0, "", "")
 
@@ -8188,7 +8721,7 @@ class BuilderTests(unittest.TestCase):
                 if diff_calls["count"] == 1:
                     return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n", "")
                 return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n cosign.pub | 1 +\n", "")
-            if list(args) == ["git", "diff"]:
+            if list(args)[:2] == ["git", "diff"]:
                 return subprocess.CompletedProcess(list(args), 0, "diff --git a/cosign.pub b/cosign.pub\n", "")
             return subprocess.CompletedProcess(list(args), 0, "", "")
 
@@ -8801,6 +9334,9 @@ class BuilderTests(unittest.TestCase):
         create_mock.assert_called_once_with()
         hints = " ".join(m for level, m in stub.messages if level == "hint")
         self.assertIn("chosen by hand", hints)
+        # Someone in a distrobox sees this too, and there the tool cannot read
+        # the state on its own, so they need the page that says how.
+        self.assertIn("docs/installing.md#distrobox", hints)
 
     def test_create_image_declining_the_fallback_starts_nothing(self) -> None:
         app = self.make_app()
@@ -9393,6 +9929,28 @@ class BuilderTests(unittest.TestCase):
         # a pause or they flash past unread.
         self.assertTrue(any("carry over" in prompt for prompt in stub.prompts), stub.prompts)
 
+    def test_scan_warns_about_packages_from_other_repositories_before_the_choice(self) -> None:
+        # rpm-ostree does not record which repository a layered package came
+        # from, so Chrome or an RPM Fusion driver is ticked like any other. The
+        # base image has no such repository, and one name dnf5 cannot find
+        # fails the whole install.
+        app = self.make_app()
+        stub = GumStub()
+        shown: list[str] = []
+
+        def choose(options: list[str], **_kwargs: object) -> list[str]:
+            shown.extend(message for level, message in stub.messages if level == "hint")
+            return list(options)
+
+        stub.choose = choose
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            self.run_scan(app, self.scan_payload(["tmux", "google-chrome-stable"], []))
+        text = " ".join(shown)
+        self.assertIn("RPM Fusion", text)
+        self.assertIn("fails the build", text)
+        self.assertIn("COPR in Software Selection", text)
+
     def test_scan_results_and_the_package_chooser_are_separate_pages(self) -> None:
         # gum choose draws inline, so without a clear the results, the
         # explanation and a twenty-item list all land on one screen.
@@ -9952,7 +10510,7 @@ class BuilderTests(unittest.TestCase):
 
         stub.confirm = confirm
         app.gum = stub
-        older = str(int(FEDORA_ATOMIC_DEFAULT_TAG) - 1)
+        older = str(int(FEDORA_ATOMIC_FALLBACK_TAG) - 1)
         status_payload = self.classic_fedora_status(f"fedora:fedora/{older}/x86_64/kinoite", [])
         with patch("atomic_image_builder.command_exists", side_effect=lambda name: name == "rpm-ostree"):
             with patch(
@@ -10236,11 +10794,62 @@ class BuilderTests(unittest.TestCase):
         warnings = [m for level, m in app.gum.messages if level == "warn"]
         self.assertEqual(warnings, [])
 
+    def scan_fedora_tag(self, tag: str, tool_release: int) -> tuple[App, list[str]]:
+        """Scan a Silverblue host on `tag` with the tool running on Fedora `tool_release`.
+
+        Returns the app and every question that offered another tag.
+        """
+        images = tuple(
+            dataclasses.replace(image, image_uri=f"{image.image_uri.rsplit(':', 1)[0]}:{tool_release}")
+            if image.provider == "Fedora Atomic"
+            else image
+            for image in BASE_IMAGES
+        )
+        stub = GumStub()
+        offers: list[str] = []
+
+        def confirm(prompt: str, default: bool = False) -> bool:
+            offers.append(prompt)
+            return default
+
+        stub.confirm = confirm
+        with patch("atomic_image_builder.BASE_IMAGES", images):
+            result, app, _stub = self.run_scan_with_status(
+                {
+                    "container-image-reference": f"ostree-unverified-registry:quay.io/fedora-ostree-desktops/silverblue:{tag}",
+                    "requested-packages": ["htop"],
+                },
+                gum=stub,
+            )
+        self.assertEqual(result, SCAN_OK)
+        return app, offers
+
+    def test_scan_os_keeps_a_supported_fedora_release_wherever_the_tool_runs(self) -> None:
+        # The recommended tag follows the system the tool runs on. That is the
+        # host under Homebrew and Fedora's container image under `aib`, so the
+        # same host was offered an upgrade by one, and by a tool on an older
+        # system than the host, a downgrade. Both had Yes as the default.
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for tool_release in (oldest, oldest + 1):
+            for tag in (str(oldest), str(oldest + 1), str(oldest + 2), "rawhide"):
+                with self.subTest(tool_release=tool_release, tag=tag):
+                    app, offers = self.scan_fedora_tag(tag, tool_release)
+                    self.assertEqual(offers, [])
+                    self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{tag}")
+
+    def test_scan_os_still_offers_a_newer_tag_to_an_unsupported_fedora_release(self) -> None:
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for tag in (str(oldest - 1), "testing"):
+            with self.subTest(tag=tag):
+                app, offers = self.scan_fedora_tag(tag, oldest)
+                self.assertEqual(offers, [f"Use the recommended :{oldest} tag instead?"])
+                self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{oldest}")
+
     def test_scan_os_offers_the_curated_tag_to_a_fedora_official_location_host(self) -> None:
         # The tag comparison is against the curated entry the alias resolved
         # to, so a host behind the recommended release is offered it exactly
         # as one on fedora-ostree-desktops would be.
-        app = self.scan_fedora_official_location(str(int(FEDORA_ATOMIC_DEFAULT_TAG) - 1))
+        app = self.scan_fedora_official_location(str(int(FEDORA_ATOMIC_FALLBACK_TAG) - 1))
 
         self.assertEqual(app.config.base_image_name, "Fedora Silverblue")
         self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{FEDORA_ATOMIC_DEFAULT_TAG}")
@@ -10280,6 +10889,25 @@ class BuilderTests(unittest.TestCase):
         warnings = " ".join(m for level, m in app.gum.messages if level == "warn")
         self.assertIn("ghcr.io/danathar/my-custom-image:latest", warnings)
         self.assertIn("not one of the images this tool supports", warnings)
+
+    def test_scan_os_refuses_bluefin_lts_and_says_why(self) -> None:
+        # It used to pass as ordinary Bluefin on an odd tag. The recommended
+        # :stable moved a CentOS machine to Fedora, which Bluefin does not
+        # support, and keeping :lts gave a repo whose builds all failed.
+        for ref in self.BLUEFIN_LTS_REFS:
+            with self.subTest(ref=ref):
+                sections: list[str] = []
+                stub = GumStub()
+                stub.confirm = lambda prompt, default=False: self.fail(f"asked instead of refusing: {prompt}")
+                with patch.object(App, "menu_section", side_effect=lambda _title, *lines: sections.extend(lines)):
+                    result, app, _stub = self.run_scan_with_status(
+                        {"container-image-reference": f"ostree-image-signed:docker://{ref}"}, gum=stub
+                    )
+                self.assertEqual(result, SCAN_UNSUPPORTED_BASE)
+                self.assertEqual(app.config.base_image_uri, "")
+                self.assertEqual(app.config.base_image_name, "")
+                self.assertIn("CentOS Stream", " ".join(sections))
+                self.assertIn("fresh install", " ".join(sections))
 
     def test_scan_os_names_the_repo_when_the_running_image_is_tool_managed(self) -> None:
         # Telling someone their own image apart from a stranger's changes the
@@ -12769,7 +13397,12 @@ class BuilderTests(unittest.TestCase):
         stub.confirm = lambda _prompt, default=False: True
         stub.pager = Gum.pager.__get__(stub, GumStub)
         app.gum = stub
-        completed = subprocess.CompletedProcess(["gum", "pager"], 1, None, None)
+
+        def fake_run(args, *, capture=True, **_kwargs):
+            # Like the real run(): the output is None only when it is not captured.
+            output = "" if capture else None
+            return subprocess.CompletedProcess(list(args), 1 if args[0] == "gum" else 0, output, output)
+
         with tempfile.TemporaryDirectory() as tmp:
             repo_dir = Path(tmp)
             with patch.object(app, "repo_default_branch", return_value="main"):
@@ -12777,7 +13410,7 @@ class BuilderTests(unittest.TestCase):
                     with patch.object(app, "repo_diff_summary", return_value=" M Containerfile"):
                         with patch.object(app, "show_managed_repo_warning"):
                             with patch.object(app, "repo_full_diff", return_value="diff --git a b"):
-                                with patch("atomic_image_builder.run", return_value=completed) as run_mock:
+                                with patch("atomic_image_builder.run", side_effect=fake_run) as run_mock:
                                     with redirect_stdout(io.StringIO()):
                                         with self.assertRaises(CommandError):
                                             app.push_update("example", "repo", repo_dir)
@@ -13590,6 +14223,50 @@ class BuilderTests(unittest.TestCase):
         # The README is deliberately short, but it must still lead somewhere.
         self.assertIn("docs/installing.md", (root / "README.md").read_text())
 
+    def test_documented_distrobox_commands_hand_the_host_state_to_the_scan(self) -> None:
+        # Distrobox leaves the host's system D-Bus socket out of the box, so
+        # rpm-ostree has nothing to ask in there and the scan needs the state
+        # saved on the host first. This runs the documented lines, with the
+        # host's commands stubbed, and scans the file they hand to the tool.
+        installing = (Path(__file__).resolve().parents[1] / "docs/installing.md").read_text()
+        section = installing.split("\n### Distrobox\n", 1)[1].split("\n### ", 1)[0]
+        block = re.findall(r"```bash\n(.*?)```", section, flags=re.S)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            (home / ".cache").mkdir(parents=True)
+            host_status = Path(tmp) / "host-status.json"
+            host_status.write_text(self.classic_fedora_status("fedora:fedora/44/x86_64/silverblue", ["tmux"]))
+            stub_bin = Path(tmp) / "bin"
+            stub_bin.mkdir()
+            for name, body in {
+                "rpm-ostree": f'[ "$*" = "status --json" ] && cat "{host_status}"',
+                # `distrobox enter NAME -- COMMAND...` runs COMMAND as given.
+                "distrobox": 'if [ "$1" = enter ]; then shift 3; exec "$@"; fi',
+                "aib-tool": 'printf %s "$AIB_RPM_OSTREE_STATUS_FILE"',
+            }.items():
+                (stub_bin / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+                (stub_bin / name).chmod(0o755)
+            env = {**os.environ, "HOME": str(home), "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"}
+            result = subprocess.run(["bash", "-c", block], cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout, "the documented commands start aib-tool without the host's rpm-ostree state")
+
+            app = self.make_app()
+            app.gum = GumStub()
+            app.gum.choose = lambda options, **_kwargs: list(options)
+            with patch.dict(os.environ, {"AIB_RPM_OSTREE_STATUS_FILE": result.stdout}):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(app.scan_os(), SCAN_OK)
+        self.assertEqual(app.config.scanned_packages, ["tmux"])
+
+    def test_docs_say_the_scan_needs_an_extra_step_in_a_distrobox(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        installing = (root / "docs/installing.md").read_text()
+        scan_row = next(line for line in installing.splitlines() if line.startswith("| Create Image From This System"))
+        self.assertIn("[extra step](#distrobox)", scan_row)
+        creating = (root / "docs/using.md").read_text().split("\n## Creating an image\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("[extra step](installing.md#distrobox)", " ".join(creating.split()))
+
     def test_plain_podman_run_snippet_forwards_no_github_credential(self) -> None:
         # The same failure mode e7bc782 fixed inside the wrapper, except
         # copy-pasteable: this snippet is offered as a first-class alternative
@@ -14270,7 +14947,105 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("nano", build_sh)
         self.assertIn('if rpm -q --quiet "$pkg"; then', build_sh)
         self.assertIn('echo "Skipping removal of $pkg because it is not installed in the base image."', build_sh)
-        self.assertIn('dnf5 remove -y "${packages_to_remove[@]}"', build_sh)
+        self.assertIn('"${packages_to_remove[@]}"', build_sh)
+
+    def run_package_script(self, script: str, *, installed: list[str], posix: bool = False) -> list[str]:
+        """Run a generated package script with stub rpm and dnf5 commands.
+
+        `installed` is what the stub `rpm -q` finds in the base image. Returns
+        one string per dnf5 call, so a test can compare whole commands.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            log = Path(tmp) / "dnf5.log"
+            log.touch()
+            names = " ".join(installed)
+            (bin_dir / "rpm").write_text(f'#!/bin/sh\ncase " {names} " in *" $3 "*) exit 0 ;; esac\nexit 1\n')
+            (bin_dir / "dnf5").write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n')
+            for stub in bin_dir.iterdir():
+                stub.chmod(0o755)
+            command = ["bash", "--posix", "-c", f"set -eu; {script}"] if posix else ["bash", "-c", script]
+            proc = subprocess.run(
+                command,
+                env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"{proc.stderr}\n{script}")
+            return log.read_text().splitlines()
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_swaps_packages_in_one_transaction(self) -> None:
+        # `rpm-ostree override remove noopenh264 --install openh264` scans as
+        # one removal and one package. As two dnf5 transactions the removal
+        # takes everything that needs the package along with it, and on
+        # Silverblue that is GNOME: the replacement only arrives in the next
+        # transaction, too late to keep any of it.
+        app = self.make_app()
+        app.config.removed_packages = ["noopenh264", "not-in-the-base"]
+        app.config.packages = ["mozilla-openh264", "openh264"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["noopenh264"])
+        self.assertEqual(
+            calls,
+            [
+                "do -y --allowerasing "
+                "--setopt=protected_packages=gnome-shell,plasma-workspace,sway,budgie-desktop,cosmic-session "
+                "--action=remove noopenh264 --action=install mozilla-openh264 openh264",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_installs_normally_when_nothing_is_left_to_remove(self) -> None:
+        # The base image may have dropped the package since it was listed, and
+        # then there is only an install to run.
+        app = self.make_app()
+        app.config.removed_packages = ["noopenh264"]
+        app.config.packages = ["mozilla-openh264", "openh264"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=[])
+        self.assertEqual(calls, ["install -y mozilla-openh264 openh264", "clean all"])
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_protects_the_desktop_from_a_removal(self) -> None:
+        # Nothing is installed here, so there is no replacement to wait for:
+        # without the setting dnf5 answers its own prompt and removes the
+        # desktop that needed the package, and the build still succeeds.
+        app = self.make_app()
+        app.config.removed_packages = ["cups-libs"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["cups-libs"])
+        self.assertEqual(
+            calls,
+            [
+                "remove -y --setopt=protected_packages=gnome-shell,plasma-workspace,sway,budgie-desktop,cosmic-session cups-libs",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_does_not_protect_a_desktop_the_user_removes(self) -> None:
+        # Naming the desktop itself is a decision, not an accident. The others
+        # stay protected.
+        app = self.make_app()
+        app.config.removed_packages = ["gnome-shell"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["gnome-shell"])
+        self.assertEqual(
+            calls,
+            [
+                "remove -y --setopt=protected_packages=plasma-workspace,sway,budgie-desktop,cosmic-session gnome-shell",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_keeps_a_package_listed_for_both_removal_and_install(self) -> None:
+        # Two transactions removed it and put it back. One transaction asked to
+        # do both is a contradiction dnf5 can refuse, so the install wins.
+        app = self.make_app()
+        app.config.removed_packages = ["firefox"]
+        app.config.packages = ["firefox", "htop"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["firefox"])
+        self.assertEqual(calls, ["install -y firefox htop", "clean all"])
 
     def test_generate_build_sh_with_copr_repos(self) -> None:
         app = self.make_app()
@@ -14406,23 +15181,21 @@ class BuilderTests(unittest.TestCase):
                         f"line {index + 1} continues into a blank line:\n{build_sh}",
                     )
 
-    def test_generate_build_sh_removes_packages_before_installing_and_cleans_after_both(self) -> None:
-        # Order is the contract, not just presence: a removal emitted after the
-        # install can uninstall something the user asked for (or a dependency
-        # the install just pulled in), and `dnf5 clean all` emitted before
-        # either one leaves the metadata it was added to drop in the image.
-        # test_generate_build_sh_with_copr_repos pins enable/install/disable
-        # this way already; nothing pins removals or the clean.
+    def test_generate_build_sh_cleans_after_the_package_changes_and_before_services(self) -> None:
+        # Order is the contract, not just presence: `dnf5 clean all` emitted
+        # before the package changes leaves the metadata it was added to drop
+        # in the image. test_generate_build_sh_with_copr_repos pins
+        # enable/install/disable this way already; nothing pins the clean.
         app = self.make_app()
         app.config.removed_packages = ["vim-enhanced"]
         app.config.packages = ["htop"]
         app.config.services = ["tailscaled.service"]
         build_sh = app.generate_build_sh()
-        remove_pos = build_sh.index("dnf5 remove -y")
+        swap_pos = build_sh.index("--action=remove")
         install_pos = build_sh.index("dnf5 install -y")
         clean_pos = build_sh.index("dnf5 clean all")
         enable_pos = build_sh.index("systemctl enable")
-        self.assertLess(remove_pos, install_pos)
+        self.assertLess(swap_pos, clean_pos)
         self.assertLess(install_pos, clean_pos)
         self.assertLess(clean_pos, enable_pos)
 
@@ -15859,6 +16632,40 @@ class BuilderTests(unittest.TestCase):
         )
         return app
 
+    # --- a managed file that is not UTF-8 ---------------------------------
+
+    def test_write_project_files_names_a_managed_file_that_is_not_utf8(self) -> None:
+        # An editor that saves cp1252 leaves bytes Python cannot decode.
+        # UnicodeDecodeError is not a CommandError, so no menu caught it and
+        # the session ended in a traceback.
+        workflow = ".github/workflows/build.yml"
+        cases = [
+            (self.make_app, relative)
+            for relative in (
+                ".gitignore", "Containerfile", "Justfile", "image-template.env", "disk_config/iso-gnome.toml",
+                "disk_config/iso-kde.toml", workflow, ".github/workflows/build-disk.yml",
+            )
+        ]
+        cases += [(self.make_bluebuild_app, relative) for relative in (".gitignore", workflow)]
+        for make_app, relative in cases:
+            app = make_app()
+            with self.subTest(method=app.config.method, file=relative), tempfile.TemporaryDirectory() as tmp:
+                repo_dir = Path(tmp) / "clone"
+                app.seed_project_template(repo_dir)
+                app.write_project_files(repo_dir, include_workflow=True)
+                path = repo_dir / relative
+                edited = path.read_bytes() + b"# caf\xe9\n"
+                path.write_bytes(edited)
+                error: Exception | None = None
+                try:
+                    app.write_project_files(repo_dir, include_workflow=True)
+                except (CommandError, UnicodeDecodeError) as exc:
+                    error = exc
+                self.assertEqual(type(error).__name__, "CommandError")
+                last_line = edited.count(b"\n")
+                self.assertIn(f"Line {last_line} of `{relative}` is not UTF-8", str(error))
+                self.assertEqual(path.read_bytes(), edited)
+
     # --- symlinks in a managed repo ---------------------------------------
     # A managed repo is a clone of whatever is on GitHub, and git checks out
     # symlinks as symlinks. Every one of these would, before managed_path,
@@ -16114,19 +16921,35 @@ class BuilderTests(unittest.TestCase):
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertNotIn("repos", dnf)
 
-    def test_generate_recipe_includes_removed_packages(self) -> None:
-        app = self.make_bluebuild_app()
-        app.config.removed_packages = ["firefox"]
-        recipe = app.generate_recipe()
-        self.assertIn("remove:", recipe)
-        self.assertIn('        - "firefox"', recipe)
-
-    def test_generate_recipe_quotes_removed_package_with_trailing_colon(self) -> None:
-        app = self.make_bluebuild_app()
-        app.config.removed_packages = ["epel:"]
-        recipe = app.generate_recipe()
-        self.assertIn('        - "epel:"', recipe)
-        self.assertNotIn("        - epel:", recipe)
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_recipe_makes_the_same_package_changes_as_build_sh(self) -> None:
+        # BlueBuild's dnf module runs remove and install as two transactions,
+        # so a swap there takes the desktop with it just as build.sh did. With
+        # a removal in the list the recipe runs build.sh's own commands from a
+        # script module, which BlueBuild hands to `/bin/sh -c "set -eu; ..."`.
+        # On these images /bin/sh is bash in POSIX mode.
+        shapes = {
+            "swap": {"removed_packages": ["noopenh264"], "packages": ["openh264"]},
+            "removal only": {"removed_packages": ["cups-libs"]},
+            "swap from a COPR": {
+                "copr_repos": ["owner/project"],
+                "removed_packages": ["noopenh264"],
+                "packages": ["openh264"],
+            },
+        }
+        for name, selections in shapes.items():
+            with self.subTest(shape=name):
+                app = self.make_bluebuild_app()
+                for field, values in selections.items():
+                    setattr(app.config, field, values)
+                installed = selections["removed_packages"]
+                modules = [module for module in self.recipe_document(app)["modules"] if module["type"] in {"dnf", "script"}]
+                self.assertEqual([module["type"] for module in modules], ["script"])
+                (snippet,) = modules[0]["snippets"]
+                self.assertEqual(
+                    self.run_package_script(snippet, installed=installed, posix=True),
+                    self.run_package_script(app.generate_build_sh(), installed=installed),
+                )
 
     def test_generate_recipe_includes_services(self) -> None:
         app = self.make_bluebuild_app()
@@ -16176,7 +16999,8 @@ class BuilderTests(unittest.TestCase):
         recipe = app.generate_recipe()
         self.assertIn("- type: files", recipe)
         self.assertIn("- type: containerfile", recipe)
-        self.assertIn("- type: dnf", recipe)
+        self.assertIn("- type: script", recipe)
+        self.assertIn("\n        set -ouex pipefail\n", recipe)
         self.assertIn("- type: systemd", recipe)
         self.assertIn("- type: signing", recipe)
 
@@ -16254,18 +17078,16 @@ class BuilderTests(unittest.TestCase):
         if libyaml_document is not None:
             self.assertEqual(libyaml_document["description"], "My \x80 image")
 
-    def test_generate_recipe_nests_packages_under_install_and_removals_under_remove(self) -> None:
+    def test_generate_recipe_nests_packages_under_install(self) -> None:
         # Substring assertions cannot tell "install:" from "remove:": emitting
         # the install list under remove keeps every assertIn passing while the
-        # generated image uninstalls what the user asked to add, and with both
-        # lists set it duplicates the key so one of them is silently dropped.
+        # generated image uninstalls what the user asked to add.
         app = self.make_bluebuild_app()
         app.config.packages = ["htop", "tmux"]
-        app.config.removed_packages = ["firefox"]
         app.config.copr_repos = ["kylegospo/bazzite"]
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertEqual(dnf["install"], {"packages": ["htop", "tmux"]})
-        self.assertEqual(dnf["remove"], {"packages": ["firefox"]})
+        self.assertNotIn("remove", dnf)
         self.assertEqual(dnf["repos"], {"cleanup": True, "copr": ["kylegospo/bazzite"]})
 
     def test_generate_recipe_enables_services_rather_than_masking_them(self) -> None:
@@ -16286,10 +17108,8 @@ class BuilderTests(unittest.TestCase):
         # the property the fix is for.
         app = self.make_bluebuild_app()
         app.config.packages = ["epel:"]
-        app.config.removed_packages = ["epel:"]
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertEqual(dnf["install"]["packages"], ["epel:"])
-        self.assertEqual(dnf["remove"]["packages"], ["epel:"])
 
     def test_generate_recipe_brew_snippets_stay_one_scalar_and_three_literal_blocks(self) -> None:
         app = self.make_bluebuild_app()
@@ -16331,7 +17151,7 @@ class BuilderTests(unittest.TestCase):
         document = self.recipe_document(app)
         self.assertEqual(
             [module["type"] for module in document["modules"]],
-            ["files", "containerfile", "dnf", "systemd", "signing"],
+            ["files", "containerfile", "script", "systemd", "signing"],
         )
         self.assertEqual(document["modules"][0]["files"], [{"source": "system", "destination": "/"}])
         self.assertEqual(document["modules"][-1], {"type": "signing"})
@@ -16801,6 +17621,37 @@ class BuilderTests(unittest.TestCase):
         keys = self.action_input_keys(app.patch_bluebuild_action_inputs(template))
         self.assertEqual(sorted(keys), ["build_opts", "chunkah", "push", "recipe"])
 
+    def test_patch_bluebuild_action_inputs_replaces_inputs_with_quoted_keys(self) -> None:
+        # `"push":` is the push input to YAML. Matched by spelling it stayed
+        # beside the one written here, and GitHub runs nothing from a workflow
+        # with a duplicate key. The last case is what such an update left
+        # behind, which the next one has to repair.
+        app = self.make_bluebuild_app()
+        head = (
+            "jobs:\n"
+            "  bluebuild:\n"
+            "    steps:\n"
+            "      - name: Build Custom Image\n"
+            "        uses: blue-build/github-action@v1.13\n"
+            "        with:\n"
+        )
+        expected = app.patch_bluebuild_action_inputs(f"{head}          recipe: recipe.yml\n")
+        broken = expected + "          \"push\": 'true'\n"
+        for workflow_text in (
+            f"{head}          recipe: recipe.yml\n          \"push\": 'true'\n",
+            f"{head}          'build_opts': --verbose\n          recipe: recipe.yml\n          chunkah : 'false'\n",
+            f"{head}          \"rechunk\": 'true'\n          'build_chunked_oci': 'true'\n          recipe: recipe.yml\n",
+            broken,
+        ):
+            with self.subTest(workflow_text=workflow_text):
+                result = app.patch_bluebuild_action_inputs(workflow_text)
+                self.assertEqual(result, expected)
+                self.assertEqual(app.patch_bluebuild_action_inputs(result), result)
+        self.assertEqual(
+            list(parse_block_yaml(expected)["jobs"]["bluebuild"]["steps"][0]["with"]),
+            ["push", "build_opts", "chunkah", "recipe"],
+        )
+
     def test_patch_bluebuild_action_inputs_patch_step_returns_empty_list_unchanged(self) -> None:
         # patch_workflow_steps's flush_step never calls patch_step with an
         # empty block in practice, but patch_step still guards for it; capture
@@ -17243,6 +18094,70 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(app.config.method, "containerfile")
         self.assertEqual(app.config.base_image_uri, digest_uri)
 
+    def choose_bluebuild_for_pinned_base(self, base: str, *, answer: bool | None = None) -> tuple[App, list[tuple[str, bool]]]:
+        """Pick BlueBuild on a digest-pinned base. No `answer` presses Enter. Returns the questions and their defaults."""
+        app = self.make_app()
+        app.config.base_image_uri = f"{base}@sha256:" + "0" * 64
+        asked: list[tuple[str, bool]] = []
+
+        def confirm(prompt: str, default: bool = False) -> bool:
+            asked.append((prompt, default))
+            return default if answer is None else answer
+
+        stub = GumStub()
+        stub.choose = lambda options, **_kwargs: [options[1]]
+        stub.confirm = confirm
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            app.choose_method(step=1, total_steps=5)
+        return app, asked
+
+    def test_choose_method_keeps_the_fedora_release_of_a_pinned_host(self) -> None:
+        # The catalog tag follows the system the tool runs on, so offering it
+        # here could move a locked host to another release on Enter (#1119).
+        # At most one of these tags is the catalog's own.
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for repo in ("quay.io/fedora-ostree-desktops/silverblue", "quay.io/fedora/fedora-silverblue"):
+            for tag in (str(oldest), str(oldest + 1), str(oldest + 2), "rawhide"):
+                with self.subTest(repo=repo, tag=tag):
+                    app, asked = self.choose_bluebuild_for_pinned_base(f"{repo}:{tag}")
+                    self.assertEqual(asked, [(f"Use the tagged {repo}:{tag} instead?", True)])
+                    self.assertEqual(app.config.method, "bluebuild")
+                    self.assertEqual(app.config.base_image_uri, f"{repo}:{tag}")
+
+    def test_choose_method_does_not_default_to_a_release_for_a_bare_fedora_digest(self) -> None:
+        repo = "quay.io/fedora-ostree-desktops/silverblue"
+        curated = f"{repo}:{FEDORA_ATOMIC_DEFAULT_TAG}"
+        question = (f"Use Fedora release {FEDORA_ATOMIC_DEFAULT_TAG} ({curated}) instead?", False)
+
+        app, asked = self.choose_bluebuild_for_pinned_base(repo)
+        self.assertEqual(asked, [question])
+        self.assertEqual(app.config.method, "containerfile")
+        self.assertEqual(app.config.base_image_uri, f"{repo}@sha256:" + "0" * 64)
+
+        app, asked = self.choose_bluebuild_for_pinned_base(repo, answer=True)
+        self.assertEqual(asked, [question])
+        self.assertEqual(app.config.method, "bluebuild")
+        self.assertEqual(app.config.base_image_uri, curated)
+
+    def test_choose_method_still_offers_the_catalog_tag_for_other_pinned_bases(self) -> None:
+        # Universal Blue tags do not follow the system the tool runs on, and
+        # an end of life Fedora release is not one to keep building on.
+        old = int(FEDORA_ATOMIC_FALLBACK_TAG) - 1
+        for base, curated in (
+            ("ghcr.io/ublue-os/bazzite:testing", "ghcr.io/ublue-os/bazzite:stable"),
+            ("ghcr.io/ublue-os/bazzite", "ghcr.io/ublue-os/bazzite:stable"),
+            (
+                f"quay.io/fedora-ostree-desktops/silverblue:{old}",
+                f"quay.io/fedora-ostree-desktops/silverblue:{FEDORA_ATOMIC_DEFAULT_TAG}",
+            ),
+        ):
+            with self.subTest(base=base):
+                app, asked = self.choose_bluebuild_for_pinned_base(base)
+                self.assertEqual(asked, [(f"Use the tagged {curated} instead?", True)])
+                self.assertEqual(app.config.method, "bluebuild")
+                self.assertEqual(app.config.base_image_uri, curated)
+
     def test_choose_method_defaults_to_containerfile_on_empty_choice(self) -> None:
         app = self.make_app()
         app.config.method = "bluebuild"
@@ -17578,7 +18493,7 @@ class BuilderTests(unittest.TestCase):
             with redirect_stdout(stdout):
                 app.render_preflight_failure(
                     missing_tools=["gum", "cosign"],
-                    missing_host_tools=["dnf5"],
+                    missing_host_tools=["rpm-ostree"],
                     github_login_missing=True,
                     github_account_error=True,
                 )
@@ -17588,8 +18503,8 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("brew install gum cosign", output)
         self.assertIn("Run: gh auth login", output)
         self.assertIn("gh auth status && gh auth login", output)
-        self.assertIn("Missing host tools: dnf5", output)
-        self.assertIn("rpm-ostree", output)
+        self.assertIn("Missing host tools: rpm-ostree", output)
+        self.assertNotIn("dnf5", output)
 
     def test_render_preflight_failure_gum_path_covers_account_and_host_sections(self) -> None:
         app = self.make_app()
@@ -17601,12 +18516,12 @@ class BuilderTests(unittest.TestCase):
             with redirect_stdout(stdout):
                 app.render_preflight_failure(
                     missing_tools=[],
-                    missing_host_tools=["dnf5", "rpm-ostree"],
+                    missing_host_tools=["rpm-ostree"],
                     github_account_error=True,
                 )
         hints = [msg for level, msg in stub.messages if level == "hint"]
         self.assertTrue(any("gh auth status && gh auth login" in msg for msg in hints))
-        self.assertTrue(any("Missing host tools: dnf5, rpm-ostree" in msg for msg in hints))
+        self.assertTrue(any("Missing host tools: rpm-ostree" in msg for msg in hints))
         self.assertEqual(stub.prompts, ["Press Enter to exit to the terminal..."])
 
     def test_render_preflight_failure_plain_text_fallback_skips_absent_sections(self) -> None:
@@ -19428,6 +20343,32 @@ class BuilderTests(unittest.TestCase):
             app.patch_disk_artifact_names(workflow_text),
         )
 
+    def test_patch_disk_artifact_names_writes_at_the_indent_of_the_owners_inputs(self) -> None:
+        # `with:` entries four in from the key are valid YAML. A name written
+        # at two closed the mapping under them, and the whole disk workflow
+        # stopped parsing.
+        app = self.make_app()
+        workflow_text = (
+            "jobs:\n"
+            "  build:\n"
+            "    steps:\n"
+            "      - name: Upload\n"
+            "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1\n"
+            "        with:\n"
+            "            # both formats\n"
+            "            path: output\n"
+            "            overwrite: true\n"
+        )
+        result = app.patch_disk_artifact_names(workflow_text)
+        self.assertEqual(
+            result, workflow_text + "            name: ${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}\n"
+        )
+        self.assertEqual(
+            parse_block_yaml(result)["jobs"]["build"]["steps"][0]["with"],
+            {"path": "output", "overwrite": True, "name": "${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}"},
+        )
+        self.assertEqual(app.patch_disk_artifact_names(result), result)
+
     def test_patch_disk_artifact_names_leaves_a_step_with_no_inputs_alone(self) -> None:
         # No `with:` block to add an input to. Guessing where one should go is
         # exactly the silent-corruption failure the patchers here avoid.
@@ -19562,6 +20503,34 @@ class BuilderTests(unittest.TestCase):
         )
         self.assertIn("    runs-on: ubuntu-99.04\n", result)
         self.assertNotIn("ubuntu-99.04-arm", result)
+
+    def test_patch_disk_workflow_platform_reads_a_quoted_or_commented_runner_choice(self) -> None:
+        # The dispatch input goes whatever the runner line looks like, so a
+        # choice left standing reads an input that is never set and always
+        # picks the ARM runner for an x86_64 image.
+        app = self.make_app()
+        choice = "${{ inputs.platform == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}"
+        doubled = choice.replace("'", "''")
+        for value, runner in (
+            (f'"{choice}"', "ubuntu-24.04"),
+            (f"'{doubled}'", "ubuntu-24.04"),
+            (f"{choice} # x86 or ARM", "ubuntu-24.04 # x86 or ARM"),
+            (f'"{choice}"  # x86 or ARM', "ubuntu-24.04  # x86 or ARM"),
+        ):
+            with self.subTest(value=value):
+                result = app.patch_disk_workflow_platform(
+                    "on:\n"
+                    "  workflow_dispatch:\n"
+                    "    inputs:\n"
+                    "      platform:\n"
+                    "        type: choice\n"
+                    "jobs:\n"
+                    "  build:\n"
+                    f"    runs-on: {value}\n"
+                )
+                self.assertIn(f"    runs-on: {runner}\n", result)
+                self.assertNotIn("platform", result)
+                self.assertEqual(app.patch_disk_workflow_platform(result), result)
 
     def test_patch_disk_workflow_platform_drops_an_arm_only_step(self) -> None:
         app = self.make_app()
@@ -19722,6 +20691,198 @@ class BuilderTests(unittest.TestCase):
         once = app.patch_disk_builder_image(snapshot)
         self.assertNotEqual(once, snapshot)
         self.assertEqual(app.patch_disk_builder_image(once), once)
+
+    # What the disk workflow looks like around the builder step, with the parts
+    # an owner is likely to have edited left open.
+    DISK_BUILD_STEP = (
+        "      - name: Build disk images\n"
+        "        id: build\n"
+        "        uses: osbuild/bootc-image-builder-action@main\n"
+        "        with:\n"
+        "          types: ${{ matrix.disk-type }}\n"
+    )
+    # `|| true`: unloading a profile that is not loaded is an error, and an
+    # owner who already turned AppArmor off must not get a failing step.
+    UNLOAD_BWRAP_PROFILE = "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true\n"
+
+    @staticmethod
+    def disk_workflow_with(steps: str) -> str:
+        return (
+            "name: Build disk images\n"
+            "on:\n"
+            "  workflow_dispatch:\n"
+            "jobs:\n"
+            "  build:\n"
+            "    runs-on: ubuntu-26.04\n"
+            "    steps:\n"
+            "      - name: Checkout\n"
+            "        uses: actions/checkout@v7\n"
+            "\n"
+            f"{steps}"
+        )
+
+    @staticmethod
+    def workflow_step_names(workflow: str) -> list[str]:
+        return [
+            line.strip().removeprefix("- name: ")
+            for line in workflow.splitlines()
+            if line.startswith("      - name: ")
+        ]
+
+    def test_generated_disk_workflow_can_build_on_its_runner(self) -> None:
+        # Two things stopped every disk build of a Bluefin image. Ubuntu 26.04
+        # confines bwrap, which the builder runs its stages in, so its mounts
+        # were refused; and the builder was never told which root filesystem
+        # to use, which Bluefin leaves open and the Justfile already answers.
+        app = self.make_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp)
+            app.clone_container_template(repo_dir)
+            app.write_project_files(repo_dir, include_workflow=True)
+            workflow = (repo_dir / ".github/workflows/build-disk.yml").read_text()
+            justfile = (repo_dir / "Justfile").read_text()
+
+        names = self.workflow_step_names(workflow)
+        self.assertIn("Unload the bwrap AppArmor profile", names)
+        self.assertEqual(
+            names.index("Unload the bwrap AppArmor profile") + 1, names.index("Build disk images"), names
+        )
+        self.assertIn(self.UNLOAD_BWRAP_PROFILE, workflow)
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", workflow)
+        # The same filesystem as a local `just build-qcow2`.
+        self.assertIn('    args+="--rootfs=btrfs"\n', justfile)
+        self.assertEqual(app.patch_container_disk_workflow(workflow), workflow)
+
+    def test_patch_container_disk_workflow_repairs_an_older_repository(self) -> None:
+        # The steps as v0.9.x wrote them. The runner stays the owner's, and
+        # the added step is harmless on ubuntu-24.04.
+        app = self.make_app()
+        older = (
+            "jobs:\n"
+            "  build:\n"
+            "    runs-on: ${{ inputs.platform == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}\n"
+            "    steps:\n"
+            "      - name: Checkout\n"
+            "        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
+            "\n"
+            "      - name: Build disk images\n"
+            "        id: build\n"
+            "        uses: osbuild/bootc-image-builder-action@5fc2ef0c4689b43ba959a10e3dfed3a889810ba1 # main\n"
+            "        with:\n"
+            "          types: ${{ matrix.disk-type }}\n"
+            "          additional-args: --use-librepo=True\n"
+        )
+        result = app.patch_container_disk_workflow(older)
+        self.assertIn("    runs-on: ubuntu-24.04\n", result)
+        self.assertEqual(
+            self.workflow_step_names(result),
+            ["Checkout", "Unload the bwrap AppArmor profile", "Build disk images"],
+        )
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", result)
+        self.assertEqual(app.patch_container_disk_workflow(result), result)
+
+    def test_patch_container_disk_workflow_keeps_the_root_filesystem_an_owner_chose(self) -> None:
+        # The action has a `rootfs:` input of its own and passes
+        # additional-args after it, so a second flag would win over it.
+        app = self.make_app()
+        for owner_lines in (
+            "          additional-args: --use-librepo=True --rootfs=ext4\n",
+            "          additional-args: --rootfs xfs\n",
+            "          rootfs: ext4\n          additional-args: --use-librepo=True\n",
+            "          additional-args: --use-librepo=True\n          rootfs: ext4\n",
+            "          additional-args: >-\n            --use-librepo=True\n            --rootfs=ext4\n",
+        ):
+            with self.subTest(owner_lines=owner_lines):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + owner_lines)
+                )
+                self.assertIn("Unload the bwrap AppArmor profile", self.workflow_step_names(result))
+                self.assertTrue(result.endswith(owner_lines), result)
+
+    def test_patch_container_disk_workflow_adds_the_root_filesystem_in_the_line_it_finds(self) -> None:
+        app = self.make_app()
+        for before, after in (
+            (
+                'additional-args: "--use-librepo=True"',
+                'additional-args: "--use-librepo=True --rootfs=btrfs"',
+            ),
+            (
+                "'additional-args': '--use-librepo=True'  # faster",
+                "'additional-args': '--use-librepo=True --rootfs=btrfs'  # faster",
+            ),
+            (
+                "additional-args: --use-librepo=True --verbose # faster",
+                "additional-args: --use-librepo=True --verbose --rootfs=btrfs # faster",
+            ),
+            (
+                "# The rootfs is up to the image.\n          additional-args: --use-librepo=True",
+                "# The rootfs is up to the image.\n          additional-args: --use-librepo=True --rootfs=btrfs",
+            ),
+        ):
+            with self.subTest(before=before):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + f"          {before}\n")
+                )
+                self.assertIn(f"          {after}\n", result)
+
+    def test_patch_container_disk_workflow_adds_no_arguments_line(self) -> None:
+        # An owner who removed the line, or replaced it with an expression or
+        # a block, chose the builder's arguments. The runner still needs the
+        # profile out of the way.
+        app = self.make_app()
+        for owner_lines in (
+            "",
+            "          additional-args: ${{ vars.BIB_ARGS }}\n",
+            "          additional-args: >-\n            --use-librepo=True\n",
+        ):
+            with self.subTest(owner_lines=owner_lines):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + owner_lines)
+                )
+                self.assertIn("Unload the bwrap AppArmor profile", self.workflow_step_names(result))
+                self.assertTrue(result.endswith("          types: ${{ matrix.disk-type }}\n" + owner_lines), result)
+                self.assertNotIn("--rootfs", result)
+
+    def test_patch_container_disk_workflow_keeps_an_owners_own_apparmor_step(self) -> None:
+        app = self.make_app()
+        workflow_text = self.disk_workflow_with(
+            "      - name: My AppArmor fix\n"
+            "        run: sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict\n"
+            "\n" + self.DISK_BUILD_STEP + "          additional-args: --use-librepo=True\n"
+        )
+        result = app.patch_container_disk_workflow(workflow_text)
+        self.assertEqual(
+            self.workflow_step_names(result), ["Checkout", "My AppArmor fix", "Build disk images"]
+        )
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", result)
+
+    def test_patch_container_disk_workflow_keeps_a_comment_on_the_builder_step(self) -> None:
+        # The step walk hands a comment above a step to the step before it, so
+        # a step written in between would take over the owner's comment.
+        app = self.make_app()
+        comment = "      # Our installer needs a bigger root.\n      # See the wiki.\n      # Ask before changing it.\n"
+        result = app.patch_container_disk_workflow(self.disk_workflow_with(comment + self.DISK_BUILD_STEP))
+        self.assertIn(
+            f"          fi\n\n{comment}      - name: Build disk images\n",
+            result,
+        )
+        # A comment inside the step before stays there.
+        inner = "      - name: Free space\n        run: df -h\n        # Enough for both formats.\n"
+        result = app.patch_container_disk_workflow(self.disk_workflow_with(inner + self.DISK_BUILD_STEP))
+        self.assertIn(f"{inner}      - name: Unload the bwrap AppArmor profile\n", result)
+
+    def test_patch_container_disk_workflow_adds_nothing_without_the_builder_action(self) -> None:
+        # Another action, and the builder's name inside a script, are not the
+        # step this repairs.
+        app = self.make_app()
+        for step in (
+            "      - name: Build\n        uses: example/other-builder@v1\n        with:\n          additional-args: --fast\n",
+            "      - name: Notes\n        run: |\n          echo osbuild/bootc-image-builder-action@main\n",
+        ):
+            with self.subTest(step=step):
+                result = app.patch_container_disk_workflow(self.disk_workflow_with(step))
+                self.assertNotIn("bwrap", result)
+                self.assertTrue(result.endswith(step), result)
 
     def test_generated_justfile_spawn_vm_dispatches_by_disk_type(self) -> None:
         # `just spawn-vm 1 qcow2` forwarded its own arguments to build-vm,
