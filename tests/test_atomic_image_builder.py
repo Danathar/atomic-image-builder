@@ -13894,7 +13894,105 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("nano", build_sh)
         self.assertIn('if rpm -q --quiet "$pkg"; then', build_sh)
         self.assertIn('echo "Skipping removal of $pkg because it is not installed in the base image."', build_sh)
-        self.assertIn('dnf5 remove -y "${packages_to_remove[@]}"', build_sh)
+        self.assertIn('"${packages_to_remove[@]}"', build_sh)
+
+    def run_package_script(self, script: str, *, installed: list[str], posix: bool = False) -> list[str]:
+        """Run a generated package script with stub rpm and dnf5 commands.
+
+        `installed` is what the stub `rpm -q` finds in the base image. Returns
+        one string per dnf5 call, so a test can compare whole commands.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            log = Path(tmp) / "dnf5.log"
+            log.touch()
+            names = " ".join(installed)
+            (bin_dir / "rpm").write_text(f'#!/bin/sh\ncase " {names} " in *" $3 "*) exit 0 ;; esac\nexit 1\n')
+            (bin_dir / "dnf5").write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n')
+            for stub in bin_dir.iterdir():
+                stub.chmod(0o755)
+            command = ["bash", "--posix", "-c", f"set -eu; {script}"] if posix else ["bash", "-c", script]
+            proc = subprocess.run(
+                command,
+                env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"{proc.stderr}\n{script}")
+            return log.read_text().splitlines()
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_swaps_packages_in_one_transaction(self) -> None:
+        # `rpm-ostree override remove noopenh264 --install openh264` scans as
+        # one removal and one package. As two dnf5 transactions the removal
+        # takes everything that needs the package along with it, and on
+        # Silverblue that is GNOME: the replacement only arrives in the next
+        # transaction, too late to keep any of it.
+        app = self.make_app()
+        app.config.removed_packages = ["noopenh264", "not-in-the-base"]
+        app.config.packages = ["mozilla-openh264", "openh264"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["noopenh264"])
+        self.assertEqual(
+            calls,
+            [
+                "do -y --allowerasing "
+                "--setopt=protected_packages=gnome-shell,plasma-workspace,sway,budgie-desktop,cosmic-session "
+                "--action=remove noopenh264 --action=install mozilla-openh264 openh264",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_installs_normally_when_nothing_is_left_to_remove(self) -> None:
+        # The base image may have dropped the package since it was listed, and
+        # then there is only an install to run.
+        app = self.make_app()
+        app.config.removed_packages = ["noopenh264"]
+        app.config.packages = ["mozilla-openh264", "openh264"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=[])
+        self.assertEqual(calls, ["install -y mozilla-openh264 openh264", "clean all"])
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_protects_the_desktop_from_a_removal(self) -> None:
+        # Nothing is installed here, so there is no replacement to wait for:
+        # without the setting dnf5 answers its own prompt and removes the
+        # desktop that needed the package, and the build still succeeds.
+        app = self.make_app()
+        app.config.removed_packages = ["cups-libs"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["cups-libs"])
+        self.assertEqual(
+            calls,
+            [
+                "remove -y --setopt=protected_packages=gnome-shell,plasma-workspace,sway,budgie-desktop,cosmic-session cups-libs",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_does_not_protect_a_desktop_the_user_removes(self) -> None:
+        # Naming the desktop itself is a decision, not an accident. The others
+        # stay protected.
+        app = self.make_app()
+        app.config.removed_packages = ["gnome-shell"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["gnome-shell"])
+        self.assertEqual(
+            calls,
+            [
+                "remove -y --setopt=protected_packages=plasma-workspace,sway,budgie-desktop,cosmic-session gnome-shell",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_keeps_a_package_listed_for_both_removal_and_install(self) -> None:
+        # Two transactions removed it and put it back. One transaction asked to
+        # do both is a contradiction dnf5 can refuse, so the install wins.
+        app = self.make_app()
+        app.config.removed_packages = ["firefox"]
+        app.config.packages = ["firefox", "htop"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["firefox"])
+        self.assertEqual(calls, ["install -y firefox htop", "clean all"])
 
     def test_generate_build_sh_with_copr_repos(self) -> None:
         app = self.make_app()
@@ -14030,23 +14128,21 @@ class BuilderTests(unittest.TestCase):
                         f"line {index + 1} continues into a blank line:\n{build_sh}",
                     )
 
-    def test_generate_build_sh_removes_packages_before_installing_and_cleans_after_both(self) -> None:
-        # Order is the contract, not just presence: a removal emitted after the
-        # install can uninstall something the user asked for (or a dependency
-        # the install just pulled in), and `dnf5 clean all` emitted before
-        # either one leaves the metadata it was added to drop in the image.
-        # test_generate_build_sh_with_copr_repos pins enable/install/disable
-        # this way already; nothing pins removals or the clean.
+    def test_generate_build_sh_cleans_after_the_package_changes_and_before_services(self) -> None:
+        # Order is the contract, not just presence: `dnf5 clean all` emitted
+        # before the package changes leaves the metadata it was added to drop
+        # in the image. test_generate_build_sh_with_copr_repos pins
+        # enable/install/disable this way already; nothing pins the clean.
         app = self.make_app()
         app.config.removed_packages = ["vim-enhanced"]
         app.config.packages = ["htop"]
         app.config.services = ["tailscaled.service"]
         build_sh = app.generate_build_sh()
-        remove_pos = build_sh.index("dnf5 remove -y")
+        swap_pos = build_sh.index("--action=remove")
         install_pos = build_sh.index("dnf5 install -y")
         clean_pos = build_sh.index("dnf5 clean all")
         enable_pos = build_sh.index("systemctl enable")
-        self.assertLess(remove_pos, install_pos)
+        self.assertLess(swap_pos, clean_pos)
         self.assertLess(install_pos, clean_pos)
         self.assertLess(clean_pos, enable_pos)
 
@@ -15647,19 +15743,35 @@ class BuilderTests(unittest.TestCase):
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertNotIn("repos", dnf)
 
-    def test_generate_recipe_includes_removed_packages(self) -> None:
-        app = self.make_bluebuild_app()
-        app.config.removed_packages = ["firefox"]
-        recipe = app.generate_recipe()
-        self.assertIn("remove:", recipe)
-        self.assertIn('        - "firefox"', recipe)
-
-    def test_generate_recipe_quotes_removed_package_with_trailing_colon(self) -> None:
-        app = self.make_bluebuild_app()
-        app.config.removed_packages = ["epel:"]
-        recipe = app.generate_recipe()
-        self.assertIn('        - "epel:"', recipe)
-        self.assertNotIn("        - epel:", recipe)
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_recipe_makes_the_same_package_changes_as_build_sh(self) -> None:
+        # BlueBuild's dnf module runs remove and install as two transactions,
+        # so a swap there takes the desktop with it just as build.sh did. With
+        # a removal in the list the recipe runs build.sh's own commands from a
+        # script module, which BlueBuild hands to `/bin/sh -c "set -eu; ..."`.
+        # On these images /bin/sh is bash in POSIX mode.
+        shapes = {
+            "swap": {"removed_packages": ["noopenh264"], "packages": ["openh264"]},
+            "removal only": {"removed_packages": ["cups-libs"]},
+            "swap from a COPR": {
+                "copr_repos": ["owner/project"],
+                "removed_packages": ["noopenh264"],
+                "packages": ["openh264"],
+            },
+        }
+        for name, selections in shapes.items():
+            with self.subTest(shape=name):
+                app = self.make_bluebuild_app()
+                for field, values in selections.items():
+                    setattr(app.config, field, values)
+                installed = selections["removed_packages"]
+                modules = [module for module in self.recipe_document(app)["modules"] if module["type"] in {"dnf", "script"}]
+                self.assertEqual([module["type"] for module in modules], ["script"])
+                (snippet,) = modules[0]["snippets"]
+                self.assertEqual(
+                    self.run_package_script(snippet, installed=installed, posix=True),
+                    self.run_package_script(app.generate_build_sh(), installed=installed),
+                )
 
     def test_generate_recipe_includes_services(self) -> None:
         app = self.make_bluebuild_app()
@@ -15709,7 +15821,8 @@ class BuilderTests(unittest.TestCase):
         recipe = app.generate_recipe()
         self.assertIn("- type: files", recipe)
         self.assertIn("- type: containerfile", recipe)
-        self.assertIn("- type: dnf", recipe)
+        self.assertIn("- type: script", recipe)
+        self.assertIn("\n        set -ouex pipefail\n", recipe)
         self.assertIn("- type: systemd", recipe)
         self.assertIn("- type: signing", recipe)
 
@@ -15778,18 +15891,16 @@ class BuilderTests(unittest.TestCase):
         if libyaml_document is not None:
             self.assertEqual(libyaml_document["description"], "My \x80 image")
 
-    def test_generate_recipe_nests_packages_under_install_and_removals_under_remove(self) -> None:
+    def test_generate_recipe_nests_packages_under_install(self) -> None:
         # Substring assertions cannot tell "install:" from "remove:": emitting
         # the install list under remove keeps every assertIn passing while the
-        # generated image uninstalls what the user asked to add, and with both
-        # lists set it duplicates the key so one of them is silently dropped.
+        # generated image uninstalls what the user asked to add.
         app = self.make_bluebuild_app()
         app.config.packages = ["htop", "tmux"]
-        app.config.removed_packages = ["firefox"]
         app.config.copr_repos = ["kylegospo/bazzite"]
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertEqual(dnf["install"], {"packages": ["htop", "tmux"]})
-        self.assertEqual(dnf["remove"], {"packages": ["firefox"]})
+        self.assertNotIn("remove", dnf)
         self.assertEqual(dnf["repos"], {"cleanup": True, "copr": ["kylegospo/bazzite"]})
 
     def test_generate_recipe_enables_services_rather_than_masking_them(self) -> None:
@@ -15810,10 +15921,8 @@ class BuilderTests(unittest.TestCase):
         # the property the fix is for.
         app = self.make_bluebuild_app()
         app.config.packages = ["epel:"]
-        app.config.removed_packages = ["epel:"]
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertEqual(dnf["install"]["packages"], ["epel:"])
-        self.assertEqual(dnf["remove"]["packages"], ["epel:"])
 
     def test_generate_recipe_brew_snippets_stay_one_scalar_and_three_literal_blocks(self) -> None:
         app = self.make_bluebuild_app()
@@ -15855,7 +15964,7 @@ class BuilderTests(unittest.TestCase):
         document = self.recipe_document(app)
         self.assertEqual(
             [module["type"] for module in document["modules"]],
-            ["files", "containerfile", "dnf", "systemd", "signing"],
+            ["files", "containerfile", "script", "systemd", "signing"],
         )
         self.assertEqual(document["modules"][0]["files"], [{"source": "system", "destination": "/"}])
         self.assertEqual(document["modules"][-1], {"type": "signing"})

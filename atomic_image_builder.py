@@ -556,6 +556,13 @@ BASE_IMAGES: tuple[BaseImage, ...] = (
 )
 
 
+# One package per desktop in BASE_IMAGES. `dnf5 remove -y` also removes whatever
+# needs the packages it is given, so taking out a library can take the desktop
+# with it, and the build would still pass. With these protected, dnf5 stops and
+# names the package that is in the way. It adds them to its own protected list.
+PROTECTED_DESKTOP_PACKAGES = ("gnome-shell", "plasma-workspace", "sway", "budgie-desktop", "cosmic-session")
+
+
 def supported_base_image_names() -> str:
     return ", ".join(image.name for image in BASE_IMAGES)
 
@@ -7670,7 +7677,14 @@ class App:
                 *brew_setup_staging_run_lines(indent="        "),
             ])
 
-        if self.config.copr_repos or self.config.packages or self.config.removed_packages:
+        if self.config.removed_packages:
+            # The dnf module runs remove and install as two transactions, which
+            # breaks a swap (see package_change_lines). It has no setting for
+            # that, so a removal runs build.sh's own commands instead. The
+            # script module only sets -eu, hence the first line.
+            script = "\n".join(["set -ouex pipefail", "", *self.package_change_lines()]).rstrip()
+            lines.extend(["", "  - type: script", "    snippets:", "      - |", textwrap.indent(script, " " * 8)])
+        elif self.config.copr_repos or self.config.packages:
             lines.extend(["", "  - type: dnf"])
             if self.config.copr_repos:
                 # BlueBuild's dnf module leaves the COPRs it enabled in place
@@ -7683,10 +7697,6 @@ class App:
             if self.config.packages:
                 lines.extend(["    install:", "      packages:"])
                 for pkg in self.config.packages:
-                    lines.append(f"        - {yaml_scalar(pkg)}")
-            if self.config.removed_packages:
-                lines.extend(["    remove:", "      packages:"])
-                for pkg in self.config.removed_packages:
                     lines.append(f"        - {yaml_scalar(pkg)}")
 
         if self.config.services:
@@ -7872,16 +7882,33 @@ class App:
                 "",
             ]
         )
+        lines.extend(self.package_change_lines())
+        if self.config.services:
+            lines.append("# Enable systemd services")
+            for service in self.config.services:
+                lines.append(f"systemctl enable {shell_quote(service)}")
+            lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
+
+    def package_change_lines(self) -> list[str]:
+        # The package part of build.sh, shared with the BlueBuild recipe so
+        # both methods build the same image.
+        lines: list[str] = []
         if self.config.copr_repos:
             lines.append("# Enable COPR repositories")
             for repo in self.config.copr_repos:
                 lines.append(f"dnf5 -y copr enable {shell_quote(repo)}")
             lines.append("")
-        if self.config.removed_packages:
+        # Asking one transaction to remove and install the same name is a
+        # contradiction dnf5 can refuse. The image should end up with it.
+        removed = [pkg for pkg in self.config.removed_packages if pkg not in self.config.packages]
+        protected = ",".join(name for name in PROTECTED_DESKTOP_PACKAGES if name not in removed)
+        protect = f"--setopt=protected_packages={protected}"
+        if removed:
             lines.append("# Remove packages from the base image when they are installed")
             lines.append("packages_to_remove=()")
             lines.append("for pkg in \\")
-            for pkg in self.config.removed_packages:
+            for pkg in removed:
                 lines.append(f"    {shell_quote(pkg)} \\")
             lines[-1] = lines[-1].removesuffix(" \\")
             lines.extend(
@@ -7893,13 +7920,40 @@ class App:
                     '        echo "Skipping removal of $pkg because it is not installed in the base image."',
                     "    fi",
                     "done",
-                    'if ((${#packages_to_remove[@]})); then',
-                    '    dnf5 remove -y "${packages_to_remove[@]}"',
+                ]
+            )
+        if removed and self.config.packages:
+            # One transaction, so a replacement is there to keep what needed
+            # the removed package. In two, `dnf5 remove` first takes all of
+            # that along. --allowerasing gives "do" the same removals as
+            # `dnf5 remove`; without it, it refuses if anything else has to go.
+            lines.extend(["", "# Install packages, in the same transaction as the removals", "packages_to_install=("])
+            lines.extend(f"    {shell_quote(pkg)}" for pkg in self.config.packages)
+            lines.extend(
+                [
+                    ")",
+                    "if ((${#packages_to_remove[@]})); then",
+                    f"    dnf5 do -y --allowerasing {protect} \\",
+                    '        --action=remove "${packages_to_remove[@]}" \\',
+                    '        --action=install "${packages_to_install[@]}"',
+                    "else",
+                    '    dnf5 install -y "${packages_to_install[@]}"',
                     "fi",
                     "",
                 ]
             )
-        if self.config.packages:
+        elif removed:
+            lines.extend(
+                [
+                    "if ((${#packages_to_remove[@]})); then",
+                    f'    dnf5 remove -y {protect} "${{packages_to_remove[@]}}"',
+                    "fi",
+                    "",
+                    "# dnf5 install -y <your-packages-here>",
+                    "",
+                ]
+            )
+        elif self.config.packages:
             lines.append("# Install packages")
             lines.append("dnf5 install -y \\")
             for index, pkg in enumerate(self.config.packages):
@@ -7917,12 +7971,7 @@ class App:
             lines.append("# Clean dnf metadata before the final image is committed")
             lines.append("dnf5 clean all")
             lines.append("")
-        if self.config.services:
-            lines.append("# Enable systemd services")
-            for service in self.config.services:
-                lines.append(f"systemctl enable {shell_quote(service)}")
-            lines.append("")
-        return "\n".join(lines).rstrip() + "\n"
+        return lines
 
     def generate_readme(self) -> str:
         # The generated project README is intentionally brief and practical:
