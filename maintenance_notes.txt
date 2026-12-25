@@ -138,7 +138,10 @@ The published tool image installs `gh` and `gum` from their vendors' own yum
 repositories.  Both repositories' signing keys are pinned by sha256 in
 Containerfile, fetched into /tmp, verified there, and only then installed to
 /etc/pki/rpm-gpg — and each .repo file points at that verified local copy with
-`gpgkey=file://...`, never at a URL.
+`gpgkey=file://...`, never at a URL.  Containerfile deletes both .repo files
+once `gh` and `gum` are installed, because the tool looks package names up in
+whatever repositories the container has enabled, and a generated image has
+neither of these two.
 
 Why, in one line: `gpgcheck=1` against a `gpgkey=` URL on the same origin as
 the packages proves only that whoever served the package also served the key.

@@ -2683,6 +2683,20 @@ def managed_path(base_dir: Path, relative: str) -> Path:
     return current
 
 
+def read_managed_text(base_dir: Path, path: Path) -> str:
+    # The user may have edited this file in an editor that saves another
+    # encoding. The caller writes the text back, so replacing the bytes that do
+    # not decode, as run() does for output, would push the damage to the repo.
+    try:
+        return path.read_text()
+    except UnicodeDecodeError as exc:
+        line = exc.object[: exc.start].count(b"\n") + 1
+        raise CommandError(
+            f"Line {line} of `{path.relative_to(base_dir)}` is not UTF-8 text, so this tool cannot update the file. "
+            "Save the file as UTF-8 in your repo, commit it, and run the update again."
+        ) from exc
+
+
 def run(
     args: Sequence[str],
     *,
@@ -3754,12 +3768,12 @@ class App:
             raise SystemExit(0)
         if run(["gh", "auth", "login"], check=False, capture=False).returncode != 0:
             raise SystemExit("GitHub login failed. Try: gh auth login")
-        # The build and update flows push over HTTPS with raw `git push`, which
-        # needs gh configured as git's credential helper. `gh auth login` only
-        # does that if the user answered yes to its "Authenticate Git" prompt,
-        # so configure it explicitly here (best-effort, mirroring
-        # container/entrypoint.sh) — otherwise the first push fails even though
-        # login and preflight succeeded.
+        # Unless gh is set to SSH, the build and update flows push over HTTPS
+        # with raw `git push`, which needs gh configured as git's credential
+        # helper. `gh auth login` only does that if the user answered yes to its
+        # "Authenticate Git" prompt, so configure it explicitly here
+        # (best-effort, mirroring container/entrypoint.sh) — otherwise the first
+        # push fails even though login and preflight succeeded.
         run(["gh", "auth", "setup-git"], check=False, capture=False)
 
     def main_menu(self) -> None:
@@ -5217,18 +5231,56 @@ class App:
         self.gum.enter_to_continue(return_hint)
 
     def clone_repo(self, owner: str, repo: str, target: Path) -> None:
-        self.gum.spinner(f"Cloning {owner}/{repo}...", ["gh", "repo", "clone", f"{owner}/{repo}", str(target)])
+        # Every push names the remote "origin". The user's git config can choose
+        # another name for new clones (clone.defaultRemoteName).
+        self.gum.spinner(
+            f"Cloning {owner}/{repo}...",
+            ["gh", "repo", "clone", f"{owner}/{repo}", str(target), "--", "--origin", "origin"],
+        )
+
+    def configure_temp_repo_push_login(self, repo_dir: Path) -> None:
+        # A gh login does not always give git a password for github.com. Ask
+        # git first, without prompting, whether the user's own config has one.
+        # The answer holds the password, so it is never shown.
+        answer = run(
+            ["git", "credential", "fill"],
+            cwd=repo_dir,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GCM_INTERACTIVE": "never"},
+            stdin="protocol=https\nhost=github.com\n\n",
+            check=False,
+        ).stdout
+        if any(line.startswith("password=") for line in answer.splitlines()):
+            return
+        # It has none, so gh supplies it. After a push that works, git hands the
+        # password to every helper to save, and "store" writes it to disk as
+        # plain text. The empty value drops the user's helpers in this repo only,
+        # so the gh token is not copied anywhere.
+        key = "credential.https://github.com.helper"
+        run(["git", "config", "--replace-all", key, ""], cwd=repo_dir)
+        run(["git", "config", "--add", key, "!gh auth git-credential"], cwd=repo_dir)
 
     def configure_temp_repo_git_identity(self, repo_dir: Path) -> None:
         # Temp repos are created in scratch directories, so they cannot rely on
         # the user's global git config already being set. We always configure a
         # local author identity before committing so first-time users do not hit
         # "please tell me who you are" commit failures.
+        #
+        # The same goes for the push (see configure_temp_repo_push_login).
+        self.configure_temp_repo_push_login(repo_dir)
         login = self.github_user or self.config.github_user or TOOL_SLUG
         name = self.github_user or self.config.github_user or TOOL_NAME
         email = f"{login}@users.noreply.github.com"
         run(["git", "config", "user.name", name], cwd=repo_dir)
         run(["git", "config", "user.email", email], cwd=repo_dir)
+        # The rest of the user's git config still applies here, and three of
+        # its settings are meant for their own work, not for this repo. Signing
+        # looks for a key that matches the author set above. A shared hook can
+        # refuse the commit, and during a key rotation the new secrets are on
+        # GitHub by then. A personal ignore rule such as *.env or *.pub makes
+        # "git add -A" and the diffs skip generated files without a word.
+        run(["git", "config", "commit.gpgsign", "false"], cwd=repo_dir)
+        run(["git", "config", "core.hooksPath", os.devnull], cwd=repo_dir)
+        run(["git", "config", "core.excludesFile", os.devnull], cwd=repo_dir)
 
     def copy_template_snapshot(self, target: Path, *, repo: str, source_dir: Path) -> None:
         # We copy from a bundled snapshot instead of pulling a live template from
@@ -5870,7 +5922,12 @@ class App:
                 self.seed_project_template(tmpdir)
                 branch = self.repo_default_branch(owner, repo)
                 run(["git", "init", "-b", branch], cwd=tmpdir)
-                run(["git", "remote", "add", "origin", f"https://github.com/{owner}/{repo}.git"], cwd=tmpdir)
+                # Ask gh which address to push to, as "gh repo clone" does for
+                # an update. A login that chose SSH often has a key and nothing
+                # that works over HTTPS.
+                protocol = run(["gh", "config", "get", "git_protocol", "--host", "github.com"], check=False).stdout.strip()
+                remote = f"git@github.com:{owner}/{repo}.git" if protocol == "ssh" else f"https://github.com/{owner}/{repo}.git"
+                run(["git", "remote", "add", "origin", remote], cwd=tmpdir)
                 self.configure_temp_repo_git_identity(tmpdir)
                 self.write_project_files(tmpdir, include_workflow=True, default_branch=branch)
                 run(["git", "add", "-A"], cwd=tmpdir)
@@ -6304,15 +6361,13 @@ class App:
         # switch in one session, without rebooting in between -- and by now the
         # build has taken the better part of an hour. This is the moment they
         # are standing there ready to do it, so say it again here.
-        latest_succeeded = any(
-            isinstance(item, dict) and item.get("conclusion") == "success" for item in runs
-        )
+        image_built = self.image_build_succeeded(owner, repo)
         # A green build is not a switchable image. The package it published is
         # private by default, and this probe is the same anonymous pull a host
         # with no credentials would make -- so it answers the question that
         # actually decides whether the command below works. It clears itself:
         # once the package is public the check passes and this stops appearing.
-        if latest_succeeded and not ghcr_package_exists(owner, repo, timeout=GHCR_ADVISORY_TIMEOUT):
+        if image_built and not ghcr_package_exists(owner, repo, timeout=GHCR_ADVISORY_TIMEOUT):
             print()
             self.menu_section(
                 "This Image Is Not Readable Yet",
@@ -6321,7 +6376,7 @@ class App:
                 f"Make it public: {ghcr_package_page_url(owner, repo)} -> Package settings -> Change visibility",
                 f"Or give the machine GHCR pull credentials for root instead: {BOOTC_REGISTRY_DOCS_URL}",
             )
-        if latest_succeeded and self.repo_carried_scan_customizations(owner, repo):
+        if image_built and self.repo_carried_scan_customizations(owner, repo):
             signing_enabled = self.repo_signing_enabled(owner, repo)
             image_ref = f"ghcr.io/{owner.lower()}/{repo.lower()}:latest"
             print()
@@ -6344,6 +6399,29 @@ class App:
                 "  systemctl reboot",
             )
         self.gum.enter_to_continue("Press Enter to return to the main menu...")
+
+    def image_build_succeeded(self, owner: str, repo: str) -> bool:
+        # Only build.yml publishes the image, and never for a pull request.
+        # Every generated repo also ships a dependabot.yml, and GitHub's own
+        # "Dependabot Updates" run goes green about a minute after the first
+        # push -- long before there is an image to switch to.
+        proc = run(
+            [
+                "gh", "run", "list", "-R", f"{owner}/{repo}", "--workflow", "build.yml",
+                "--status", "success", "--limit", "20", "--json", "conclusion,event",
+            ],
+            check=False,
+        )
+        if proc.returncode != 0:
+            return False
+        try:
+            runs = json.loads(proc.stdout or "[]")
+        except json.JSONDecodeError:
+            return False
+        return isinstance(runs, list) and any(
+            isinstance(item, dict) and item.get("conclusion") == "success" and item.get("event") != "pull_request"
+            for item in runs
+        )
 
     def load_repo_config(self, repo_dir: Path) -> None:
         # Prefer the canonical JSON state file whenever possible. That is what
@@ -6620,6 +6698,9 @@ class App:
         #      pushing.
         self.generated_cosign_pub = None
         self.config.signing_enabled = True
+        # Before the first diff, so that the user's own ignore rules cannot
+        # hide a file from it.
+        self.configure_temp_repo_git_identity(repo_dir)
         default_branch = self.repo_default_branch(owner, repo)
         self.write_project_files(repo_dir, include_workflow=True, default_branch=default_branch)
         diff = self.repo_diff_summary(repo_dir)
@@ -6669,7 +6750,6 @@ class App:
                     self.gum.warn(split_note)
                     self.gum.enter_to_continue("Press Enter to return to the main menu...")
                 return
-        self.configure_temp_repo_git_identity(repo_dir)
         try:
             run(["git", "add", "-A"], cwd=repo_dir)
             run(["git", "commit", "-m", f"Update image configuration via {TOOL_SLUG} v{VERSION}"], cwd=repo_dir)
@@ -6704,12 +6784,14 @@ class App:
         return [path for path in proc.stdout.split("\0") if path]
 
     def repo_full_diff(self, repo_dir: Path) -> str:
+        # --no-ext-diff: a diff.external program in the user's git config writes
+        # for their terminal, and git stops when it is not installed here.
         parts: list[str] = []
-        tracked_diff = run(["git", "diff"], cwd=repo_dir).stdout.strip()
+        tracked_diff = run(["git", "diff", "--no-ext-diff"], cwd=repo_dir).stdout.strip()
         if tracked_diff:
             parts.append(tracked_diff)
         for path in self.repo_untracked_files(repo_dir):
-            proc = run(["git", "diff", "--no-index", "--", "/dev/null", path], cwd=repo_dir, check=False)
+            proc = run(["git", "diff", "--no-ext-diff", "--no-index", "--", "/dev/null", path], cwd=repo_dir, check=False)
             if proc.returncode not in (0, 1):
                 raise CommandError(f"Could not generate a full diff for untracked file {path}.")
             untracked_diff = proc.stdout.strip()
@@ -7714,11 +7796,11 @@ class App:
         for name in ("iso-gnome.toml", "iso-kde.toml"):
             path = managed_path(base_dir, f"disk_config/{name}")
             if path.exists():
-                path.write_text(self.patch_installer_config(path.read_text()))
+                path.write_text(self.patch_installer_config(read_managed_text(base_dir, path)))
         selected_name = self.installer_config_name()
         selected_path = managed_path(base_dir, f"disk_config/{selected_name}")
         if selected_path.exists():
-            iso_text = selected_path.read_text()
+            iso_text = read_managed_text(base_dir, selected_path)
         else:
             template_path = CONTAINERFILE_TEMPLATE_DIR / "disk_config" / selected_name
             if not template_path.is_file():
@@ -7837,7 +7919,7 @@ class App:
 
         readme_path.write_text(self.generate_readme())
 
-        existing_gitignore = file_lines(gitignore_path.read_text()) if gitignore_path.exists() else []
+        existing_gitignore = file_lines(read_managed_text(base_dir, gitignore_path)) if gitignore_path.exists() else []
         for entry in ["cosign.key", "cosign.private"]:
             if entry not in existing_gitignore:
                 existing_gitignore.append(entry)
@@ -7858,7 +7940,7 @@ class App:
                 if template_workflow.exists():
                     shutil.copy2(template_workflow, workflow_path)
             if workflow_path.exists():
-                workflow_path.write_text(self.patch_bluebuild_workflow(workflow_path.read_text(), default_branch=default_branch))
+                workflow_path.write_text(self.patch_bluebuild_workflow(read_managed_text(base_dir, workflow_path), default_branch=default_branch))
 
     def write_container_project_files(self, base_dir: Path, *, include_workflow: bool, default_branch: str = "main") -> None:
         # This is the "materialize the repo" step for Containerfile mode. It
@@ -7873,7 +7955,7 @@ class App:
 
         readme_path.write_text(self.generate_readme())
 
-        existing_gitignore = file_lines(gitignore_path.read_text()) if gitignore_path.exists() else []
+        existing_gitignore = file_lines(read_managed_text(base_dir, gitignore_path)) if gitignore_path.exists() else []
         for entry in ["cosign.key", "_build*/", "output/", "*_chunkah_*"]:
             if entry not in existing_gitignore:
                 existing_gitignore.append(entry)
@@ -7889,7 +7971,7 @@ class App:
         managed_path(base_dir, "system_files").mkdir(parents=True, exist_ok=True)
         if not any(managed_path(base_dir, "system_files").iterdir()):
             managed_path(base_dir, "system_files/.gitkeep").write_text("")
-        existing_containerfile = containerfile_path.read_text() if containerfile_path.exists() else None
+        existing_containerfile = read_managed_text(base_dir, containerfile_path) if containerfile_path.exists() else None
         containerfile_path.write_text(self.render_containerfile(existing_containerfile))
         build_sh = managed_path(base_dir, "build_files/build.sh")
         build_sh.write_text(self.generate_build_sh())
@@ -7906,7 +7988,7 @@ class App:
                 shutil.copy2(template_justfile, justfile_path)
         justfile_text = ""
         if justfile_path.exists():
-            justfile_text = justfile_path.read_text()
+            justfile_text = read_managed_text(base_dir, justfile_path)
             justfile_path.write_text(self.patch_container_justfile(justfile_text))
         if not env_path.exists() and "image-template.env" in justfile_text:
             # Restored independently of the Justfile above: a repo can lose
@@ -7919,7 +8001,7 @@ class App:
             if template_env.exists():
                 shutil.copy2(template_env, env_path)
         if env_path.exists():
-            env_path.write_text(self.patch_image_template_env(env_path.read_text()))
+            env_path.write_text(self.patch_image_template_env(read_managed_text(base_dir, env_path)))
 
         self.write_installer_configs(base_dir)
 
@@ -7935,10 +8017,10 @@ class App:
                 if template_workflow.exists():
                     shutil.copy2(template_workflow, workflow_path)
             if workflow_path.exists():
-                workflow_path.write_text(self.patch_container_workflow(workflow_path.read_text(), default_branch=default_branch))
+                workflow_path.write_text(self.patch_container_workflow(read_managed_text(base_dir, workflow_path), default_branch=default_branch))
             disk_workflow_path = managed_path(base_dir, ".github/workflows/build-disk.yml")
             if disk_workflow_path.exists():
-                disk_workflow_path.write_text(self.patch_container_disk_workflow(disk_workflow_path.read_text(), default_branch=default_branch))
+                disk_workflow_path.write_text(self.patch_container_disk_workflow(read_managed_text(base_dir, disk_workflow_path), default_branch=default_branch))
 
     def write_project_files(self, base_dir: Path, *, include_workflow: bool, default_branch: str = "main") -> None:
         # Always write the canonical state file first. That way the repo can be
@@ -8114,23 +8196,37 @@ class App:
                 "The filename carries the owner because `/etc/pki/containers` is shared by every",
                 "image this machine trusts.",
                 "",
-                # Telling the reader to paste a bare object member into
-                # policy.json leaves them to work out the comma, and the stock
-                # Fedora policy has no `docker` object to paste it into at all
-                # -- so the literal instruction produced unparseable JSON and a
-                # switch that fails closed. Do the merge for them instead.
-                "Then add this repository to `/etc/containers/policy.json`. This command adds one",
-                "entry, keeps every other entry, creates `transports` -> `docker` if the file has",
-                "none -- the stock Fedora policy does not -- and always writes valid JSON:",
+                # Adding this image's entry is not enough. bootc refuses to
+                # verify while the policy's default is one "accept anything"
+                # rule, which is what stock Fedora ships. The default has to
+                # become "reject", and then each source needs its own accept
+                # entry, or podman stops pulling and loading other images. That
+                # is too much to edit by hand, so there is only a command. The
+                # sources are the ones Universal Blue's own policy lists.
+                # Fedora 45 moved the stock file from /etc to /usr/share.
+                "Then add this repository to `/etc/containers/policy.json` with the command below.",
+                "bootc refuses to verify any image while the policy accepts everything by default,",
+                "as it does on stock Fedora. In that case the command also makes `reject` the",
+                "default and gives registries, local storage and image archives their own entry that",
+                "accepts everything, so other images keep working. A stricter default is not changed.",
                 "",
                 "```bash",
                 "sudo python3 - <<'EOF'",
                 "import json, pathlib",
                 "",
                 'path = pathlib.Path("/etc/containers/policy.json")',
-                "policy = json.loads(path.read_text())",
-                'docker = policy.setdefault("transports", {}).setdefault("docker", {})',
-                f'docker["{image_repository}"] = [',
+                'stock = pathlib.Path("/usr/share/containers/policy.json")',
+                "policy = json.loads((path if path.exists() else stock).read_text())",
+                'transports = policy.setdefault("transports", {})',
+                'accept = [{"type": "insecureAcceptAnything"}]',
+                'if policy.get("default") == accept:',
+                '    policy["default"] = [{"type": "reject"}]',
+                "    for source in [",
+                '        "docker", "docker-daemon", "docker-archive", "containers-storage", "dir",',
+                '        "oci", "oci-archive", "atomic", "tarball", *transports,',
+                "    ]:",
+                '        transports.setdefault(source, {}).setdefault("", accept)',
+                f'transports.setdefault("docker", {{}})["{image_repository}"] = [',
                 "    {",
                 '        "type": "sigstoreSigned",',
                 f'        "keyPath": "{key_path}",',
@@ -8141,20 +8237,9 @@ class App:
                 "EOF",
                 "```",
                 "",
-                "It reads and parses the file before writing anything, so an already-broken",
-                "`policy.json` stops it rather than being overwritten. To edit the file by hand",
-                "instead, add this member to the `docker` object, comma-separated from whatever",
-                "is already there:",
-                "",
-                "```json",
-                f'"{image_repository}": [',
-                "  {",
-                '    "type": "sigstoreSigned",',
-                f'    "keyPath": "{key_path}",',
-                '    "signedIdentity": { "type": "matchRepository" }',
-                "  }",
-                "]",
-                "```",
+                "It starts from `/usr/share/containers/policy.json` if `/etc` has no such file, and",
+                "running it again is safe. It reads and parses the file before writing anything, so",
+                "an already-broken `policy.json` stops it rather than being overwritten.",
                 "",
                 "Cosign stores these signatures as registry attachments, whose lookup is disabled",
                 "by default. As root, create the repository-specific discovery file",

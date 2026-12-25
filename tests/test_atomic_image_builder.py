@@ -4190,7 +4190,9 @@ class BuilderTests(unittest.TestCase):
             app.clone_repo("example", "test-image", target)
         spinner_mock.assert_called_once_with(
             "Cloning example/test-image...",
-            ["gh", "repo", "clone", "example/test-image", str(target)],
+            # clone.defaultRemoteName in the user's git config would otherwise
+            # rename the remote that every push here calls "origin".
+            ["gh", "repo", "clone", "example/test-image", str(target), "--", "--origin", "origin"],
         )
 
     def test_ensure_signing_ready_fails_closed_when_cosign_password_missing(self) -> None:
@@ -7367,6 +7369,95 @@ class BuilderTests(unittest.TestCase):
         self.assertIn(["git", "config", "user.email", "example@users.noreply.github.com"], run_calls)
         self.assertIn(["git", "commit", "-m", f"Initial image configuration via {TOOL_SLUG}"], run_calls)
 
+    def remote_added_by_do_build(self, git_protocol: str) -> list[str]:
+        """The address do_build pushes a new repo to when gh's git_protocol setting is ``git_protocol``.
+
+        An empty string stands for a gh that cannot answer and exits 1.
+        """
+        app = self.make_app()
+        app.github_available = True
+        app.github_user = "example"
+        app.gum = GumStub()
+        remotes: list[str] = []
+
+        def fake_run(args, *, check=True, **_kwargs):
+            if args[:3] == ["gh", "repo", "view"]:
+                return subprocess.CompletedProcess(list(args), 1, "", "")
+            if args[:4] == ["gh", "config", "get", "git_protocol"]:
+                if check and not git_protocol:
+                    raise CommandError("gh config get failed")
+                return subprocess.CompletedProcess(list(args), 0 if git_protocol else 1, f"{git_protocol}\n", "")
+            if args[:4] == ["git", "remote", "add", "origin"]:
+                remotes.append(args[4])
+            return subprocess.CompletedProcess(list(args), 0, "", "")
+
+        with patch("atomic_image_builder.command_exists", return_value=True):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                with patch.object(app, "ensure_signing_ready", return_value=True):
+                    with patch.object(app, "repo_default_branch", return_value="main"):
+                        with patch.object(app, "seed_project_template", return_value=None):
+                            with patch.object(app, "write_project_files", return_value=None):
+                                self.assertTrue(app.do_build())
+        return remotes
+
+    def test_do_build_pushes_over_ssh_when_gh_is_set_to_ssh(self) -> None:
+        self.assertEqual(self.remote_added_by_do_build("ssh"), ["git@github.com:example/test-image.git"])
+
+    def test_do_build_pushes_over_https_unless_gh_is_set_to_ssh(self) -> None:
+        for git_protocol in ("https", ""):
+            with self.subTest(git_protocol=git_protocol):
+                self.assertEqual(
+                    self.remote_added_by_do_build(git_protocol), ["https://github.com/example/test-image.git"]
+                )
+
+    def github_password_for_a_push(self, global_config: str, *, saved: list[str] | None = None) -> str:
+        """The password real git would send to github.com from a repo this tool prepared, or an empty string."""
+        app = self.make_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh = root / "bin/gh"
+            gh.parent.mkdir()
+            gh.write_text(
+                '#!/bin/sh\n[ "$*" = "auth git-credential get" ] && printf "username=example\\npassword=from-gh\\n"\n'
+            )
+            gh.chmod(0o755)
+            (root / "gitconfig").write_text(global_config)
+            # setUp() puts os.environ back. An empty GIT_ASKPASS stops git from
+            # opening a password window on a desktop.
+            # HOME and XDG_CONFIG_HOME keep the "store" helper inside tmp.
+            os.environ.update(
+                GIT_CONFIG_GLOBAL=str(root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1", GIT_ASKPASS="", GIT_TERMINAL_PROMPT="0",
+                HOME=str(root), XDG_CONFIG_HOME=str(root / "xdg"), PATH=f"{gh.parent}:{os.environ['PATH']}",
+            )
+            repo_dir = root / "repo"
+            subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
+            app.configure_temp_repo_git_identity(repo_dir)
+            answer = subprocess.run(
+                ["git", "credential", "fill"], cwd=repo_dir, input="protocol=https\nhost=github.com\n\n",
+                text=True, capture_output=True, check=False,
+            ).stdout
+            if saved is not None:
+                # What git does after a push that works.
+                subprocess.run(["git", "credential", "approve"], cwd=repo_dir, input=answer, text=True, check=True)
+                saved.extend(str(path) for path in root.rglob("*credentials"))
+        return "".join(line.removeprefix("password=") for line in answer.splitlines() if line.startswith("password="))
+
+    def test_push_uses_the_gh_login_when_git_has_no_credentials(self) -> None:
+        # A user who answered no to gh's "Authenticate Git with your GitHub
+        # credentials?" is logged in, but git still asks for a password.
+        self.assertEqual(self.github_password_for_a_push(""), "from-gh")
+
+    def test_push_asks_the_users_own_credential_helper_first(self) -> None:
+        helper = "\thelper = \"!f() { test $1 = get && printf 'username=me\\\\npassword=mine\\\\n'; }; f\"\n"
+        for section in ("[credential]\n", '[credential "https://github.com"]\n'):
+            with self.subTest(section):
+                self.assertEqual(self.github_password_for_a_push(section + helper), "mine")
+
+    def test_push_does_not_save_the_gh_login_in_the_users_store(self) -> None:
+        saved: list[str] = []
+        self.assertEqual(self.github_password_for_a_push("[credential]\n\thelper = store\n", saved=saved), "from-gh")
+        self.assertEqual(saved, [])
+
     def test_do_build_warns_about_hand_edited_managed_repos(self) -> None:
         app = self.make_app()
         app.github_available = True
@@ -7759,6 +7850,140 @@ class BuilderTests(unittest.TestCase):
         self.assertIn(["git", "config", "user.email", "example@users.noreply.github.com"], run_calls)
         self.assertIn(["git", "commit", "-m", f"Update image configuration via {TOOL_SLUG} v{VERSION}"], run_calls)
 
+    # --- the user's own git settings -------------------------------------
+    # These run real git under a global config the test writes: the settings
+    # that matter here are ones git reads by itself, so no argv shows them.
+
+    USER_GIT_SETTINGS = {
+        "commit signing with no usable key": "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n",
+        "a hook that refuses the commit": "[core]\n\thooksPath = {root}/hooks\n",
+        "an ignore rule that matches generated files": "[core]\n\texcludesFile = {root}/ignore\n",
+    }
+
+    def use_git_settings(self, root: Path, settings: str) -> Path:
+        """Make ``settings`` the user's global git config; return the local bare repo that answers for GitHub."""
+        origin = root / "origin.git"
+        config = root / "gitconfig"
+        (root / "ignore").write_text("*.env\n*.pub\n")
+        (root / "hooks").mkdir()
+        hook = root / "hooks/commit-msg"
+        hook.write_text("#!/bin/sh\necho 'commit message refused' >&2\nexit 1\n")
+        hook.chmod(0o755)
+        config.write_text(
+            f'[url "{origin}"]\n\tinsteadOf = https://github.com/example/test-image.git\n{settings.format(root=root)}'
+        )
+        # setUp() puts os.environ back.
+        os.environ.update(GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+        return origin
+
+    def run_with_real_git(self, action, **kwargs) -> str:
+        """Call an App method with real git and stand-ins for gh and cosign; return its error, or an empty string."""
+        real_run = atomic_image_builder.run
+        stand_in = self.signing_run_stub()
+
+        def fake_run(args, **options):
+            if args[0] == "git":
+                return real_run(args, **{**options, "capture": True})
+            if args[:3] == ["gh", "repo", "view"]:
+                return subprocess.CompletedProcess(list(args), 1, "", "")
+            return stand_in(args, **options)
+
+        with patch("atomic_image_builder.command_exists", return_value=True):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                with patch.object(App, "repo_default_branch", return_value="main"):
+                    with redirect_stdout(io.StringIO()):
+                        try:
+                            action(**kwargs)
+                        except CommandError as exc:
+                            return str(exc)
+        return ""
+
+    def signed_in_app(self) -> App:
+        app = self.make_app()
+        app.github_available = True
+        app.github_user = "example"
+        app.gum = GumStub()
+        return app
+
+    def clone_missing_generated_files(self, app: App, origin: Path, repo_dir: Path) -> None:
+        """Clone ``origin`` after filling it with an up-to-date image repo that lacks two generated files."""
+
+        def git(*args: str) -> None:
+            subprocess.run(
+                ["git", "-c", "user.name=Test User", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null", *args],
+                cwd=repo_dir, check=True, capture_output=True,
+            )
+
+        subprocess.run(["git", "clone", "-q", str(origin), str(repo_dir)], check=True, capture_output=True)
+        app.write_project_files(repo_dir, include_workflow=True)
+        (repo_dir / "image-template.env").unlink()
+        self.assertFalse((repo_dir / "cosign.pub").exists())
+        git("add", "-A")
+        git("commit", "-q", "-m", "Initial")
+        git("push", "-q", "origin", "HEAD")
+
+    def published_files(self, origin: Path) -> list[str]:
+        listing = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", "main"], cwd=origin, text=True, capture_output=True, check=False
+        )
+        return listing.stdout.splitlines()
+
+    def test_do_build_pushes_every_file_whatever_the_users_git_settings(self) -> None:
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                self.assertEqual(self.run_with_real_git(app.do_build), "")
+                published = self.published_files(origin)
+                self.assertIn("image-template.env", published)
+                self.assertIn("cosign.pub", published)
+
+    def test_push_update_restores_missing_files_whatever_the_users_git_settings(self) -> None:
+        # The first diff has to see an ignored file too. Otherwise an update
+        # answers "No changes detected." for the repo that lost it.
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                repo_dir = Path(tmp) / "clone"
+                self.clone_missing_generated_files(app, origin, repo_dir)
+                error = self.run_with_real_git(app.push_update, owner="example", repo="test-image", repo_dir=repo_dir)
+                self.assertEqual(error, "")
+                published = self.published_files(origin)
+                self.assertIn("image-template.env", published)
+                self.assertIn("cosign.pub", published)
+
+    def test_rotate_signing_key_pushes_the_key_whatever_the_users_git_settings(self) -> None:
+        # The new secrets are on GitHub before the commit, so a commit the
+        # user's settings refuse leaves the image signed with a key nobody has.
+        for label, settings in self.USER_GIT_SETTINGS.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                origin = self.use_git_settings(Path(tmp), settings)
+                app = self.signed_in_app()
+                app.gum.confirm = lambda _prompt, default=False: True
+                repo_dir = Path(tmp) / "clone"
+                self.clone_missing_generated_files(app, origin, repo_dir)
+                self.run_with_real_git(app.rotate_signing_key, repo_dir=repo_dir)
+                self.assertEqual([message for level, message in app.gum.messages if level == "error"], [])
+                self.assertIn("cosign.pub", self.published_files(origin))
+
+    def test_repo_full_diff_ignores_the_users_external_diff_program(self) -> None:
+        # The program may be missing here, or draw side by side for a terminal.
+        app = self.signed_in_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = self.use_git_settings(Path(tmp), "[diff]\n\texternal = {root}/no-such-program\n")
+            repo_dir = Path(tmp) / "clone"
+            self.clone_missing_generated_files(app, origin, repo_dir)
+            (repo_dir / "README.md").write_text("changed line\n")
+            (repo_dir / "new.txt").write_text("new file line\n")
+            shown: list[str] = []
+            error = self.run_with_real_git(lambda: shown.append(app.repo_full_diff(repo_dir)))
+        self.assertEqual(error, "")
+        self.assertIn("+changed line", shown[0])
+        self.assertIn("+new file line", shown[0])
+
     def test_push_update_does_not_configure_signing_until_push_is_confirmed(self) -> None:
         app = self.make_app()
         app.github_user = "example"
@@ -7901,7 +8126,7 @@ class BuilderTests(unittest.TestCase):
         def fake_run(args, **_kwargs):
             if list(args) == ["git", "diff", "--stat"]:
                 return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n", "")
-            if list(args) == ["git", "diff"]:
+            if list(args)[:2] == ["git", "diff"]:
                 return subprocess.CompletedProcess(list(args), 0, "diff --git a/x b/x\n", "")
             return subprocess.CompletedProcess(list(args), 0, "", "")
 
@@ -8082,7 +8307,7 @@ class BuilderTests(unittest.TestCase):
                 if diff_calls["count"] == 1:
                     return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n", "")
                 return subprocess.CompletedProcess(list(args), 0, " build_files/build.sh | 1 +\n cosign.pub | 1 +\n", "")
-            if list(args) == ["git", "diff"]:
+            if list(args)[:2] == ["git", "diff"]:
                 return subprocess.CompletedProcess(list(args), 0, "diff --git a/cosign.pub b/cosign.pub\n", "")
             return subprocess.CompletedProcess(list(args), 0, "", "")
 
@@ -8918,6 +9143,60 @@ class BuilderTests(unittest.TestCase):
                     app.render_build_status("Example", "my-image")
         self.assertNotIn("rpm-ostree reset", " ".join(m for _l, m in stub.messages))
         carried.assert_not_called()
+
+    def build_status_messages(self, image_builds: subprocess.CompletedProcess[str]) -> str:
+        """Render the screen with a green Dependabot run, and `image_builds` as the answer about build.yml."""
+        app = self.make_app()
+        stub = GumStub()
+        app.gum = stub
+        recent = json.dumps(
+            [
+                {"conclusion": "success", "workflowName": "Dependabot Updates", "displayTitle": "github_actions in /.", "url": "u"},
+                {"conclusion": None, "workflowName": "Build container image", "displayTitle": "Initial image", "url": "u"},
+            ]
+        )
+
+        def fake_run(args, **kwargs):
+            if "--workflow" in args:
+                self.assertEqual(args[args.index("--workflow") + 1], "build.yml")
+                # run() raises on a failed command unless told not to.
+                if image_builds.returncode != 0 and kwargs.get("check", True):
+                    raise CommandError(image_builds.stderr)
+                return image_builds
+            return subprocess.CompletedProcess([], 0, recent, "")
+
+        with patch("atomic_image_builder.run", side_effect=fake_run):
+            with patch("atomic_image_builder.ghcr_package_exists", return_value=False):
+                with patch.object(app, "repo_carried_scan_customizations", return_value=True):
+                    with patch.object(app, "repo_signing_enabled", return_value=True):
+                        with redirect_stdout(io.StringIO()):
+                            app.render_build_status("Example", "my-image")
+        return " ".join(message for _level, message in stub.messages)
+
+    def test_build_status_ignores_a_green_run_that_built_no_image(self) -> None:
+        # GitHub starts a "Dependabot Updates" run seconds after the first push
+        # and it goes green in about a minute, while the image is still building.
+        cases = {
+            "no finished image build": subprocess.CompletedProcess([], 0, "[]", ""),
+            "only a pull request build": subprocess.CompletedProcess([], 0, json.dumps([{"conclusion": "success", "event": "pull_request"}]), ""),
+            "gh call failed": subprocess.CompletedProcess([], 1, "", "boom"),
+            "malformed json": subprocess.CompletedProcess([], 0, "not json", ""),
+            "not a list": subprocess.CompletedProcess([], 0, '{"runs": []}', ""),
+        }
+        for label, image_builds in cases.items():
+            with self.subTest(label):
+                messages = self.build_status_messages(image_builds)
+                self.assertNotIn("rpm-ostree reset", messages)
+                self.assertNotIn("anonymously", messages)
+
+    def test_build_status_shows_the_switch_steps_once_the_image_is_built(self) -> None:
+        for event in ("push", "schedule", "workflow_dispatch"):
+            with self.subTest(event):
+                messages = self.build_status_messages(
+                    subprocess.CompletedProcess([], 0, json.dumps([{"conclusion": "success", "event": event}]), "")
+                )
+                self.assertIn("rpm-ostree reset", messages)
+                self.assertIn("anonymously", messages)
 
     def test_render_build_status_reports_unparseable_run_data(self) -> None:
         # `gh run list` succeeded (returncode 0) but printed something that is
@@ -12564,7 +12843,12 @@ class BuilderTests(unittest.TestCase):
         stub.confirm = lambda _prompt, default=False: True
         stub.pager = Gum.pager.__get__(stub, GumStub)
         app.gum = stub
-        completed = subprocess.CompletedProcess(["gum", "pager"], 1, None, None)
+
+        def fake_run(args, *, capture=True, **_kwargs):
+            # Like the real run(): the output is None only when it is not captured.
+            output = "" if capture else None
+            return subprocess.CompletedProcess(list(args), 1 if args[0] == "gum" else 0, output, output)
+
         with tempfile.TemporaryDirectory() as tmp:
             repo_dir = Path(tmp)
             with patch.object(app, "repo_default_branch", return_value="main"):
@@ -12572,7 +12856,7 @@ class BuilderTests(unittest.TestCase):
                     with patch.object(app, "repo_diff_summary", return_value=" M Containerfile"):
                         with patch.object(app, "show_managed_repo_warning"):
                             with patch.object(app, "repo_full_diff", return_value="diff --git a b"):
-                                with patch("atomic_image_builder.run", return_value=completed) as run_mock:
+                                with patch("atomic_image_builder.run", side_effect=fake_run) as run_mock:
                                     with redirect_stdout(io.StringIO()):
                                         with self.assertRaises(CommandError):
                                             app.push_update("example", "repo", repo_dir)
@@ -15016,7 +15300,7 @@ class BuilderTests(unittest.TestCase):
 
         trust = doc.section("Trusting The Signing Key")
         blocks = trust.code_blocks()
-        self.assertEqual([block.info for block in blocks], ["bash", "bash", "json", "yaml"])
+        self.assertEqual([block.info for block in blocks], ["bash", "bash", "yaml"])
         self.assertEqual(
             blocks[0].lines,
             ("sudo install -Dm0644 cosign.pub /etc/pki/containers/example-test-image.pub",),
@@ -15026,25 +15310,14 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(
             blocks[2].lines,
             (
-                '"ghcr.io/example/test-image": [',
-                "  {",
-                '    "type": "sigstoreSigned",',
-                '    "keyPath": "/etc/pki/containers/example-test-image.pub",',
-                '    "signedIdentity": { "type": "matchRepository" }',
-                "  }",
-                "]",
-            ),
-        )
-        self.assertEqual(
-            blocks[3].lines,
-            (
                 "docker:",
                 "  ghcr.io/example/test-image:",
                 "    use-sigstore-attachments: true",
             ),
         )
         trust_text = " ".join(paragraph.text for paragraph in trust.paragraphs())
-        self.assertIn("comma-separated from whatever is already there", trust_text)
+        self.assertIn("bootc refuses to verify any image while", trust_text)
+        self.assertIn("so other images keep working", trust_text)
         self.assertIn("Reinstall `cosign.pub` after rotating", trust_text)
 
         using = doc.section("Using The Image")
@@ -15059,53 +15332,155 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("later `bootc upgrade` operations", enforcement)
         self.assertIn("Dropping the flag disables verification for both", enforcement)
 
+    # What a stock Fedora Atomic host has, copied from Fedora's packages. Up to
+    # Fedora 44 it is /etc/containers/policy.json. From Fedora 45 on it is
+    # /usr/share/containers/policy.json, and /etc has no policy file.
+    ACCEPT_ANYTHING = [{"type": "insecureAcceptAnything"}]
+    FEDORA_44_POLICY = {
+        "default": ACCEPT_ANYTHING,
+        "transports": {"docker-daemon": {"": ACCEPT_ANYTHING}},
+    }
+    RED_HAT_SIGNED = {
+        "type": "sigstoreSigned",
+        "keyPath": "/etc/pki/sigstore/SIGSTORE-redhat-release3",
+        "rekorPublicKeyPath": "/etc/pki/sigstore/REKOR-signing-key",
+    }
+    FEDORA_45_POLICY = {
+        "default": ACCEPT_ANYTHING,
+        "transports": {
+            "docker": {
+                "registry.access.redhat.com": [RED_HAT_SIGNED],
+                "registry.redhat.io": [RED_HAT_SIGNED],
+            },
+            "docker-daemon": {"": ACCEPT_ANYTHING},
+        },
+    }
+    TEST_IMAGE_SIGNED = {
+        "type": "sigstoreSigned",
+        "keyPath": "/etc/pki/containers/example-test-image.pub",
+        "signedIdentity": {"type": "matchRepository"},
+    }
+
     def policy_merge_script(self, app: App, policy_path: Path) -> str:
         """The Python the README's policy.json block feeds to ``sudo python3``.
 
         Pulled out of the rendered document rather than restated here: the point
         of the tests below is that the text a reader pastes is the text that
         runs, so a generator that stopped emitting a working merge has to fail
-        them.
+        them. ``policy_path`` stands in for the file in /etc, and
+        ``vendor-policy.json`` beside it for the one in /usr/share.
         """
         block = self.readme_doc(app).section("Trusting The Signing Key").code_blocks()[1]
-        body = block.lines[1:-1]
-        return "\n".join(body).replace('"/etc/containers/policy.json"', json.dumps(str(policy_path)))
+        script = "\n".join(block.lines[1:-1])
+        for real, stand_in in (
+            ("/etc/containers/policy.json", policy_path),
+            ("/usr/share/containers/policy.json", policy_path.with_name("vendor-policy.json")),
+        ):
+            script = script.replace(f'"{real}"', json.dumps(str(stand_in)))
+        return script
 
-    def test_generated_policy_merge_adds_the_entry_to_a_stock_fedora_policy(self) -> None:
-        # The stock Fedora policy has no `transports.docker` object at all, so
-        # "add this entry to the existing docker object" had no object to add
-        # to and no comma to place. Running the generated command has to leave
-        # parseable JSON with both the old transport and the new entry (#278).
+    def merged_policy(self, *, etc: dict | None, vendor: dict | None = None, times: int = 1) -> dict:
+        """Run the README's policy block ``times`` times and return the /etc file."""
         app = self.make_app()
         app.config.signing_enabled = True
         with tempfile.TemporaryDirectory() as tmp:
-            policy_path = Path(tmp) / "policy.json"
-            policy_path.write_text(
-                json.dumps(
-                    {
-                        "default": [{"type": "insecureAcceptAnything"}],
-                        "transports": {"docker-daemon": {"": [{"type": "insecureAcceptAnything"}]}},
-                    }
-                )
-            )
-            subprocess.run(
-                [sys.executable, "-c", self.policy_merge_script(app, policy_path)],
-                check=True,
-            )
-            merged = json.loads(policy_path.read_text())
+            etc_path = Path(tmp) / "policy.json"
+            vendor_path = Path(tmp) / "vendor-policy.json"
+            for path, policy in ((etc_path, etc), (vendor_path, vendor)):
+                if policy is not None:
+                    path.write_text(json.dumps(policy))
+            script = self.policy_merge_script(app, etc_path)
+            for _ in range(times):
+                result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            if vendor is not None:
+                self.assertEqual(json.loads(vendor_path.read_text()), vendor)
+            return json.loads(etc_path.read_text())
 
-        self.assertEqual(merged["default"], [{"type": "insecureAcceptAnything"}])
-        self.assertIn("docker-daemon", merged["transports"])
+    def assert_policy_enforces_only_the_test_image(self, policy: dict, docker_scopes: dict) -> None:
+        # bootc refuses to verify anything while the default accepts anything,
+        # so the default has to change. The other image sources then need their
+        # own accept entry, or podman stops pulling and loading other images.
+        self.assertEqual(policy["default"], [{"type": "reject"}])
+        accept = {"": self.ACCEPT_ANYTHING}
         self.assertEqual(
-            merged["transports"]["docker"]["ghcr.io/example/test-image"],
-            [
-                {
-                    "type": "sigstoreSigned",
-                    "keyPath": "/etc/pki/containers/example-test-image.pub",
-                    "signedIdentity": {"type": "matchRepository"},
-                }
-            ],
+            policy["transports"],
+            {
+                "docker": {
+                    **accept,
+                    **docker_scopes,
+                    "ghcr.io/example/test-image": [self.TEST_IMAGE_SIGNED],
+                },
+                "docker-daemon": accept,
+                "docker-archive": accept,
+                "containers-storage": accept,
+                "dir": accept,
+                "oci": accept,
+                "oci-archive": accept,
+                "atomic": accept,
+                "tarball": accept,
+            },
         )
+
+    def test_generated_policy_merge_adds_the_entry_to_a_stock_fedora_policy(self) -> None:
+        # The stock Fedora 44 policy has no `transports.docker` object at all,
+        # so "add this entry to the existing docker object" had no object to
+        # add to and no comma to place (#278).
+        policy = self.merged_policy(etc=self.FEDORA_44_POLICY)
+        self.assert_policy_enforces_only_the_test_image(policy, {})
+
+    def test_generated_policy_merge_starts_from_the_vendor_policy_without_an_etc_file(self) -> None:
+        policy = self.merged_policy(etc=None, vendor=self.FEDORA_45_POLICY)
+        self.assert_policy_enforces_only_the_test_image(
+            policy,
+            {
+                "registry.access.redhat.com": [self.RED_HAT_SIGNED],
+                "registry.redhat.io": [self.RED_HAT_SIGNED],
+            },
+        )
+
+    def test_generated_policy_merge_keeps_what_each_image_source_did_before(self) -> None:
+        # `sif` is not a source the command names, so it is only covered by
+        # being in the file. The `reject` for docker is the owner's own rule.
+        etc = {
+            "default": self.ACCEPT_ANYTHING,
+            "transports": {"docker": {"": [{"type": "reject"}]}, "sif": {"/srv/images": [{"type": "reject"}]}},
+        }
+        policy = self.merged_policy(etc=etc)
+        self.assertEqual(policy["default"], [{"type": "reject"}])
+        self.assertEqual(policy["transports"]["docker"][""], [{"type": "reject"}])
+        self.assertEqual(
+            policy["transports"]["sif"],
+            {"/srv/images": [{"type": "reject"}], "": self.ACCEPT_ANYTHING},
+        )
+
+    def test_generated_policy_merge_pasted_twice_changes_nothing_more(self) -> None:
+        for name, stock in (
+            ("Fedora 44", {"etc": self.FEDORA_44_POLICY}),
+            ("Fedora 45", {"etc": None, "vendor": self.FEDORA_45_POLICY}),
+        ):
+            with self.subTest(stock=name):
+                twice = self.merged_policy(**stock, times=2)
+                self.assertEqual(twice["default"], [{"type": "reject"}])
+                self.assertEqual(twice, self.merged_policy(**stock))
+
+    def test_generated_policy_merge_leaves_a_stricter_default_alone(self) -> None:
+        # Universal Blue hosts have both files and already reject by default.
+        # The owner's file in /etc is the one in force, and a source it does
+        # not accept today must not become accepted because of this command.
+        signed_only = [{"type": "signedBy", "keyType": "GPGKeys", "keyPath": "/etc/pki/rpm-gpg/example"}]
+        for default in ([{"type": "reject"}], signed_only):
+            with self.subTest(default=default):
+                etc = {"default": default, "transports": {"docker-daemon": {"": self.ACCEPT_ANYTHING}}}
+                policy = self.merged_policy(etc=etc, vendor=self.FEDORA_45_POLICY)
+                self.assertEqual(policy["default"], default)
+                self.assertEqual(
+                    policy["transports"],
+                    {
+                        "docker-daemon": {"": self.ACCEPT_ANYTHING},
+                        "docker": {"ghcr.io/example/test-image": [self.TEST_IMAGE_SIGNED]},
+                    },
+                )
 
     def test_generated_policy_merge_keeps_an_existing_docker_entry(self) -> None:
         app = self.make_app()
@@ -15139,7 +15514,7 @@ class BuilderTests(unittest.TestCase):
             blocks = trust.code_blocks()
             rendered[github_user] = (
                 blocks[0].lines[0],
-                blocks[2].lines[3],
+                [line.strip() for line in blocks[1].lines if "keyPath" in line],
                 " ".join(paragraph.text for paragraph in trust.paragraphs()),
             )
 
@@ -15153,7 +15528,7 @@ class BuilderTests(unittest.TestCase):
             # enforcement reads a key that is not there.
             self.assertEqual(
                 key_path_entry,
-                f'    "keyPath": "/etc/pki/containers/{slug}-test-image.pub",',
+                [f'"keyPath": "/etc/pki/containers/{slug}-test-image.pub",'],
             )
             self.assertIn(f"`/etc/containers/registries.d/{slug}-test-image.yaml`", prose)
 
@@ -15536,6 +15911,40 @@ class BuilderTests(unittest.TestCase):
             github_user="example",
         )
         return app
+
+    # --- a managed file that is not UTF-8 ---------------------------------
+
+    def test_write_project_files_names_a_managed_file_that_is_not_utf8(self) -> None:
+        # An editor that saves cp1252 leaves bytes Python cannot decode.
+        # UnicodeDecodeError is not a CommandError, so no menu caught it and
+        # the session ended in a traceback.
+        workflow = ".github/workflows/build.yml"
+        cases = [
+            (self.make_app, relative)
+            for relative in (
+                ".gitignore", "Containerfile", "Justfile", "image-template.env", "disk_config/iso-gnome.toml",
+                "disk_config/iso-kde.toml", workflow, ".github/workflows/build-disk.yml",
+            )
+        ]
+        cases += [(self.make_bluebuild_app, relative) for relative in (".gitignore", workflow)]
+        for make_app, relative in cases:
+            app = make_app()
+            with self.subTest(method=app.config.method, file=relative), tempfile.TemporaryDirectory() as tmp:
+                repo_dir = Path(tmp) / "clone"
+                app.seed_project_template(repo_dir)
+                app.write_project_files(repo_dir, include_workflow=True)
+                path = repo_dir / relative
+                edited = path.read_bytes() + b"# caf\xe9\n"
+                path.write_bytes(edited)
+                error: Exception | None = None
+                try:
+                    app.write_project_files(repo_dir, include_workflow=True)
+                except (CommandError, UnicodeDecodeError) as exc:
+                    error = exc
+                self.assertEqual(type(error).__name__, "CommandError")
+                last_line = edited.count(b"\n")
+                self.assertIn(f"Line {last_line} of `{relative}` is not UTF-8", str(error))
+                self.assertEqual(path.read_bytes(), edited)
 
     # --- symlinks in a managed repo ---------------------------------------
     # A managed repo is a clone of whatever is on GitHub, and git checks out
