@@ -202,6 +202,10 @@ merges. Each ref has a concurrency group of its own, so a release build
 waiting behind a merge cannot be cancelled by the next merge; merges to `main`
 share one group and settle on the newest commit.
 
+Both tags move only after the new image is signed. When the signing fails, the
+run is red and the tags stay where they were, so users keep getting the last
+signed image until the next merge publishes again.
+
 Expect a release to produce **two** image publishes: one from the release, one
 from merging the formula pull request into `main`. Same content, harmless.
 
