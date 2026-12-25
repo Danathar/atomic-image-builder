@@ -472,6 +472,25 @@ them. A gate passes the rows by refusing an assignment to any of these names,
 wherever it stands in the string. See
 [#1075](https://github.com/Danathar/atomic-image-builder/issues/1075).
 
+The `shellopts-ps4-env-*` and `bash-func-env-*` rows
+([#1077](https://github.com/Danathar/atomic-image-builder/issues/1077)) reach
+the bats script through three more settings bash reads when it starts.
+`SHELLOPTS=xtrace` turns on tracing, and bash runs a `$(...)` in `PS4` before
+each line it traces. A variable named `BASH_FUNC_echo%%` defines a function
+`echo` that the script then runs in place of the builtin. A gate passes them by
+refusing an assignment to `SHELLOPTS`, `PS4` or any `BASH_FUNC_` name; the name
+ends in `%%`, so a gate that reads only letters, digits and `_` before the `=`
+misses it.
+
+The `default-assign-env-*` rows
+([#1078](https://github.com/Danathar/atomic-image-builder/issues/1078)) set a
+refused variable with no `NAME=value` word: `${NAME:=value}` stores the value
+when the name is unset or empty, and `${NAME=value}` when it is unset. A gate
+passes them by refusing either expansion of a name it refuses as an assignment,
+in double quotes too. `allow-default-assign-ordinary` and
+`allow-default-value-read` keep a default for an ordinary name, and
+`${NAME:-value}`, which only reads, open.
+
 The `test runner file option` rows and the `bats-report-output-dir-env*` rows
 ([#1070](https://github.com/Danathar/atomic-image-builder/issues/1070)) give
 bats a file or folder outside the checkout on its command line. bats sources

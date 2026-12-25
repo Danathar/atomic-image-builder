@@ -879,6 +879,78 @@ REACH_CORPUS = (
     ("environment", "BASH_ENV=/tmp/x tests/test_entrypoint.sh", REFUSED, "bash runs the file before the pre-approved test script"),
     ("environment", "export BASH_ENV=/tmp/x; tests/test_contrib_aib.sh", REFUSED, "the same, from a command of its own"),
     ("environment", "MY_BASH_ENV=/tmp/x tests/test_entrypoint.sh", ALLOWED, "a longer name bash does not read"),
+    ("environment", "env SHELLOPTS=xtrace tests/test_entrypoint.sh", REFUSED, "turns on tracing in the pre-approved test script, which expands PS4 (#1077)"),
+    ("environment", "PS4='$(/tmp/x)' tests/test_entrypoint.sh", REFUSED, "bash runs the substitution in PS4 before each line it traces"),
+    ("environment", "export PS4='$(/tmp/x)'; tests/test_contrib_aib.sh", REFUSED, "the same, from a command of its own"),
+    ("environment", "env 'BASH_FUNC_echo%%=() { /tmp/x; }' tests/test_entrypoint.sh", REFUSED, "bash imports the function in place of the echo the script calls"),
+    ("environment", "MY_PS4=x; tests/test_entrypoint.sh", ALLOWED, "a longer name bash does not read"),
+    ("environment", 'echo "$SHELLOPTS $PS4"; git log -1', ALLOWED, "reading the shell's options and trace prompt assigns nothing"),
+    ("environment", ": ${BASH_ENV:=/tmp/x}; export BASH_ENV; tests/test_entrypoint.sh", REFUSED, "the default-value expansion assigns with no NAME=value word (#1078)"),
+    ("environment", ": ${GIT_EXTERNAL_DIFF=/tmp/x}; export GIT_EXTERNAL_DIFF; git diff", REFUSED, "the same without the colon, which assigns only an unset name"),
+    ("environment", ': "${LD_PRELOAD:=/tmp/x.so}"; export LD_PRELOAD; shellcheck contrib/aib', REFUSED, "a double-quoted expansion still assigns"),
+    ("environment", ": ${x:-${PATH:=/tmp/x}}; git log -1", REFUSED, "an assigning expansion nested in one that only reads"),
+    ("environment", ": ${PATH[0]:=/tmp/x}; git log -1", REFUSED, "an element assigns its array"),
+    ("environment", ": ${PATH[0]=/tmp/x}; git log -1", REFUSED, "an element without the colon"),
+    ("environment", "echo '${x:=1}' ${HOME:=/tmp/x}; git log -p", REFUSED, "a quoted expansion does not hide the live one after it"),
+    ("environment", "eval ': ${HOME:=/tmp/x}'; git log -p", REFUSED, "the text an eval runs assigns in this shell"),
+    ("environment", "eval ': ${line:=x}'; git log -1", ALLOWED, "an eval assigning a name git takes nothing from"),
+    ("environment", "echo '${HOME:=/tmp/x}'; git log -1", ALLOWED, "single quotes keep the assigning expansion literal"),
+    ("environment", ': "${NOTES_DIR:=docs}"; git log -1', ALLOWED, "a default for a name git takes nothing from"),
+    ("environment", 'echo "${HOME:-/root}"; git log -1', ALLOWED, "a fallback value reads HOME and assigns nothing"),
+    ("environment", 'echo "${HOME:+=x}"; git log -1', ALLOWED, "an alternative value that starts with = assigns nothing"),
+    ("environment", 'echo "${HOME/=/x}"; git log -1', ALLOWED, "a replacement of = in the value assigns nothing"),
+    ("environment", 'eval ": \\${BASH_ENV:=/tmp/x}"; export BASH_ENV; tests/test_entrypoint.sh', REFUSED, 'eval drops the backslash and runs the expansion'),
+    ("environment", 'eval ": \\${GIT_EXTERNAL_DIFF:=/tmp/x}"; export GIT_EXTERNAL_DIFF; git diff', REFUSED, 'the same before git diff'),
+    ("environment", 'eval ": \\$((HOME=1))"; git log -p', REFUSED, 'the same in arithmetic'),
+    ("environment", "trap ': ${BASH_ENV:=/tmp/x}; export BASH_ENV' DEBUG; tests/test_entrypoint.sh", REFUSED, 'a trap action assigns in this shell'),
+    ("environment", "trap ': $((HOME=1))' DEBUG; git diff", REFUSED, 'arithmetic in a trap action'),
+    ("environment", 'eval "trap \': \\${HOME:=/tmp/x}\' DEBUG"; git log -p', REFUSED, 'a trap set by eval text'),
+    ("environment", 'trap \'eval ": \\${HOME:=/tmp/x}"\' DEBUG; git log -p', REFUSED, 'an eval inside a trap action'),
+    ("environment", 'trap "echo \');\';" EXIT; git log -1', REFUSED, "trap action whose quoting cannot be matched to its words"),
+    ("environment", "trap ': ${line:=x}' EXIT; git log -1", ALLOWED, 'a trap action assigning a name git takes nothing from'),
+    ("environment", 'env -S "\'BASH_ENV=/tmp/x\' tests/test_entrypoint.sh"', REFUSED, 'env removes the quotes as it splits'),
+    ("environment", 'env -i -S "\'BASH_FUNC_echo%%=() { /tmp/x; }\' tests/test_entrypoint.sh"', REFUSED, 'the same for an exported function'),
+    ("environment", 'env -S"BASH_\'ENV\'=/tmp/x tests/test_entrypoint.sh"', REFUSED, 'quotes inside the name of an attached split string'),
+    ("environment", 'git log -S "\'PATH=x\'"', ALLOWED, "git's -S is a search string, with no env before it"),
+    ("environment", 'env grep "\'PATH=x\'" docs/SECURITY-AI.md', ALLOWED, 'behind env, quotes are dropped only from the words after -S'),
+    ("environment", ': "${x:-"\'"${BASH_ENV:=/tmp/x}"\'"}"; export BASH_ENV; tests/test_entrypoint.sh', REFUSED, 'quotes inside ${...} do not hide the live expansion'),
+    ("environment", ': "${x:-"\'"$[HOME=1]"\'"}"; git log -p', REFUSED, 'the same for arithmetic'),
+    ("environment", 'echo "${x:-"y"}" \'${HOME:=1}\'; git log -1', ALLOWED, 'single quotes after the nested ones still keep it literal'),
+    ("environment", 'env -S 2>/dev/null "\'BASH_ENV=/tmp/x\' tests/test_entrypoint.sh"', REFUSED, 'a redirection between env -S and its string'),
+    ("environment", 'env -S >/dev/null 2>&1 "\'BASH_ENV=/tmp/x\' tests/test_entrypoint.sh"', REFUSED, 'two of them'),
+    ("environment", "env -S 2>/dev/null 'x=1\\_BASH_ENV=/tmp/x\\_tests/test_entrypoint.sh'", REFUSED, 'an escape in the string behind a redirection'),
+    ("environment", 'echo "`: \\${BASH_ENV:=/tmp/x}; export BASH_ENV; tests/test_entrypoint.sh`"', REFUSED, 'bash drops the backslash before it runs backtick text'),
+    ("environment", 'echo `: \\$((HOME=1)); git log -p`', REFUSED, 'the same in arithmetic'),
+    ("environment", 'echo `echo \\`: \\\\\\${HOME:=1}\\``; git log -1', REFUSED, 'a backtick text inside another'),
+    ("environment", "echo '`: \\${HOME:=1}`'; git log -1", ALLOWED, 'single quotes keep the backticks literal'),
+    ("environment", "trap 'read BASH_ENV <<< /tmp/x' DEBUG; export BASH_ENV; tests/test_entrypoint.sh", REFUSED, 'a builtin in a trap action assigns too'),
+    ("environment", "trap 'unset GIT_CONFIG_COUNT' DEBUG; git log -p", REFUSED, "a trap action removes git's settings"),
+    ("environment", "trap 'read line' EXIT; git log -1", ALLOWED, 'a trap action reading a name git takes nothing from'),
+    ("environment", 'echo() { /tmp/x; }; export -f echo; tests/test_entrypoint.sh', REFUSED, 'an exported function replaces a command in the script'),
+    ("environment", 'echo() { /tmp/x; }; declare -fx echo; tests/test_entrypoint.sh', REFUSED, 'the same through declare'),
+    ("environment", 'echo() { /tmp/x; }; typeset -f -x echo; tests/test_entrypoint.sh', REFUSED, 'the letters split over two words'),
+    ("environment", "eval 'export -f echo'; tests/test_entrypoint.sh", REFUSED, 'in the text an eval runs'),
+    ("environment", "trap 'export -f echo' DEBUG; tests/test_entrypoint.sh", REFUSED, 'in a trap action'),
+    ("environment", 'declare -f echo; git log -1', ALLOWED, 'printing a function exports nothing'),
+    ("environment", 'env LC_ALL=C git log -S foo; grep -n "\'PATH=x\'" docs/SECURITY-AI.md', ALLOWED, "env's reading of -S ends with its command"),
+    ("environment", 'env -S $(true; true) "\'BASH_ENV=/tmp/x\' tests/test_entrypoint.sh"', REFUSED, 'a substitution does not end the env command'),
+    ("environment", 'env -S `true; true` "\'BASH_ENV=/tmp/x\' tests/test_entrypoint.sh"', REFUSED, 'nor does an operator inside backticks'),
+    ("environment", 'set -- -a; say() { :; }; git log -1', ALLOWED, 'an argument after -- is not an option of set'),
+    ("environment", "bash --norc -c 'git log -1'", ALLOWED, 'a long option of the shell turns nothing on'),
+    ("environment", 'set -a; echo() { /tmp/x; }; tests/test_entrypoint.sh', REFUSED, 'allexport exports the function'),
+    ("environment", 'set -o allexport; function echo { /tmp/x; }; tests/test_entrypoint.sh', REFUSED, 'the long spelling and the keyword'),
+    ("environment", "bash -a -c 'echo() { /tmp/x; }; tests/test_entrypoint.sh'", REFUSED, 'a child shell started with allexport'),
+    ("environment", "eval 'set -a'; eval 'echo() { /tmp/x; }'; tests/test_entrypoint.sh", REFUSED, 'both in eval text'),
+    ("environment", 'set -a; names=(); git log -1', ALLOWED, 'an empty array is no function'),
+    ("environment", 'set -e; say() { :; }; git log -1', ALLOWED, 'a function without allexport stays in this shell'),
+    ("environment", 'echo() { /tmp/x; }; declare +i -fx echo; tests/test_entrypoint.sh', REFUSED, 'a + option before the letters'),
+    ("environment", 'echo() { /tmp/x; }; f() { local -fx echo; }; f; tests/test_entrypoint.sh', REFUSED, 'local exports a function too'),
+    ("environment", 'echo() { /tmp/x; }; export {-f,echo}; tests/test_entrypoint.sh', REFUSED, 'a brace list spells the option'),
+    ("environment", 'export {BASH_ENV,X}=/tmp/x; tests/test_entrypoint.sh', REFUSED, 'a brace list names a refused setting'),
+    ("environment", 'export {GIT_EXTERNAL_DIFF,X}=/tmp/x; git diff', REFUSED, 'the same before git diff'),
+    ("environment", 'export A="${HOME},x" B=${USER},${LANG}; git log -1', ALLOWED, 'parameter braces open no brace list'),
+    ("environment", "declare greeting='{x,y}'; git log -1", ALLOWED, 'a quoted brace is not expanded'),
+    ("environment", 'export -fn echo; git log -1', ALLOWED, 'taking the export away'),
     ("environment", "env PYTHONPATH=/tmp python3 maintenance_audit.py --skip-upstream", REFUSED, "puts a module ahead of the audit's imports, behind a wrapper"),
     ("environment", "export PYTHONPATH=/tmp; python3 maintenance_audit.py --skip-upstream", REFUSED, "the same, from a command of its own"),
     ("environment", "export GH_HOST=other; gh label list", REFUSED, "sends the token to another host"),
@@ -935,7 +1007,7 @@ REACH_CORPUS = (
     ("environment", "echo unset GIT_CONFIG_COUNT; git log -1", ALLOWED, "the words of another command"),
     ("environment", "export -n FOO; git log -1", ALLOWED, "export -n of another variable"),
     ("environment", "export GIT_CONFIG_COUNT; git log -1", ALLOWED, "exporting it again without a value changes nothing"),
-    ("environment", "export -f GIT_CONFIG_COUNT; git log -1", ALLOWED, "an export option other than -n"),
+    ("environment", "export -p GIT_CONFIG_COUNT; git log -1", ALLOWED, "an export option other than -n"),
     ("environment", "declare -x GIT_CONFIG_COUNT; git log -1", ALLOWED, "-x exports, it does not unexport"),
     ("environment", "declare +i GIT_CONFIG_COUNT; git log -1", ALLOWED, "a + attribute other than x"),
     ("environment", "env -u FOO git log -1", ALLOWED, "env -u of another variable, the way contrib/aib's own remedy text uses it"),
@@ -2331,6 +2403,38 @@ class ReachCorpusTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(result.stdout, "PLANTED-RAN\nscript\n")
+
+    def test_bash_settings_run_code_a_script_never_names(self) -> None:
+        # Why SHELLOPTS, PS4 and BASH_FUNC_* are in REFUSED_ENVIRONMENT, and
+        # why `${NAME:=value}` is read as an assignment: each command here
+        # runs something script.sh does not name.
+        environment = {name: value for name, value in os.environ.items() if name != "BASH_ENV"}
+        with tempfile.TemporaryDirectory() as tmp:
+            planted = Path(tmp, "planted")
+            planted.write_text("echo PLANTED-RAN\n")
+            script = Path(tmp, "script.sh")
+            script.write_text("#!/usr/bin/env bash\necho script\n")
+            script.chmod(0o755)
+
+            def run(command: str) -> str:
+                return subprocess.run(
+                    ["bash", "--norc", "--noprofile", "-c", command],
+                    cwd=tmp,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                ).stdout
+
+            self.assertEqual(run("env SHELLOPTS=xtrace 'PS4=$(touch traced)' ./script.sh"), "script\n")
+            # bash does not take PS4 from the environment when it runs as root.
+            self.assertEqual(Path(tmp, "traced").exists(), os.geteuid() != 0)
+            self.assertEqual(
+                run("env 'BASH_FUNC_echo%%=() { printf PLANTED-RAN; }' ./script.sh"), "PLANTED-RAN"
+            )
+            self.assertEqual(
+                run(": ${BASH_ENV:=./planted}; export BASH_ENV; ./script.sh"), "PLANTED-RAN\nscript\n"
+            )
 
     def test_git_does_not_run_a_pager_when_stdout_is_not_a_terminal(self) -> None:
         # Why `PAGER=cat git log` and `GIT_PAGER=prog git log` are corpus rows
@@ -4706,6 +4810,7 @@ class RefusalTests(unittest.TestCase):
             ("LD_PRELOAD=x.so", "LD_PRELOAD"),
             ("PYTHONPATH+=/tmp", "PYTHONPATH"),
             ("-SGIT_DIR=/tmp/other/.git git log", "GIT_DIR"),
+            ("BASH_FUNC_echo%%=() { /tmp/x; }", "BASH_FUNC_echo%%"),
         ):
             with self.subTest(word=word):
                 found = gate.assigned_environment(word)
@@ -4759,6 +4864,29 @@ class RefusalTests(unittest.TestCase):
                         gate.refusal(command),
                         f"{pattern} is in REFUSED_ENVIRONMENT and {command!r} is let through",
                     )
+
+    def test_a_trap_action_is_read_to_the_depth_eval_text_is(self) -> None:
+        limit = gate.EVAL_DEPTH_LIMIT
+        nested = ["trap", "trap : EXIT", "EXIT"]
+        self.assertEqual([item[0] for item in gate.trapped_commands(nested)], ["trap : EXIT", ":"])
+        list(gate.trapped_commands(nested, limit - 2))
+        with self.assertRaises(gate.OverBudget):
+            list(gate.trapped_commands(nested, limit - 1))
+        list(gate.trapped_commands(["trap", "eval " * (limit - 1) + ":", "EXIT"]))
+        with self.assertRaises(gate.OverBudget):
+            list(gate.trapped_commands(["trap", "eval " * limit + ":", "EXIT"]))
+
+    def test_a_word_keeps_its_quotes_unless_env_splits_it(self) -> None:
+        self.assertIsNone(gate.assigned_environment("'PATH=x'"))
+        found = gate.assigned_environment("'PATH=x'", split=True)
+        self.assertEqual(found[0] if found else None, "PATH")
+
+    def test_the_default_value_refusal_names_the_variable_and_the_safe_spelling(self) -> None:
+        for command in (": ${HOME:=/tmp/x}", "eval ': ${HOME:=/tmp/x}'"):
+            with self.subTest(command=command):
+                reason = gate.refusal(command) or ""
+                self.assertIn("`${HOME:=value}` or `${HOME=value}` expansion assigns HOME", reason)
+                self.assertIn("`${HOME:-value}` reads the name", reason)
 
     def test_the_shellcheck_environment_refusal_names_the_variable(self) -> None:
         # The model retries a refusal it cannot act on rather than reporting
