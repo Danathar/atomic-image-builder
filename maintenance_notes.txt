@@ -13,6 +13,10 @@ The detection works like this:
   picks it up automatically.
 - On non-Fedora systems (Ubuntu, macOS, containers without os-release), the
   tool falls back to FEDORA_ATOMIC_FALLBACK_TAG.
+- "The system" is the one the tool runs on.  Under `aib` that is the tool's own
+  container, a Fedora image, and not the host.  So scan_os() keeps the host's
+  own Fedora Atomic tag when it is rawhide, FEDORA_ATOMIC_FALLBACK_TAG or newer,
+  and offers the detected version only to hosts on an older release.
 
 Universal Blue images are unaffected — they use :stable, which floats
 automatically.
