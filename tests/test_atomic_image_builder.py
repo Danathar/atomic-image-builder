@@ -7265,7 +7265,7 @@ class BuilderTests(unittest.TestCase):
                     self.remote_added_by_do_build(git_protocol), ["https://github.com/example/test-image.git"]
                 )
 
-    def github_password_for_a_push(self, global_config: str) -> str:
+    def github_password_for_a_push(self, global_config: str, *, saved: list[str] | None = None) -> str:
         """The password real git would send to github.com from a repo this tool prepared, or an empty string."""
         app = self.make_app()
         with tempfile.TemporaryDirectory() as tmp:
@@ -7279,9 +7279,10 @@ class BuilderTests(unittest.TestCase):
             (root / "gitconfig").write_text(global_config)
             # setUp() puts os.environ back. An empty GIT_ASKPASS stops git from
             # opening a password window on a desktop.
+            # HOME and XDG_CONFIG_HOME keep the "store" helper inside tmp.
             os.environ.update(
                 GIT_CONFIG_GLOBAL=str(root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1", GIT_ASKPASS="", GIT_TERMINAL_PROMPT="0",
-                PATH=f"{gh.parent}:{os.environ['PATH']}",
+                HOME=str(root), XDG_CONFIG_HOME=str(root / "xdg"), PATH=f"{gh.parent}:{os.environ['PATH']}",
             )
             repo_dir = root / "repo"
             subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
@@ -7290,6 +7291,10 @@ class BuilderTests(unittest.TestCase):
                 ["git", "credential", "fill"], cwd=repo_dir, input="protocol=https\nhost=github.com\n\n",
                 text=True, capture_output=True, check=False,
             ).stdout
+            if saved is not None:
+                # What git does after a push that works.
+                subprocess.run(["git", "credential", "approve"], cwd=repo_dir, input=answer, text=True, check=True)
+                saved.extend(str(path) for path in root.rglob("*credentials"))
         return "".join(line.removeprefix("password=") for line in answer.splitlines() if line.startswith("password="))
 
     def test_push_uses_the_gh_login_when_git_has_no_credentials(self) -> None:
@@ -7302,6 +7307,11 @@ class BuilderTests(unittest.TestCase):
         for section in ("[credential]\n", '[credential "https://github.com"]\n'):
             with self.subTest(section):
                 self.assertEqual(self.github_password_for_a_push(section + helper), "mine")
+
+    def test_push_does_not_save_the_gh_login_in_the_users_store(self) -> None:
+        saved: list[str] = []
+        self.assertEqual(self.github_password_for_a_push("[credential]\n\thelper = store\n", saved=saved), "from-gh")
+        self.assertEqual(saved, [])
 
     def test_do_build_warns_about_hand_edited_managed_repos(self) -> None:
         app = self.make_app()

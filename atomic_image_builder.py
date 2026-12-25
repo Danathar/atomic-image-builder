@@ -5169,16 +5169,35 @@ class App:
             ["gh", "repo", "clone", f"{owner}/{repo}", str(target), "--", "--origin", "origin"],
         )
 
+    def configure_temp_repo_push_login(self, repo_dir: Path) -> None:
+        # A gh login does not always give git a password for github.com. Ask
+        # git first, without prompting, whether the user's own config has one.
+        # The answer holds the password, so it is never shown.
+        answer = run(
+            ["git", "credential", "fill"],
+            cwd=repo_dir,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GCM_INTERACTIVE": "never"},
+            stdin="protocol=https\nhost=github.com\n\n",
+            check=False,
+        ).stdout
+        if any(line.startswith("password=") for line in answer.splitlines()):
+            return
+        # It has none, so gh supplies it. After a push that works, git hands the
+        # password to every helper to save, and "store" writes it to disk as
+        # plain text. The empty value drops the user's helpers in this repo only,
+        # so the gh token is not copied anywhere.
+        key = "credential.https://github.com.helper"
+        run(["git", "config", "--replace-all", key, ""], cwd=repo_dir)
+        run(["git", "config", "--add", key, "!gh auth git-credential"], cwd=repo_dir)
+
     def configure_temp_repo_git_identity(self, repo_dir: Path) -> None:
         # Temp repos are created in scratch directories, so they cannot rely on
         # the user's global git config already being set. We always configure a
         # local author identity before committing so first-time users do not hit
         # "please tell me who you are" commit failures.
         #
-        # The same goes for the push. A gh login does not always give git a
-        # password for github.com, so add gh as a credential helper. git asks
-        # the helpers in the user's own config first.
-        run(["git", "config", "credential.https://github.com.helper", "!gh auth git-credential"], cwd=repo_dir)
+        # The same goes for the push (see configure_temp_repo_push_login).
+        self.configure_temp_repo_push_login(repo_dir)
         login = self.github_user or self.config.github_user or TOOL_SLUG
         name = self.github_user or self.config.github_user or TOOL_NAME
         email = f"{login}@users.noreply.github.com"
