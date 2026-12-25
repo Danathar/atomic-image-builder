@@ -3445,6 +3445,122 @@ class BuilderTests(unittest.TestCase):
                 f"        uses: example/action@{held} # v1",
             )
 
+    # Pins with a full label and a major-only one, as ACTION_PINS holds both.
+    VERSIONED_PINS = {"example/action": ("a" * 40, "v4.1.3"), "example/major": ("a" * 40, "v7")}
+
+    def test_pin_action_uses_line_keeps_a_newer_version(self) -> None:
+        # Generated repositories ship a Dependabot config for their actions. A
+        # bump the owner merged from it was put back to this tool's older pin
+        # on the next update, and Dependabot then opened the same bump again.
+        theirs = "b" * 40
+        with patch.dict(atomic_image_builder.ACTION_PINS, self.VERSIONED_PINS):
+            for line in (
+                f"        uses: example/action@{theirs} # v4.1.4",
+                # Compared as numbers: "4.1.10" sorts before "4.1.3" as text.
+                f"        uses: example/action@{theirs} # v4.1.10",
+                f"        uses: example/action@{theirs} # v4.2",
+                f"        uses: example/action@{theirs} # v5",
+                f"      - uses: 'example/action@{theirs}' #v5.0.0 (reviewed)",
+                "        uses: example/action@v4.2.0",
+                "        uses: example/action@v5",
+                f"        uses: example/major@{theirs} # v8.0.0",
+            ):
+                with self.subTest(line=line):
+                    self.assertEqual(pin_action_uses_line(line), line)
+
+    def test_pin_action_uses_line_still_replaces_what_is_not_newer(self) -> None:
+        # Only the parts both versions have are compared, so v7.0.0 is not
+        # newer than v7. A ref that names no version is pinned as before.
+        theirs = "b" * 40
+        with patch.dict(atomic_image_builder.ACTION_PINS, self.VERSIONED_PINS):
+            for action, ref in (
+                ("example/action", f"{theirs} # v4.1.2"),
+                ("example/action", f"{theirs} # v4.1.3"),
+                ("example/action", f"{theirs} # v4"),
+                ("example/action", f"{theirs} # v3.9.9"),
+                ("example/action", theirs),
+                ("example/action", f"{theirs} # newest, see v9"),
+                ("example/action", f"{theirs} # v5-beta"),
+                ("example/action", "v4"),
+                ("example/action", "main # v9"),
+                ("example/major", f"{theirs} # v7.0.0"),
+                ("example/major", f"{theirs} # v6.9"),
+            ):
+                with self.subTest(action=action, ref=ref):
+                    sha, label = self.VERSIONED_PINS[action]
+                    self.assertEqual(
+                        pin_action_uses_line(f"        uses: {action}@{ref}"),
+                        f"        uses: {action}@{sha} # {label}",
+                    )
+
+    def test_pin_action_uses_line_replaces_a_version_when_the_pin_names_a_branch(self) -> None:
+        # A pin labelled with a branch has no version to compare, so the pin
+        # wins, also when the ref table labels the same commit with one.
+        sha = "a" * 40
+        with (
+            patch.dict(atomic_image_builder.ACTION_PINS, {"example/action": (sha, "master")}),
+            patch.dict(atomic_image_builder.ACTION_REF_PINS, {f"example/action@{sha}": (sha, "v8")}),
+        ):
+            for ref in (f"{sha} # v9", "v9"):
+                with self.subTest(ref=ref):
+                    self.assertEqual(
+                        pin_action_uses_line(f"        uses: example/action@{ref}"),
+                        f"        uses: example/action@{sha} # master",
+                    )
+
+    def test_updating_a_repository_keeps_the_action_versions_its_owner_moved_to(self) -> None:
+        # Through the patchers an update runs, over each generated workflow
+        # with every versioned action moved forward the way Dependabot does.
+        newer = "b" * 40
+
+        def bump(workflow: str) -> str:
+            for action, (sha, label) in ACTION_PINS.items():
+                if label.startswith("v"):
+                    workflow = workflow.replace(f"{action}@{sha} # {label}", f"{action}@{newer} # v99.0.0")
+            return workflow
+
+        app = self.make_app()
+        bluebuild = self.make_bluebuild_app()
+        for source, patch_workflow in (
+            (CONTAINERFILE_TEMPLATE_DIR / ".github/workflows/build.yml", app.patch_container_workflow),
+            (CONTAINERFILE_TEMPLATE_DIR / ".github/workflows/build-disk.yml", app.patch_container_disk_workflow),
+            (BLUEBUILD_TEMPLATE_DIR / ".github/workflows/build.yml", bluebuild.patch_bluebuild_workflow),
+        ):
+            with self.subTest(source=source.parts[-4:]):
+                bumped = bump(patch_workflow(source.read_text()))
+                self.assertIn(f"@{newer} # v99.0.0", bumped)
+                self.assertEqual(patch_workflow(bumped), bumped)
+
+    def test_a_newer_action_still_gets_the_inputs_this_tool_owns(self) -> None:
+        # Keeping the owner's ref must not take the step out of the patchers
+        # that find it by action name: the Cosign floor, and the push guard.
+        newer = "b" * 40
+        installer = (
+            "jobs:\n"
+            "  build_push:\n"
+            "    steps:\n"
+            "      - name: Install Cosign\n"
+            f"        uses: sigstore/cosign-installer@{newer} # v99.0.0\n"
+            "        with:\n"
+            "          cosign-release: 'v2.6.3'\n"
+        )
+        patched = self.make_app().patch_container_workflow(installer)
+        self.assertIn(f"        uses: sigstore/cosign-installer@{newer} # v99.0.0\n", patched)
+        self.assertIn(f"          cosign-release: '{COSIGN_COMPATIBILITY_FLOOR}'\n", patched)
+
+        bluebuild = (
+            "jobs:\n"
+            "  bluebuild:\n"
+            "    steps:\n"
+            "      - name: Build Custom Image\n"
+            f"        uses: blue-build/github-action@{newer} # v99.0.0\n"
+            "        with:\n"
+            "          recipe: recipe.yml\n"
+        )
+        patched = self.make_bluebuild_app().patch_bluebuild_workflow(bluebuild)
+        self.assertIn(f"        uses: blue-build/github-action@{newer} # v99.0.0\n", patched)
+        self.assertIn("          push: ${{ github.event_name != 'pull_request'", patched)
+
     def test_ensure_workflow_job_env_entries_returns_unchanged_when_no_job_reads_the_variable(self) -> None:
         # Nothing tests env.FOO, so there is nothing an undefined FOO can break
         # and nothing to add. This is also the shape of a workflow whose owner
@@ -3759,9 +3875,9 @@ class BuilderTests(unittest.TestCase):
         # silent-unsigned outcome waiting to happen: the guard is false, the
         # steps are skipped, the run is green. Returning the text unchanged
         # here is what maintenance_notes.txt warns is hard to notice, so the
-        # update stops and says what to add by hand instead.
+        # update stops and says how to indent the job instead.
         workflow_text = "jobs:\n  build:\n      steps:\n        - if: env.FOO == 'true'\n          run: echo build\n"
-        with self.assertRaisesRegex(CommandError, r"'build' job reads env\.FOO.*Add 'FOO: bar'"):
+        with self.assertRaisesRegex(CommandError, r"'build' job reads env\.FOO.*by two spaces.*by four"):
             ensure_workflow_job_env_entries(workflow_text, [("FOO", "bar")])
 
     def test_ensure_workflow_job_env_entries_recognizes_quoted_job_ids(self) -> None:
@@ -3835,8 +3951,37 @@ class BuilderTests(unittest.TestCase):
                         run: echo build
             """
         )
-        with self.assertRaisesRegex(CommandError, r"env\.FOO on line 4, outside every job.*Add 'FOO: bar'"):
+        with self.assertRaisesRegex(CommandError, r"env\.FOO on line 4, outside every job.*by two spaces.*by four"):
             ensure_workflow_job_env_entries(workflow_text, [("FOO", "bar")])
+
+    def test_ensure_workflow_job_env_entries_says_how_to_indent_a_job_it_cannot_read(self) -> None:
+        # Both messages used to say to add the variable by hand and run the
+        # update again. The owner here already has it, in the right place, and
+        # following that advice printed the same message forever: what is in
+        # the way is the indentation.
+        for name_indent, key_indent in ((4, 8), (2, 6)):
+            with self.subTest(name_indent=name_indent, key_indent=key_indent):
+
+                def workflow(name_at: int, keys_at: int) -> str:
+                    return (
+                        "jobs:\n"
+                        f"{' ' * name_at}build:\n"
+                        f"{' ' * keys_at}env:\n"
+                        f"{' ' * keys_at}  FOO: bar\n"
+                        f"{' ' * keys_at}steps:\n"
+                        f"{' ' * keys_at}  - if: env.FOO == 'true'\n"
+                        f"{' ' * keys_at}    run: echo build\n"
+                    )
+
+                with self.assertRaises(CommandError) as caught:
+                    ensure_workflow_job_env_entries(workflow(name_indent, key_indent), [("FOO", "bar")])
+                message = str(caught.exception)
+                self.assertIn("its name is indented by two spaces", message)
+                self.assertIn("own keys, such as 'steps:', by four", message)
+                self.assertNotIn("by hand", message)
+                # Doing what it says gets the update through.
+                fixed = workflow(2, 4)
+                self.assertEqual(ensure_workflow_job_env_entries(fixed, [("FOO", "bar")]), fixed)
 
     def test_validate_config_rejects_unsupported_base_image(self) -> None:
         app = self.make_app()
@@ -17145,6 +17290,37 @@ class BuilderTests(unittest.TestCase):
         keys = self.action_input_keys(app.patch_bluebuild_action_inputs(template))
         self.assertEqual(sorted(keys), ["build_opts", "chunkah", "push", "recipe"])
 
+    def test_patch_bluebuild_action_inputs_replaces_inputs_with_quoted_keys(self) -> None:
+        # `"push":` is the push input to YAML. Matched by spelling it stayed
+        # beside the one written here, and GitHub runs nothing from a workflow
+        # with a duplicate key. The last case is what such an update left
+        # behind, which the next one has to repair.
+        app = self.make_bluebuild_app()
+        head = (
+            "jobs:\n"
+            "  bluebuild:\n"
+            "    steps:\n"
+            "      - name: Build Custom Image\n"
+            "        uses: blue-build/github-action@v1.13\n"
+            "        with:\n"
+        )
+        expected = app.patch_bluebuild_action_inputs(f"{head}          recipe: recipe.yml\n")
+        broken = expected + "          \"push\": 'true'\n"
+        for workflow_text in (
+            f"{head}          recipe: recipe.yml\n          \"push\": 'true'\n",
+            f"{head}          'build_opts': --verbose\n          recipe: recipe.yml\n          chunkah : 'false'\n",
+            f"{head}          \"rechunk\": 'true'\n          'build_chunked_oci': 'true'\n          recipe: recipe.yml\n",
+            broken,
+        ):
+            with self.subTest(workflow_text=workflow_text):
+                result = app.patch_bluebuild_action_inputs(workflow_text)
+                self.assertEqual(result, expected)
+                self.assertEqual(app.patch_bluebuild_action_inputs(result), result)
+        self.assertEqual(
+            list(parse_block_yaml(expected)["jobs"]["bluebuild"]["steps"][0]["with"]),
+            ["push", "build_opts", "chunkah", "recipe"],
+        )
+
     def test_patch_bluebuild_action_inputs_patch_step_returns_empty_list_unchanged(self) -> None:
         # patch_workflow_steps's flush_step never calls patch_step with an
         # empty block in practice, but patch_step still guards for it; capture
@@ -19756,6 +19932,32 @@ class BuilderTests(unittest.TestCase):
             app.patch_disk_artifact_names(workflow_text),
         )
 
+    def test_patch_disk_artifact_names_writes_at_the_indent_of_the_owners_inputs(self) -> None:
+        # `with:` entries four in from the key are valid YAML. A name written
+        # at two closed the mapping under them, and the whole disk workflow
+        # stopped parsing.
+        app = self.make_app()
+        workflow_text = (
+            "jobs:\n"
+            "  build:\n"
+            "    steps:\n"
+            "      - name: Upload\n"
+            "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1\n"
+            "        with:\n"
+            "            # both formats\n"
+            "            path: output\n"
+            "            overwrite: true\n"
+        )
+        result = app.patch_disk_artifact_names(workflow_text)
+        self.assertEqual(
+            result, workflow_text + "            name: ${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}\n"
+        )
+        self.assertEqual(
+            parse_block_yaml(result)["jobs"]["build"]["steps"][0]["with"],
+            {"path": "output", "overwrite": True, "name": "${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}"},
+        )
+        self.assertEqual(app.patch_disk_artifact_names(result), result)
+
     def test_patch_disk_artifact_names_leaves_a_step_with_no_inputs_alone(self) -> None:
         # No `with:` block to add an input to. Guessing where one should go is
         # exactly the silent-corruption failure the patchers here avoid.
@@ -19890,6 +20092,34 @@ class BuilderTests(unittest.TestCase):
         )
         self.assertIn("    runs-on: ubuntu-99.04\n", result)
         self.assertNotIn("ubuntu-99.04-arm", result)
+
+    def test_patch_disk_workflow_platform_reads_a_quoted_or_commented_runner_choice(self) -> None:
+        # The dispatch input goes whatever the runner line looks like, so a
+        # choice left standing reads an input that is never set and always
+        # picks the ARM runner for an x86_64 image.
+        app = self.make_app()
+        choice = "${{ inputs.platform == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}"
+        doubled = choice.replace("'", "''")
+        for value, runner in (
+            (f'"{choice}"', "ubuntu-24.04"),
+            (f"'{doubled}'", "ubuntu-24.04"),
+            (f"{choice} # x86 or ARM", "ubuntu-24.04 # x86 or ARM"),
+            (f'"{choice}"  # x86 or ARM', "ubuntu-24.04  # x86 or ARM"),
+        ):
+            with self.subTest(value=value):
+                result = app.patch_disk_workflow_platform(
+                    "on:\n"
+                    "  workflow_dispatch:\n"
+                    "    inputs:\n"
+                    "      platform:\n"
+                    "        type: choice\n"
+                    "jobs:\n"
+                    "  build:\n"
+                    f"    runs-on: {value}\n"
+                )
+                self.assertIn(f"    runs-on: {runner}\n", result)
+                self.assertNotIn("platform", result)
+                self.assertEqual(app.patch_disk_workflow_platform(result), result)
 
     def test_patch_disk_workflow_platform_drops_an_arm_only_step(self) -> None:
         app = self.make_app()
@@ -20050,6 +20280,198 @@ class BuilderTests(unittest.TestCase):
         once = app.patch_disk_builder_image(snapshot)
         self.assertNotEqual(once, snapshot)
         self.assertEqual(app.patch_disk_builder_image(once), once)
+
+    # What the disk workflow looks like around the builder step, with the parts
+    # an owner is likely to have edited left open.
+    DISK_BUILD_STEP = (
+        "      - name: Build disk images\n"
+        "        id: build\n"
+        "        uses: osbuild/bootc-image-builder-action@main\n"
+        "        with:\n"
+        "          types: ${{ matrix.disk-type }}\n"
+    )
+    # `|| true`: unloading a profile that is not loaded is an error, and an
+    # owner who already turned AppArmor off must not get a failing step.
+    UNLOAD_BWRAP_PROFILE = "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict || true\n"
+
+    @staticmethod
+    def disk_workflow_with(steps: str) -> str:
+        return (
+            "name: Build disk images\n"
+            "on:\n"
+            "  workflow_dispatch:\n"
+            "jobs:\n"
+            "  build:\n"
+            "    runs-on: ubuntu-26.04\n"
+            "    steps:\n"
+            "      - name: Checkout\n"
+            "        uses: actions/checkout@v7\n"
+            "\n"
+            f"{steps}"
+        )
+
+    @staticmethod
+    def workflow_step_names(workflow: str) -> list[str]:
+        return [
+            line.strip().removeprefix("- name: ")
+            for line in workflow.splitlines()
+            if line.startswith("      - name: ")
+        ]
+
+    def test_generated_disk_workflow_can_build_on_its_runner(self) -> None:
+        # Two things stopped every disk build of a Bluefin image. Ubuntu 26.04
+        # confines bwrap, which the builder runs its stages in, so its mounts
+        # were refused; and the builder was never told which root filesystem
+        # to use, which Bluefin leaves open and the Justfile already answers.
+        app = self.make_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp)
+            app.clone_container_template(repo_dir)
+            app.write_project_files(repo_dir, include_workflow=True)
+            workflow = (repo_dir / ".github/workflows/build-disk.yml").read_text()
+            justfile = (repo_dir / "Justfile").read_text()
+
+        names = self.workflow_step_names(workflow)
+        self.assertIn("Unload the bwrap AppArmor profile", names)
+        self.assertEqual(
+            names.index("Unload the bwrap AppArmor profile") + 1, names.index("Build disk images"), names
+        )
+        self.assertIn(self.UNLOAD_BWRAP_PROFILE, workflow)
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", workflow)
+        # The same filesystem as a local `just build-qcow2`.
+        self.assertIn('    args+="--rootfs=btrfs"\n', justfile)
+        self.assertEqual(app.patch_container_disk_workflow(workflow), workflow)
+
+    def test_patch_container_disk_workflow_repairs_an_older_repository(self) -> None:
+        # The steps as v0.9.x wrote them. The runner stays the owner's, and
+        # the added step is harmless on ubuntu-24.04.
+        app = self.make_app()
+        older = (
+            "jobs:\n"
+            "  build:\n"
+            "    runs-on: ${{ inputs.platform == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}\n"
+            "    steps:\n"
+            "      - name: Checkout\n"
+            "        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6\n"
+            "\n"
+            "      - name: Build disk images\n"
+            "        id: build\n"
+            "        uses: osbuild/bootc-image-builder-action@5fc2ef0c4689b43ba959a10e3dfed3a889810ba1 # main\n"
+            "        with:\n"
+            "          types: ${{ matrix.disk-type }}\n"
+            "          additional-args: --use-librepo=True\n"
+        )
+        result = app.patch_container_disk_workflow(older)
+        self.assertIn("    runs-on: ubuntu-24.04\n", result)
+        self.assertEqual(
+            self.workflow_step_names(result),
+            ["Checkout", "Unload the bwrap AppArmor profile", "Build disk images"],
+        )
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", result)
+        self.assertEqual(app.patch_container_disk_workflow(result), result)
+
+    def test_patch_container_disk_workflow_keeps_the_root_filesystem_an_owner_chose(self) -> None:
+        # The action has a `rootfs:` input of its own and passes
+        # additional-args after it, so a second flag would win over it.
+        app = self.make_app()
+        for owner_lines in (
+            "          additional-args: --use-librepo=True --rootfs=ext4\n",
+            "          additional-args: --rootfs xfs\n",
+            "          rootfs: ext4\n          additional-args: --use-librepo=True\n",
+            "          additional-args: --use-librepo=True\n          rootfs: ext4\n",
+            "          additional-args: >-\n            --use-librepo=True\n            --rootfs=ext4\n",
+        ):
+            with self.subTest(owner_lines=owner_lines):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + owner_lines)
+                )
+                self.assertIn("Unload the bwrap AppArmor profile", self.workflow_step_names(result))
+                self.assertTrue(result.endswith(owner_lines), result)
+
+    def test_patch_container_disk_workflow_adds_the_root_filesystem_in_the_line_it_finds(self) -> None:
+        app = self.make_app()
+        for before, after in (
+            (
+                'additional-args: "--use-librepo=True"',
+                'additional-args: "--use-librepo=True --rootfs=btrfs"',
+            ),
+            (
+                "'additional-args': '--use-librepo=True'  # faster",
+                "'additional-args': '--use-librepo=True --rootfs=btrfs'  # faster",
+            ),
+            (
+                "additional-args: --use-librepo=True --verbose # faster",
+                "additional-args: --use-librepo=True --verbose --rootfs=btrfs # faster",
+            ),
+            (
+                "# The rootfs is up to the image.\n          additional-args: --use-librepo=True",
+                "# The rootfs is up to the image.\n          additional-args: --use-librepo=True --rootfs=btrfs",
+            ),
+        ):
+            with self.subTest(before=before):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + f"          {before}\n")
+                )
+                self.assertIn(f"          {after}\n", result)
+
+    def test_patch_container_disk_workflow_adds_no_arguments_line(self) -> None:
+        # An owner who removed the line, or replaced it with an expression or
+        # a block, chose the builder's arguments. The runner still needs the
+        # profile out of the way.
+        app = self.make_app()
+        for owner_lines in (
+            "",
+            "          additional-args: ${{ vars.BIB_ARGS }}\n",
+            "          additional-args: >-\n            --use-librepo=True\n",
+        ):
+            with self.subTest(owner_lines=owner_lines):
+                result = app.patch_container_disk_workflow(
+                    self.disk_workflow_with(self.DISK_BUILD_STEP + owner_lines)
+                )
+                self.assertIn("Unload the bwrap AppArmor profile", self.workflow_step_names(result))
+                self.assertTrue(result.endswith("          types: ${{ matrix.disk-type }}\n" + owner_lines), result)
+                self.assertNotIn("--rootfs", result)
+
+    def test_patch_container_disk_workflow_keeps_an_owners_own_apparmor_step(self) -> None:
+        app = self.make_app()
+        workflow_text = self.disk_workflow_with(
+            "      - name: My AppArmor fix\n"
+            "        run: sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict\n"
+            "\n" + self.DISK_BUILD_STEP + "          additional-args: --use-librepo=True\n"
+        )
+        result = app.patch_container_disk_workflow(workflow_text)
+        self.assertEqual(
+            self.workflow_step_names(result), ["Checkout", "My AppArmor fix", "Build disk images"]
+        )
+        self.assertIn("          additional-args: --use-librepo=True --rootfs=btrfs\n", result)
+
+    def test_patch_container_disk_workflow_keeps_a_comment_on_the_builder_step(self) -> None:
+        # The step walk hands a comment above a step to the step before it, so
+        # a step written in between would take over the owner's comment.
+        app = self.make_app()
+        comment = "      # Our installer needs a bigger root.\n      # See the wiki.\n      # Ask before changing it.\n"
+        result = app.patch_container_disk_workflow(self.disk_workflow_with(comment + self.DISK_BUILD_STEP))
+        self.assertIn(
+            f"          fi\n\n{comment}      - name: Build disk images\n",
+            result,
+        )
+        # A comment inside the step before stays there.
+        inner = "      - name: Free space\n        run: df -h\n        # Enough for both formats.\n"
+        result = app.patch_container_disk_workflow(self.disk_workflow_with(inner + self.DISK_BUILD_STEP))
+        self.assertIn(f"{inner}      - name: Unload the bwrap AppArmor profile\n", result)
+
+    def test_patch_container_disk_workflow_adds_nothing_without_the_builder_action(self) -> None:
+        # Another action, and the builder's name inside a script, are not the
+        # step this repairs.
+        app = self.make_app()
+        for step in (
+            "      - name: Build\n        uses: example/other-builder@v1\n        with:\n          additional-args: --fast\n",
+            "      - name: Notes\n        run: |\n          echo osbuild/bootc-image-builder-action@main\n",
+        ):
+            with self.subTest(step=step):
+                result = app.patch_container_disk_workflow(self.disk_workflow_with(step))
+                self.assertNotIn("bwrap", result)
+                self.assertTrue(result.endswith(step), result)
 
     def test_generated_justfile_spawn_vm_dispatches_by_disk_type(self) -> None:
         # `just spawn-vm 1 qcow2` forwarded its own arguments to build-vm,

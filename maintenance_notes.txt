@@ -586,6 +586,32 @@ repositories would require an explicit, targeted patcher; do not turn a future
 snapshot refresh into an automatic runner migration that overwrites a user's
 custom runner choice.
 
+Disk Builds on Ubuntu 26.04
+---------------------------
+Ubuntu 26.04 loads an AppArmor profile, `bwrap-userns-restrict`, that attaches
+to /usr/bin/bwrap by path. It applies inside a privileged container too, and it
+takes away the right to mount. bootc-image-builder runs its stages under bwrap,
+so on `ubuntu-26.04` every disk build stopped with "mount:
+/run/osbuild/tree/dev: permission denied". The same workflow passes on
+`ubuntu-24.04`, where the profile is not in force. Image builds are not affected.
+
+patch_disk_builder_step() writes a step in front of the builder step that
+unloads the profile for that one job; GitHub throws the runner away afterwards.
+A workflow that already names `bwrap-userns-restrict` gets no second one. Moving
+the disk workflow back to `ubuntu-24.04` was not chosen, because the label comes
+from the upstream snapshot and that runner goes away in time.
+
+The step can go once upstream's build-disk.yml, on its own runner, builds
+without it: when bootc-image-builder or its successor (upstream points to
+osbuild/image-builder-action) no longer needs it, or Ubuntu changes the
+profile. Check with a real run of the disk workflow, both formats; nothing in
+CI here builds a disk image.
+
+The same patcher adds `--rootfs=btrfs` to the builder's `additional-args` when
+the step names no root filesystem. Bazzite and Aurora set a default in
+/usr/lib/bootc/install; Bluefin does not, and the builder refuses to guess. The
+bundled Justfile passes the same value for a local build, so keep the two equal.
+
 Disk Workflow Architecture: Restricted, Not Chosen
 --------------------------------------------------
 The bundled disk workflow offers an arm64 dispatch option and picks a native
@@ -617,6 +643,20 @@ a workflow with an expression nothing can resolve.
 Offering ARM again is not a runner label away. It needs the image workflow to
 build and publish the ARM variant first; only then is the disk side worth
 changing back.
+
+An Update Keeps a Newer Action Version
+--------------------------------------
+Generated repositories ship .github/dependabot.yml, so an owner can merge an
+action release this tool does not pin yet. pin_action_uses_line() keeps such a
+line (uses_ref_is_newer()) and rewrites every other ref of a known action to the
+pin, as before. The version comes from the comment after a full SHA, or from a
+tag ref, and only the parts both versions have are compared, which is also how
+the weekly freshness audit reads a label.
+
+Known limits. A pin labelled `v7` cannot tell v7.1.0 from v7.0.0, so v7.1.0 goes
+back to the pin; label a pin with its full version to keep minor releases. The
+comment is trusted, not checked against GitHub: the tool patches text and does
+not look up commits. A newer tag ref (`@v8`) stays a tag.
 
 remove-unwanted-software Pin Tracks a Branch, Not a Tag
 -------------------------------------------------------
