@@ -308,14 +308,21 @@ uses, so the two cannot disagree about what counts as a genuine image.
 ### Distrobox
 
 [Distrobox](https://distrobox.it/) integrates the container with your host: it
-shares your home directory, so your host `gh` login is reused directly, and host
-system access, so the system scan can read the host's `rpm-ostree` state — no
-wrapper or manual mounts needed:
+shares your home directory, so your host `gh` login is reused directly. Create
+the box once, then start the tool with the last two commands:
 
 ```bash
 distrobox create --name aib --pull --image ghcr.io/danathar/atomic-image-builder:latest
-distrobox enter aib -- aib-tool
+rpm-ostree status --json > ~/.cache/aib-status.json
+distrobox enter aib -- env AIB_RPM_OSTREE_STATUS_FILE="$HOME/.cache/aib-status.json" aib-tool
 ```
+
+What Distrobox does not share is the host's system D-Bus, and without it
+`rpm-ostree` inside the box cannot read your host's state. So the second command
+saves that state on the host, and the third tells the tool which file to scan.
+Run both every time: the file is a snapshot, and an old one describes your
+system as it was then. A plain `distrobox enter aib -- aib-tool` starts the tool
+too, but the scan cannot run and you have to pick the base image by hand.
 
 `distrobox create --pull` fetches the image at creation time, but `distrobox
 enter` never re-pulls afterwards — unlike `podman run --pull=newer`, there is no
@@ -334,7 +341,7 @@ you installed inside the box, not your own files or your `gh` login.
 | Feature                                                          | Containerized (`podman run` or distrobox)                                                                                                                                                                                  |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Create/update image repos, view build status, rotate signing key | Full fidelity                                                                                                                                                                                                              |
-| Create Image From This System (the scan)                         | Works via the `aib` wrapper or distrobox; unavailable with a bare `podman run` (no host state)                                                                                                                             |
+| Create Image From This System (the scan)                         | Works via the `aib` wrapper; a distrobox needs an [extra step](#distrobox); unavailable with a bare `podman run` (no host state)                                                                                           |
 | Package search and exact-name checks                             | Work, but the image ships with no DNF metadata, so the first search or exact-name entry offers to download it. The `aib` wrapper keeps that download in a named volume; with a bare `podman run --rm` it repeats every run |
 | Local Podman test build                                          | Not available — the option reports this and does nothing; see below                                                                                                                                                        |
 

@@ -345,7 +345,7 @@
 
 [docs/using.md]
 ## Creating an image
-  prose: narrative: walks a user through the wizard
+  joined: tests/test_atomic_image_builder.py
 ## Make the package readable before you switch
   joined: tests/test_using_doc.py
 ## What else to expect
