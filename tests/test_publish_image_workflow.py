@@ -137,6 +137,52 @@ def run_meta_step(
     return proc, outputs, short_sha
 
 
+class ReleaseTagTests(unittest.TestCase):
+    """A build of a tag goes ahead only when the tag names the commit's VERSION."""
+
+    def run_the_steps_before_the_build(self, ref: str) -> subprocess.CompletedProcess:
+        """Run each `run:` step above the build in order, up to a failing one."""
+        above, found, _ = PUBLISH_WORKFLOW.read_text().partition("      - name: Build image\n")
+        self.assertTrue(found, "publish-image.yml no longer has a 'Build image' step")
+        names = re.findall(r"^      - name: (.+)\n(?:        id: .+\n)?        run: \|$", above, re.MULTILINE)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "atomic_image_builder.py").write_bytes((ROOT / "atomic_image_builder.py").read_bytes())
+            _git(Path(tmp), "init", "-q", "-b", "main")
+            _git(Path(tmp), "commit", "-q", "--allow-empty", "-m", "initial")
+            env = {
+                **os.environ,
+                "GITHUB_REF": ref,
+                "GITHUB_REPOSITORY_OWNER": "Danathar",
+                "GITHUB_OUTPUT": str(Path(tmp) / "github_output"),
+            }
+            for name in names:
+                script = step_run_body(PUBLISH_WORKFLOW, name)
+                proc = subprocess.run(["bash", "-c", script], env=env, cwd=tmp, capture_output=True, text=True)
+                if proc.returncode:
+                    break
+        return proc
+
+    def test_a_tag_that_does_not_name_this_version_builds_nothing(self) -> None:
+        # The image's version tag is read from the script, not from the git
+        # tag. A release tagged before the bump would push its build over the
+        # previous release's `:X.Y.Z`.
+        _, outputs, _ = run_meta_step()
+        version = outputs["version"]
+        for tag in ("v0.0.1", f"v{version}-rc1"):
+            with self.subTest(tag=tag):
+                proc = self.run_the_steps_before_the_build(f"refs/tags/{tag}")
+                self.assertNotEqual(proc.returncode, 0, f"a build of {tag} would be published as :{version}")
+                self.assertIn(f"::error::The tag {tag} does not name", proc.stdout)
+                self.assertIn(version, proc.stdout)
+
+    def test_a_matching_tag_and_any_branch_go_on_to_the_build(self) -> None:
+        _, outputs, _ = run_meta_step()
+        for ref in (f"refs/tags/v{outputs['version']}", "refs/heads/main", "refs/heads/some-branch"):
+            with self.subTest(ref=ref):
+                proc = self.run_the_steps_before_the_build(ref)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+
 class MetaStepTests(unittest.TestCase):
     """The step that decides the image's tags."""
 

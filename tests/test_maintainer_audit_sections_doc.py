@@ -210,6 +210,15 @@ class FormulaSectionTests(unittest.TestCase):
         self.assertIn("homebrew_formula.py --check", step["run"])
         self.assertTrue(step["run"].rstrip().endswith("|| true"), step["run"])
 
+    def test_the_section_looks_for_the_release_before_the_repair(self) -> None:
+        # The check compares the formula with VERSION and never asks whether
+        # the release exists, so it prints the same finding between a merged
+        # bump and its release, when there is no tag to dispatch.
+        look = self.section.find(f"\ngh release view v{self.version}\n")
+        repair = self.section.find("\ngh workflow run ")
+        self.assertNotEqual(look, -1, "the section does not say to check that the release exists")
+        self.assertLess(look, repair)
+
     def test_the_repair_dispatches_the_tag_the_finding_wants(self) -> None:
         command = re.search(
             r"^gh workflow run (\S+) -f (\w+)=(\S+)$", self.section, re.M
