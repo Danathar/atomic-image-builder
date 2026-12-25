@@ -49,6 +49,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # The version tag below is read from the script, not from the git tag. A
+      # release tagged before the version bump would push its build over the
+      # previous release's `:X.Y.Z`, so stop before anything is built.
+      - name: Check that a release tag names this version
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 ./atomic_image_builder.py --version | awk '{print $2}')"
+          if [[ "${GITHUB_REF}" == refs/tags/* && "${GITHUB_REF}" != "refs/tags/v${VERSION}" ]]; then
+            echo "::error::The tag ${GITHUB_REF#refs/tags/} does not name this commit's VERSION, ${VERSION}. Nothing was built. See 'Order matters' in maintainer_docs/MAINTAINER.md."
+            exit 1
+          fi
+
       - name: Determine version, short SHA, and lowercased owner
         id: meta
         run: |
