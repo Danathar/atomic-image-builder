@@ -12774,6 +12774,32 @@ class BuilderTests(unittest.TestCase):
         with self.assertRaisesRegex(CommandError, "fatal: bad � path"):
             atomic_image_builder.run([sys.executable, "-c", emit])
 
+    def test_gh_output_stays_plain_when_the_user_forces_colour(self) -> None:
+        # Real gh colours --json output even into a pipe when either variable
+        # is set, and json.loads() stops at the first escape code. The stand-ins
+        # do what gh and "gum spin" do, so this covers both ways to run gh.
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, script in {
+                "gh": 'if [ -n "$CLICOLOR_FORCE$GH_FORCE_TTY" ]; then printf "\\033[1;37m{}\\033[m"; else printf "{}$KEPT"; fi',
+                "gum": 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"',
+            }.items():
+                program = Path(tmp) / name
+                program.write_text(f"#!/bin/sh\n{script}\n")
+                program.chmod(0o755)
+            path = f"{tmp}:{os.environ['PATH']}"
+            for variable in ("CLICOLOR_FORCE", "GH_FORCE_TTY"):
+                with self.subTest(variable), patch.dict(os.environ, {"PATH": path, variable: "1"}):
+                    self.assertEqual(atomic_image_builder.run(["gh", "api", "user"]).stdout, "{}")
+                    self.assertEqual(Gum().spinner_capture("Loading...", ["gh", "repo", "list"]), "{}")
+                    # An environment the caller passes keeps its other values.
+                    env = {**os.environ, "KEPT": " kept"}
+                    self.assertEqual(atomic_image_builder.run(["gh", "api", "user"], env=env).stdout, "{} kept")
+
+    def test_run_leaves_the_users_colour_settings_to_other_commands(self) -> None:
+        with patch.dict(os.environ, {"CLICOLOR_FORCE": "1"}):
+            proc = atomic_image_builder.run(["sh", "-c", "printf %s $CLICOLOR_FORCE"])
+        self.assertEqual(proc.stdout, "1")
+
     def test_spinner_result_replaces_undecodable_output_instead_of_raising(self) -> None:
         # The spinner path reads the command's output back from temp files,
         # so it needs the same guarantee as run() (#512): a podman build log
@@ -15760,6 +15786,15 @@ class BuilderTests(unittest.TestCase):
         libyaml_document = parse_with_libyaml(recipe)
         if libyaml_document is not None:
             self.assertEqual(libyaml_document["description"], "My 🚀 Ünïcødé 图像")
+
+    def test_generate_recipe_drops_description_characters_that_break_the_image_label(self) -> None:
+        # The recipe is valid YAML with these characters in it. BlueBuild then
+        # writes the description, unescaped, into `LABEL <name>="<text>"` in
+        # the Containerfile it builds from, where a double quote ends the
+        # value, a backslash escapes and a dollar sign expands a variable.
+        app = self.make_bluebuild_app()
+        app.config.image_desc = 'My "really nice" 14" desktop, `$5` C:\\'
+        self.assertEqual(self.recipe_document(app)["description"], "My really nice 14 desktop, 5 C:")
 
     def test_generate_recipe_escapes_a_control_character_in_the_description(self) -> None:
         # The other side of the #360 fix: writing non-ASCII raw must stop at
