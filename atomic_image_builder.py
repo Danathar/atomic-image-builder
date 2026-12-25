@@ -6235,15 +6235,13 @@ class App:
         # switch in one session, without rebooting in between -- and by now the
         # build has taken the better part of an hour. This is the moment they
         # are standing there ready to do it, so say it again here.
-        latest_succeeded = any(
-            isinstance(item, dict) and item.get("conclusion") == "success" for item in runs
-        )
+        image_built = self.image_build_succeeded(owner, repo)
         # A green build is not a switchable image. The package it published is
         # private by default, and this probe is the same anonymous pull a host
         # with no credentials would make -- so it answers the question that
         # actually decides whether the command below works. It clears itself:
         # once the package is public the check passes and this stops appearing.
-        if latest_succeeded and not ghcr_package_exists(owner, repo, timeout=GHCR_ADVISORY_TIMEOUT):
+        if image_built and not ghcr_package_exists(owner, repo, timeout=GHCR_ADVISORY_TIMEOUT):
             print()
             self.menu_section(
                 "This Image Is Not Readable Yet",
@@ -6252,7 +6250,7 @@ class App:
                 f"Make it public: {ghcr_package_page_url(owner, repo)} -> Package settings -> Change visibility",
                 f"Or give the machine GHCR pull credentials for root instead: {BOOTC_REGISTRY_DOCS_URL}",
             )
-        if latest_succeeded and self.repo_carried_scan_customizations(owner, repo):
+        if image_built and self.repo_carried_scan_customizations(owner, repo):
             signing_enabled = self.repo_signing_enabled(owner, repo)
             image_ref = f"ghcr.io/{owner.lower()}/{repo.lower()}:latest"
             print()
@@ -6275,6 +6273,29 @@ class App:
                 "  systemctl reboot",
             )
         self.gum.enter_to_continue("Press Enter to return to the main menu...")
+
+    def image_build_succeeded(self, owner: str, repo: str) -> bool:
+        # Only build.yml publishes the image, and never for a pull request.
+        # Every generated repo also ships a dependabot.yml, and GitHub's own
+        # "Dependabot Updates" run goes green about a minute after the first
+        # push -- long before there is an image to switch to.
+        proc = run(
+            [
+                "gh", "run", "list", "-R", f"{owner}/{repo}", "--workflow", "build.yml",
+                "--status", "success", "--limit", "20", "--json", "conclusion,event",
+            ],
+            check=False,
+        )
+        if proc.returncode != 0:
+            return False
+        try:
+            runs = json.loads(proc.stdout or "[]")
+        except json.JSONDecodeError:
+            return False
+        return isinstance(runs, list) and any(
+            isinstance(item, dict) and item.get("conclusion") == "success" and item.get("event") != "pull_request"
+            for item in runs
+        )
 
     def load_repo_config(self, repo_dir: Path) -> None:
         # Prefer the canonical JSON state file whenever possible. That is what
