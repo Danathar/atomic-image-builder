@@ -15906,6 +15906,15 @@ class BuilderTests(unittest.TestCase):
         if libyaml_document is not None:
             self.assertEqual(libyaml_document["description"], "My 🚀 Ünïcødé 图像")
 
+    def test_generate_recipe_drops_description_characters_that_break_the_image_label(self) -> None:
+        # The recipe is valid YAML with these characters in it. BlueBuild then
+        # writes the description, unescaped, into `LABEL <name>="<text>"` in
+        # the Containerfile it builds from, where a double quote ends the
+        # value, a backslash escapes and a dollar sign expands a variable.
+        app = self.make_bluebuild_app()
+        app.config.image_desc = 'My "really nice" 14" desktop, `$5` C:\\'
+        self.assertEqual(self.recipe_document(app)["description"], "My really nice 14 desktop, 5 C:")
+
     def test_generate_recipe_escapes_a_control_character_in_the_description(self) -> None:
         # The other side of the #360 fix: writing non-ASCII raw must stop at
         # what YAML forbids in a stream. A C1 control such as U+0080 -- a
