@@ -3445,6 +3445,122 @@ class BuilderTests(unittest.TestCase):
                 f"        uses: example/action@{held} # v1",
             )
 
+    # Pins with a full label and a major-only one, as ACTION_PINS holds both.
+    VERSIONED_PINS = {"example/action": ("a" * 40, "v4.1.3"), "example/major": ("a" * 40, "v7")}
+
+    def test_pin_action_uses_line_keeps_a_newer_version(self) -> None:
+        # Generated repositories ship a Dependabot config for their actions. A
+        # bump the owner merged from it was put back to this tool's older pin
+        # on the next update, and Dependabot then opened the same bump again.
+        theirs = "b" * 40
+        with patch.dict(atomic_image_builder.ACTION_PINS, self.VERSIONED_PINS):
+            for line in (
+                f"        uses: example/action@{theirs} # v4.1.4",
+                # Compared as numbers: "4.1.10" sorts before "4.1.3" as text.
+                f"        uses: example/action@{theirs} # v4.1.10",
+                f"        uses: example/action@{theirs} # v4.2",
+                f"        uses: example/action@{theirs} # v5",
+                f"      - uses: 'example/action@{theirs}' #v5.0.0 (reviewed)",
+                "        uses: example/action@v4.2.0",
+                "        uses: example/action@v5",
+                f"        uses: example/major@{theirs} # v8.0.0",
+            ):
+                with self.subTest(line=line):
+                    self.assertEqual(pin_action_uses_line(line), line)
+
+    def test_pin_action_uses_line_still_replaces_what_is_not_newer(self) -> None:
+        # Only the parts both versions have are compared, so v7.0.0 is not
+        # newer than v7. A ref that names no version is pinned as before.
+        theirs = "b" * 40
+        with patch.dict(atomic_image_builder.ACTION_PINS, self.VERSIONED_PINS):
+            for action, ref in (
+                ("example/action", f"{theirs} # v4.1.2"),
+                ("example/action", f"{theirs} # v4.1.3"),
+                ("example/action", f"{theirs} # v4"),
+                ("example/action", f"{theirs} # v3.9.9"),
+                ("example/action", theirs),
+                ("example/action", f"{theirs} # newest, see v9"),
+                ("example/action", f"{theirs} # v5-beta"),
+                ("example/action", "v4"),
+                ("example/action", "main # v9"),
+                ("example/major", f"{theirs} # v7.0.0"),
+                ("example/major", f"{theirs} # v6.9"),
+            ):
+                with self.subTest(action=action, ref=ref):
+                    sha, label = self.VERSIONED_PINS[action]
+                    self.assertEqual(
+                        pin_action_uses_line(f"        uses: {action}@{ref}"),
+                        f"        uses: {action}@{sha} # {label}",
+                    )
+
+    def test_pin_action_uses_line_replaces_a_version_when_the_pin_names_a_branch(self) -> None:
+        # A pin labelled with a branch has no version to compare, so the pin
+        # wins, also when the ref table labels the same commit with one.
+        sha = "a" * 40
+        with (
+            patch.dict(atomic_image_builder.ACTION_PINS, {"example/action": (sha, "master")}),
+            patch.dict(atomic_image_builder.ACTION_REF_PINS, {f"example/action@{sha}": (sha, "v8")}),
+        ):
+            for ref in (f"{sha} # v9", "v9"):
+                with self.subTest(ref=ref):
+                    self.assertEqual(
+                        pin_action_uses_line(f"        uses: example/action@{ref}"),
+                        f"        uses: example/action@{sha} # master",
+                    )
+
+    def test_updating_a_repository_keeps_the_action_versions_its_owner_moved_to(self) -> None:
+        # Through the patchers an update runs, over each generated workflow
+        # with every versioned action moved forward the way Dependabot does.
+        newer = "b" * 40
+
+        def bump(workflow: str) -> str:
+            for action, (sha, label) in ACTION_PINS.items():
+                if label.startswith("v"):
+                    workflow = workflow.replace(f"{action}@{sha} # {label}", f"{action}@{newer} # v99.0.0")
+            return workflow
+
+        app = self.make_app()
+        bluebuild = self.make_bluebuild_app()
+        for source, patch_workflow in (
+            (CONTAINERFILE_TEMPLATE_DIR / ".github/workflows/build.yml", app.patch_container_workflow),
+            (CONTAINERFILE_TEMPLATE_DIR / ".github/workflows/build-disk.yml", app.patch_container_disk_workflow),
+            (BLUEBUILD_TEMPLATE_DIR / ".github/workflows/build.yml", bluebuild.patch_bluebuild_workflow),
+        ):
+            with self.subTest(source=source.parts[-4:]):
+                bumped = bump(patch_workflow(source.read_text()))
+                self.assertIn(f"@{newer} # v99.0.0", bumped)
+                self.assertEqual(patch_workflow(bumped), bumped)
+
+    def test_a_newer_action_still_gets_the_inputs_this_tool_owns(self) -> None:
+        # Keeping the owner's ref must not take the step out of the patchers
+        # that find it by action name: the Cosign floor, and the push guard.
+        newer = "b" * 40
+        installer = (
+            "jobs:\n"
+            "  build_push:\n"
+            "    steps:\n"
+            "      - name: Install Cosign\n"
+            f"        uses: sigstore/cosign-installer@{newer} # v99.0.0\n"
+            "        with:\n"
+            "          cosign-release: 'v2.6.3'\n"
+        )
+        patched = self.make_app().patch_container_workflow(installer)
+        self.assertIn(f"        uses: sigstore/cosign-installer@{newer} # v99.0.0\n", patched)
+        self.assertIn(f"          cosign-release: '{COSIGN_COMPATIBILITY_FLOOR}'\n", patched)
+
+        bluebuild = (
+            "jobs:\n"
+            "  bluebuild:\n"
+            "    steps:\n"
+            "      - name: Build Custom Image\n"
+            f"        uses: blue-build/github-action@{newer} # v99.0.0\n"
+            "        with:\n"
+            "          recipe: recipe.yml\n"
+        )
+        patched = self.make_bluebuild_app().patch_bluebuild_workflow(bluebuild)
+        self.assertIn(f"        uses: blue-build/github-action@{newer} # v99.0.0\n", patched)
+        self.assertIn("          push: ${{ github.event_name != 'pull_request'", patched)
+
     def test_ensure_workflow_job_env_entries_returns_unchanged_when_no_job_reads_the_variable(self) -> None:
         # Nothing tests env.FOO, so there is nothing an undefined FOO can break
         # and nothing to add. This is also the shape of a workflow whose owner
