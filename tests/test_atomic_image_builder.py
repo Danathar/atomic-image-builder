@@ -5925,6 +5925,38 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(any("not found: typoone, typotwo" in message for message in errors), errors)
         self.assertFalse(any("uupd" in message for message in errors), errors)
 
+    def check_unlisted_removal(self, *, in_container: bool) -> tuple[App, list[str]]:
+        """Type `uupd` as a removal where neither rpm nor the repositories list it."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.spinner_result = lambda _title, command, *, cwd=None: subprocess.CompletedProcess(list(command), 0, "", "")
+        app.gum = stub
+        rpm = subprocess.CompletedProcess(["rpm"], 1, "package uupd is not installed\n", "")
+        with (
+            patch.dict("os.environ", {"AIB_DISABLE_LOCAL_BUILD": "1"} if in_container else {}),
+            patch("atomic_image_builder.command_exists", return_value=True),
+            patch("atomic_image_builder.run", return_value=rpm),
+        ):
+            kept = app.filter_available_manual_removed_packages(["uupd"])
+        return app, kept
+
+    def test_manual_removal_entry_in_the_container_keeps_a_name_it_cannot_check(self) -> None:
+        # In the published container rpm reads the container's own packages.
+        # uupd is on every Universal Blue host and in no Fedora repository, so
+        # it was refused as "not installed here" to a user who has it (#371
+        # fixed the same refusal for installs outside the container).
+        app, kept = self.check_unlisted_removal(in_container=True)
+        self.assertEqual(kept, ["uupd"])
+        self.assertFalse(app.last_manual_removed_package_check_had_missing)
+        self.assertEqual([message for level, message in app.gum.messages if level == "error"], [])
+        warnings = [message for level, message in app.gum.messages if level == "warn"]
+        self.assertEqual(warnings, ["Could not fully check some package removals on this system."])
+
+    def test_manual_removal_entry_on_the_host_still_refuses_an_unknown_name(self) -> None:
+        app, kept = self.check_unlisted_removal(in_container=False)
+        self.assertEqual(kept, [])
+        self.assertTrue(app.last_manual_removed_package_check_had_missing)
+
     def test_filter_modes_ask_the_lookup_for_their_own_build_step(self) -> None:
         app = self.make_app()
         app.gum = GumStub()

@@ -346,7 +346,8 @@ Local Build Disable: AIB_DISABLE_LOCAL_BUILD
 When AIB_DISABLE_LOCAL_BUILD is set (to any non-empty value), the "Test build
 locally (podman)" option in test_build_locally() short-circuits with a clean
 "not available in this environment" message instead of rendering the project
-and invoking podman.
+and invoking podman.  lookup_removable_host_packages() reads it as well, to know
+that rpm shows the container's packages and not the host's.
 
 The container image (Containerfile) sets this. Inside the image, podman is
 present only as a transitive dependency of rpm-ostree (rpm-ostree -> bootc ->
@@ -773,6 +774,11 @@ host may have overridden the package away already, or be running a
 different base than the one being built, and the repo answer for those is
 the one the screen always gave. Nothing that was accepted before is rejected
 now.
+
+In the published container (AIB_DISABLE_LOCAL_BUILD is set) rpm reads the
+container's own database, so uupd was refused there after #371 as well. A name
+neither lookup finds is kept as "could not check" there instead: build.sh skips
+a removal that is not installed, so a typo costs nothing.
 
 Two details of the rpm call are load-bearing. It is `rpm -q`, not `dnf5
 repoquery --installed`: the dnf5 form opens /var/lib/dnf/system-repo.lock
