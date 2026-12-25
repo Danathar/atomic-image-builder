@@ -5100,6 +5100,30 @@ class App:
             self.gum.enter_to_continue(return_hint)
             return
 
+        # The clone is as old as this menu. A pull request merged since then
+        # makes GitHub refuse the push below, and by that time the secrets are
+        # replaced. Catch up while nothing has changed yet. The rebase also
+        # carries along the commit an earlier refused push left here.
+        #
+        # Not when another session saved its settings: self.config still holds
+        # the old ones, and "Save and push changes" would write them back over
+        # the new. GitHub refuses that push only while this clone is behind.
+        try:
+            self.configure_temp_repo_git_identity(repo_dir)
+            run(["git", "fetch", "origin", "HEAD"], cwd=repo_dir)
+            changed = run(["git", "diff", "--name-only", "HEAD...FETCH_HEAD", "--", STATE_FILE], cwd=repo_dir)
+            if changed.stdout.strip() == STATE_FILE:
+                raise CommandError("someone saved new settings to the repo after this menu opened.")
+            run(["git", "rebase", "--autostash", "FETCH_HEAD"], cwd=repo_dir)
+        except CommandError as exc:
+            run(["git", "rebase", "--abort"], cwd=repo_dir, check=False)
+            self.gum.error(
+                f"The signing key was not changed. This copy of {owner}/{repo} could not catch up with GitHub: {exc}"
+            )
+            self.gum.hint("Go back to the main menu, open 'Update Existing Image' again, and rotate the key from there.")
+            self.gum.enter_to_continue(return_hint)
+            return
+
         bluebuild_signing = self.config.method == "bluebuild"
         try:
             pub_text = self.generate_and_upload_signing_key(
@@ -5125,23 +5149,27 @@ class App:
                 )
             self.gum.enter_to_continue(return_hint)
             return
+        out_of_sync_note = (
+            "Rotation is half-complete: GitHub secrets and the repo's cosign.pub are out of sync. "
+            "Re-run 'Rotate signing key (cosign)' before pushing new commits."
+        )
         try:
             managed_path(repo_dir, "cosign.pub").write_text(pub_text)
-            self.configure_temp_repo_git_identity(repo_dir)
             run(["git", "add", "cosign.pub"], cwd=repo_dir)
             run(["git", "commit", "-m", "Rotate cosign signing key"], cwd=repo_dir)
             commit_sha = run(["git", "rev-parse", "--short", "HEAD"], cwd=repo_dir).stdout.strip()
             run(["git", "push", "origin", "HEAD"], cwd=repo_dir, capture=False)
+        except KeyboardInterrupt:
+            # Ctrl+C quits the tool, so this is the last chance to say it.
+            self.gum.warn(out_of_sync_note)
+            raise
         except (CommandError, OSError) as exc:
             # GitHub already has the new secrets. Surface the split state so the
             # user knows to re-run rotation instead of trusting a silent failure.
             self.gum.error(
                 f"Uploaded new signing secrets to GitHub but could not write, commit, or push cosign.pub: {exc}"
             )
-            self.gum.warn(
-                "Rotation is half-complete — GitHub secrets and the repo's cosign.pub are out of sync. "
-                "Re-run 'Rotate signing key (cosign)' before pushing new commits."
-            )
+            self.gum.warn(out_of_sync_note)
             self.gum.enter_to_continue(return_hint)
             return
         self.gum.success(f"Rotated cosign signing key in commit {commit_sha}. GitHub secrets were updated.")
@@ -6608,6 +6636,26 @@ class App:
             "so images will be signed with a key the repo's cosign.pub cannot verify. "
             "Use 'Rotate signing key (cosign)' from the update menu before the next build."
         )
+        try:
+            self.push_signed_update(owner, repo, repo_dir, default_branch, diff, new_signing_secrets, split_note)
+        except KeyboardInterrupt:
+            # Ctrl+C is a way out too. push_signed_update clears the key once
+            # it is pushed.
+            if self.generated_cosign_pub is not None:
+                self.gum.warn(split_note)
+            raise
+
+    def push_signed_update(
+        self,
+        owner: str,
+        repo: str,
+        repo_dir: Path,
+        default_branch: str,
+        diff: str,
+        new_signing_secrets: bool,
+        split_note: str,
+    ) -> None:
+        # The second half of push_update: everything after signing is ready.
         self.write_project_files(repo_dir, include_workflow=True, default_branch=default_branch)
         final_diff = self.repo_diff_summary(repo_dir)
         if not final_diff:
@@ -6639,6 +6687,7 @@ class App:
             # main_menu reports a CommandError and pauses, so the split state
             # rides along with the push failure itself.
             raise CommandError(f"{exc}\n{split_note}") from exc
+        self.generated_cosign_pub = None
         self.gum.success(f"Pushed changes to {owner}/{repo}.")
         self.gum.enter_to_continue("Press Enter to return to the main menu...")
 
