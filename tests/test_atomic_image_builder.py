@@ -17777,6 +17777,86 @@ class BuilderTests(unittest.TestCase):
         app.manage_copr_repos()
         self.assertEqual(app.config.copr_repos, ["foo/bar"])
 
+    # --- messages that wait to be read -----------------------------------
+
+    def messages_cleared_unread(self, app: App, choices: list[str], action, **answers) -> list[str]:
+        """Run a menu action; return each error and hint a clearing header removed before the user could read it.
+
+        A message counts as read once the tool waits for a key: an Enter
+        prompt, a yes/no question or a menu shown below it.
+        """
+        shown: list[str] = []
+        cleared: list[str] = []
+        picks = iter(choices)
+
+        def waited(result=None):
+            shown.clear()
+            return result
+
+        def choose(options, **_kwargs):
+            pick = next(picks)
+            return waited([option for option in options if option.startswith(pick)])
+
+        stub = GumStub()
+        stub.header = lambda *_args, **_kwargs: cleared.extend(shown)
+        stub.error = stub.hint = shown.append
+        stub.enter_to_continue = lambda *_args, **_kwargs: waited()
+        stub.confirm = lambda _prompt, default=False: waited(answers.get("confirm", default))
+        stub.choose = choose
+        stub.input = lambda *, prompt, **_kwargs: waited(answers[prompt])
+        stub.write = lambda **_kwargs: waited(answers["write"])
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            with contextlib.suppress(SystemExit):
+                action()
+        return cleared
+
+    def test_a_rejected_copr_entry_stays_on_screen_until_read(self) -> None:
+        for label, answers in {
+            "address instead of a name": {"COPR repo: ": "https://copr.fedorainfracloud.org/coprs/kwizart/fedy"},
+            "invalid package name": {"COPR repo: ": "kwizart/fedy", "Packages: ": "tmux bad;name"},
+        }.items():
+            with self.subTest(label):
+                app = self.make_app()
+                cleared = self.messages_cleared_unread(app, ["Add a COPR", "Back"], app.manage_copr_repos, **answers)
+                self.assertEqual(cleared, [])
+                self.assertEqual(app.config.copr_repos, [])
+
+    def test_a_rejected_service_name_stays_on_screen_until_read(self) -> None:
+        app = self.make_app()
+        cleared = self.messages_cleared_unread(
+            app, ["Type service names", "Back"], app.add_services, write="sshd.service bad$name"
+        )
+        self.assertEqual(cleared, [])
+        self.assertEqual(app.config.services, [])
+
+    def test_the_unpublished_architecture_message_stays_on_screen_until_read(self) -> None:
+        for label, status in {
+            "container image": self.container_status_with_architecture({"architecture": "arm64"}),
+            "classic install": self.classic_fedora_status("fedora:fedora/44/aarch64/kinoite", ["tmux"]),
+        }.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                status_path = Path(tmp) / "status.json"
+                status_path.write_text(status)
+                app = self.make_app()
+                with patch.dict(os.environ, {"AIB_RPM_OSTREE_STATUS_FILE": str(status_path)}):
+                    cleared = self.messages_cleared_unread(app, ["Create Image", "Quit"], app.main_menu)
+                self.assertEqual(cleared, [])
+
+    def test_the_switch_away_from_bluebuild_stays_on_screen_until_read(self) -> None:
+        # The user chose BlueBuild and gets the other method, so the line that
+        # says so has to outlast the next step's header.
+        app = self.make_app()
+        app.config.base_image_uri = "ghcr.io/ublue-os/bazzite:stable@sha256:" + "0" * 64
+
+        def choose_then_next_step() -> None:
+            app.choose_method(step=1, total_steps=4)
+            app.show_step_header("Repository Configuration", step=2, total_steps=4)
+
+        cleared = self.messages_cleared_unread(app, ["BlueBuild"], choose_then_next_step, confirm=False)
+        self.assertEqual(cleared, [])
+        self.assertEqual(app.config.method, "containerfile")
+
     # ── edit_description update flow ───────────────────────────────────
 
     def test_edit_description_updates_config(self) -> None:
