@@ -224,6 +224,13 @@ COPR_REPO_RE = re.compile(r"^@?[A-Za-z0-9._][A-Za-z0-9._-]*/[A-Za-z0-9._:-]+$")
 # fails under `set -e` on every build, and the BlueBuild systemd module passes
 # the same token to its own systemctl call, where no "--" can be added.
 SERVICE_TOKEN_RE = re.compile(r"^[A-Za-z0-9@._:+][A-Za-z0-9@._:+-]*$")
+# Characters that would end, escape or expand something inside a double-quoted
+# value in a file this tool does not render itself: the Justfile puts the
+# values of image-template.env into shell commands, and BlueBuild puts the
+# recipe's description, unescaped, into a Containerfile LABEL. They are removed
+# rather than escaped: an escape that suits BlueBuild today would show up as a
+# stray backslash once BlueBuild escapes the value itself.
+QUOTED_VALUE_UNSAFE_RE = re.compile(r'["\\$`]')
 # The repo name becomes the image name in ghcr.io/<owner>/<repo>, so it has to
 # satisfy the container-reference grammar as well as GitHub's naming rules.
 # This is distribution/reference's path-component production: alphanumeric runs
@@ -6993,8 +7000,7 @@ class App:
             # is split on real line endings only (file_lines), but a U+2028 (or
             # \v, \f, U+0085) in a value the tool writes is still a line break
             # to some readers of this file, so it is dropped (#527).
-            for char in ('"', "\\", "$", "`"):
-                value = value.replace(char, "")
+            value = QUOTED_VALUE_UNSAFE_RE.sub("", value)
             return re.sub("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]", "", value)
 
         repo_name = self.config.repo_name
@@ -7653,7 +7659,7 @@ class App:
             "---",
             f"# yaml-language-server: $schema={BLUEBUILD_RECIPE_SCHEMA}",
             f"name: {yaml_scalar(self.config.repo_name)}",
-            f"description: {yaml_scalar(self.config.image_desc)}",
+            f"description: {yaml_scalar(QUOTED_VALUE_UNSAFE_RE.sub('', self.config.image_desc))}",
             "",
             f"base-image: {base_image}",
             f"image-version: {yaml_scalar(image_version)}",
