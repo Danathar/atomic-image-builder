@@ -363,7 +363,7 @@
 ## Cutting a release
   joined: tests/test_prompt_catalog.py
 ### Order matters
-  prose: unchecked: the order release steps must run in and why
+  joined: tests/test_maintainer_doc.py
 ### How Homebrew users actually get the new version
   prose: unchecked: how update-homebrew-formula.yml's branch reaches brew upgrade
 ## Distribution channels
