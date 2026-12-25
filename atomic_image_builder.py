@@ -7539,7 +7539,7 @@ class App:
                 ]
             if names_profile:
                 return step_lines
-            indent = step_lines[0][: len(step_lines[0]) - len(step_lines[0].lstrip())]
+            indent = " " * (len(step_lines[0]) - len(step_lines[0].lstrip()))
             return [*(f"{indent}{line}" if line else line for line in UNLOAD_BWRAP_PROFILE_STEP), *step_lines]
 
         lines = patch_workflow_steps(workflow_text, patch_step)
