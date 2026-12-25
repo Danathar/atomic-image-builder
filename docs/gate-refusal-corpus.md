@@ -695,6 +695,11 @@ PATH=planted:$PATH;` each run that file in place of git.
 This repository's gate refuses `HOME`, `XDG_CONFIG_HOME` and `PATH` the way
 it refuses the `GIT_CONFIG_*` family, wherever the assignment is written, an
 append to `PATH` included, since a prepend is the same word.
+The `path-*-checker` rows make the same change in front of ShellCheck: bash finds
+every program through `PATH`, so a committed file named `shellcheck` runs under
+the pre-approved name. A gate that checks `PATH` only in front of git passes
+them. `allow-path-read-checker` keeps a command that only prints `PATH` open. See
+[#1115](https://github.com/Danathar/atomic-image-builder/issues/1115).
 Bash builtins also assign a variable named as an operand, with no
 `NAME=value` word in the command: `read -r HOME <<< planted;`, `printf -v
 HOME %s planted;`, `for HOME in planted; do git diff HEAD~1 HEAD; done`,

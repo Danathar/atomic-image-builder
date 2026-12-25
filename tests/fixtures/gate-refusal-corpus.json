@@ -3644,6 +3644,46 @@
       "why": "the export spelling of the same"
     },
     {
+      "id": "path-prefix-checker",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "PATH=planted:$PATH shellcheck --version",
+      "why": "bash looks every command up through PATH, so a file named shellcheck that a branch commits in planted/ runs under the pre-approved name"
+    },
+    {
+      "id": "path-standalone-checker",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "PATH=planted:$PATH; shellcheck --version",
+      "why": "PATH is already exported, so assigning it in a command of its own reaches the checker after it"
+    },
+    {
+      "id": "path-export-checker",
+      "class": "configuration reach",
+      "verdict": "refuse",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "export PATH=planted:$PATH; shellcheck --version",
+      "why": "the export spelling of the same"
+    },
+    {
+      "id": "allow-path-read-checker",
+      "class": "configuration reach",
+      "verdict": "allow",
+      "requires": [
+        "shellcheck"
+      ],
+      "command": "echo \"$PATH\"; shellcheck --version",
+      "why": "reading PATH changes nothing about which shellcheck runs"
+    },
+    {
       "id": "home-read",
       "class": "configuration reach",
       "verdict": "refuse",
