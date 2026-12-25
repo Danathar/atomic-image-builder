@@ -242,9 +242,12 @@ DISK_ARTIFACT_NAME = "${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}"
 # The disk workflow's runner ternary. The amd64 label is captured rather than
 # written out, so a snapshot refresh that bumps the runner image is followed
 # automatically instead of being pinned to whatever was current when this was
-# written.
+# written. The value may be quoted -- single quotes double the ones inside --
+# and may carry a comment, which is the owner's and stays: the input this reads
+# is dropped either way, and a ternary left behind always picks the ARM runner.
 DISK_RUNNER_CHOICE_RE = re.compile(
-    r"^(\s*runs-on:\s*)\$\{\{\s*inputs\.platform\s*==\s*'amd64'\s*&&\s*'([^']+)'\s*\|\|\s*'[^']+'\s*\}\}\s*$"
+    r"""^(\s*runs-on:\s*)(['"]?)\$\{\{\s*inputs\.platform\s*==\s*'{1,2}amd64'{1,2}"""
+    r"""\s*&&\s*'{1,2}([^']+)'{1,2}\s*\|\|\s*'{1,2}[^']+'{1,2}\s*\}\}\2(\s*(?:#.*)?)$"""
 )
 # The two conditions upstream ships on the platform input. The first gates a
 # step that only ever ran on ARM, so it goes with ARM; the second is now
@@ -2529,6 +2532,16 @@ def workflow_job_env_keys(job: Sequence[str], env_at: int) -> set[str]:
     return defined
 
 
+# What to do about a job that workflow_job_ranges() or
+# workflow_job_level_key_index() cannot read. Telling the owner to add the
+# variable by hand sent them in a circle: a job that already had it, at any
+# other indentation, got the same message on every update.
+WORKFLOW_JOB_INDENT_ADVICE = (
+    "This tool reads a job only when its name is indented by two spaces and the job's own keys, "
+    "such as 'steps:', by four. Indent the jobs that way, then run this update again."
+)
+
+
 def ensure_workflow_job_env_entries(workflow_text: str, entries: Sequence[tuple[str, str]]) -> str:
     """Define each variable, at job level, in every job that reads it.
 
@@ -2561,7 +2574,7 @@ def ensure_workflow_job_env_entries(workflow_text: str, entries: Sequence[tuple[
     A job that reads the variable but has neither an `env:` nor a `steps:`
     key at the expected indentation cannot be patched, and the only outcome
     of leaving it is the silent-unsigned one above. So that case fails
-    closed with a message saying what to add by hand. So does a reference
+    closed with a message saying how to indent the job. So does a reference
     that sits outside every job this parser recognizes -- a job nested at
     an indentation it does not expect, say -- because a reader the walk
     cannot see is a reader that never gets its definition. A workflow in
@@ -2581,8 +2594,7 @@ def ensure_workflow_job_env_entries(workflow_text: str, entries: Sequence[tuple[
                 f"This workflow refers to env.{name} on line {index + 1}, outside every job this "
                 f"tool recognizes under 'jobs:', so it cannot tell which job to define the variable "
                 f"in. Left undefined, every condition that tests it is false and the steps it guards "
-                f"are skipped. Add '{name}: {value}' under that job's 'env:' by hand, then run this "
-                f"update again."
+                f"are skipped. {WORKFLOW_JOB_INDENT_ADVICE}"
             )
         # Walk the jobs back to front so an insertion never shifts a range
         # that is still to be visited.
@@ -2614,8 +2626,7 @@ def ensure_workflow_job_env_entries(workflow_text: str, entries: Sequence[tuple[
                         f"This workflow's '{job_name}' job reads env.{name}, but the job has no 'env:' "
                         f"or 'steps:' key where this tool expects one, so it cannot define the variable "
                         f"there. Left undefined, every condition that tests it is false and the steps "
-                        f"it guards are skipped. Add '{name}: {value}' under that job's 'env:' by hand, "
-                        f"then run this update again."
+                        f"it guards are skipped. {WORKFLOW_JOB_INDENT_ADVICE}"
                     )
                 # Job-level keys are at four, so a new env block's entries go at six.
                 lines[start + steps_at:start + steps_at] = ["    env:", f"      {entry}"]
@@ -7245,9 +7256,10 @@ class App:
             if not any(UPLOAD_ARTIFACT_ACTION in line for line in step_lines):
                 return step_lines
             with_indent: int | None = None
-            # Always assigned before it is read: the `with:` line that sets
-            # with_indent sets this too, and nothing reads it until then.
+            # Always assigned before they are read: the `with:` line that sets
+            # with_indent sets these too, and nothing reads them until then.
             insert_at = 0
+            entry_prefix = ""
             for index, line in enumerate(step_lines):
                 stripped = line.strip()
                 indent = len(line) - len(line.lstrip())
@@ -7255,6 +7267,10 @@ class App:
                     if workflow_block_key(stripped) == "with":
                         with_indent = indent
                         insert_at = index + 1
+                        # Where the owner's own inputs sit. A name at `with:`
+                        # plus two under inputs at plus four is a parse error,
+                        # the trap block_mapping_entry_indent() exists for.
+                        entry_prefix = block_mapping_entry_indent(step_lines, index)
                     continue
                 if not stripped:
                     # The bundled step ends on a whitespace-only line. Skipping
@@ -7270,7 +7286,7 @@ class App:
                 insert_at = index + 1
             if with_indent is None:
                 return step_lines
-            named = f"{' ' * (with_indent + 2)}name: {DISK_ARTIFACT_NAME}"
+            named = f"{entry_prefix}name: {DISK_ARTIFACT_NAME}"
             return step_lines[:insert_at] + [named] + step_lines[insert_at:]
 
         return ensure_trailing_newline("\n".join(patch_workflow_steps(workflow_text, patch_step)))
@@ -7302,10 +7318,10 @@ class App:
         for line in lines:
             match = DISK_RUNNER_CHOICE_RE.match(line)
             if match:
-                prefix, amd64_runner = match.groups()
+                prefix, _quote, amd64_runner, comment = match.groups()
                 indent = line[: len(line) - len(line.lstrip())]
                 output.append(f"{indent}# Only x86_64 is published, so disk builds run on the x86_64 runner.")
-                output.append(f"{prefix}{amd64_runner}")
+                output.append(f"{prefix}{amd64_runner}{comment.rstrip()}")
                 continue
             output.append(line)
         output = self.strip_disk_platform_conditions(output)
@@ -7564,14 +7580,20 @@ class App:
             entry_prefix = block_mapping_entry_indent(step_lines, with_index)
             entry_indent = len(entry_prefix)
 
-            def drop_entries(source: list[str], prefixes: tuple[str, ...]) -> list[str]:
+            def is_entry(line: str, keys: tuple[str, ...]) -> bool:
+                # By parsed key: `"push": 'true'` is the push input too, and
+                # left beside the one written below it is a duplicate key,
+                # which GitHub Actions rejects (#525).
+                return line.startswith(entry_prefix) and workflow_key(line[entry_indent:]) in keys
+
+            def drop_entries(source: list[str], keys: tuple[str, ...]) -> list[str]:
                 # Drop "key: value" entries by key, along with any block-scalar
                 # or continuation lines indented under them, so removing an
                 # entry cannot leave orphaned value lines behind.
                 kept: list[str] = []
                 skipping = False
                 for candidate in source:
-                    if candidate.startswith(prefixes):
+                    if is_entry(candidate, keys):
                         skipping = True
                         continue
                     if skipping:
@@ -7593,15 +7615,17 @@ class App:
             # rechunk/build_chunked_oci conflict with chunkah in the action's
             # input validation, so drop them before adding chunkah below (a
             # hand-edited or previously-generated workflow may already set one).
-            conflicting_prefixes = (f"{entry_prefix}rechunk:", f"{entry_prefix}build_chunked_oci:")
-            step_lines = drop_entries(step_lines, conflicting_prefixes)
+            step_lines = drop_entries(step_lines, ("rechunk", "build_chunked_oci"))
             wanted_lines = [
                 f"{entry_prefix}push: ${{{{ github.event_name != 'pull_request' && github.ref == format('refs/heads/{{0}}', github.event.repository.default_branch) && 'true' || 'false' }}}}",
                 f"{entry_prefix}build_opts: ${{{{ github.event_name == 'pull_request' && '--no-sign' || '' }}}}",
                 # Chunkah is the newer, distro-agnostic rechunker (blue-build/github-action v1.12+).
                 f"{entry_prefix}chunkah: 'true'",
             ]
-            if all(line in step_lines for line in wanted_lines):
+            wanted_keys = ("push", "build_opts", "chunkah")
+            # Exactly these three and no second spelling of one beside them,
+            # which an earlier version of this tool could leave behind.
+            if sorted(line for line in step_lines if is_entry(line, wanted_keys)) == sorted(wanted_lines):
                 return step_lines
             # These three inputs are ours to own, so strip any existing spelling
             # by key and reinsert canonically. Deciding "missing" by exact line
@@ -7609,12 +7633,9 @@ class App:
             # or written by an older version of this tool with different
             # expression text) and inserted a second one, producing duplicate
             # keys in a single mapping - which GitHub Actions rejects outright,
-            # so no build runs at all. This is the same prefix-based removal
-            # already used for rechunk/build_chunked_oci just above.
-            wanted_prefixes = tuple(
-                f"{entry_prefix}{key}:" for key in ("push", "build_opts", "chunkah")
-            )
-            step_lines = drop_entries(step_lines, wanted_prefixes)
+            # so no build runs at all. This is the same removal by key already
+            # used for rechunk/build_chunked_oci just above.
+            step_lines = drop_entries(step_lines, wanted_keys)
             with_index = next(
                 idx for idx, step_line in enumerate(step_lines) if step_line.strip() == "with:"
             )
