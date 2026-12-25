@@ -16809,6 +16809,17 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("PrivateTmp=yes", staging_snippet)
         self.assertIn(BREW_SETUP_UNIT, staging_snippet)
 
+    def test_generate_recipe_copies_the_owners_files_after_the_homebrew_step(self) -> None:
+        # The Homebrew step fails the build when a login-shell directory still
+        # mentions brew. docs/using.md tells fish users to put a PATH file of
+        # their own in one of those directories, so their files have to arrive
+        # after that check, as they do in a Containerfile project.
+        app = self.make_bluebuild_app()
+        app.config.base_image_uri = "quay.io/fedora-ostree-desktops/silverblue:43"
+        app.config.brew_enabled = True
+        order = [module["type"] for module in self.recipe_document(app)["modules"]]
+        self.assertEqual(order, ["containerfile", "files", "signing"])
+
     def test_generate_recipe_full_config_parses_into_the_expected_module_sequence(self) -> None:
         app = self.make_bluebuild_app()
         app.config.packages = ["htop"]
@@ -16820,9 +16831,9 @@ class BuilderTests(unittest.TestCase):
         document = self.recipe_document(app)
         self.assertEqual(
             [module["type"] for module in document["modules"]],
-            ["files", "containerfile", "script", "systemd", "signing"],
+            ["containerfile", "files", "script", "systemd", "signing"],
         )
-        self.assertEqual(document["modules"][0]["files"], [{"source": "system", "destination": "/"}])
+        self.assertEqual(document["modules"][1]["files"], [{"source": "system", "destination": "/"}])
         self.assertEqual(document["modules"][-1], {"type": "signing"})
 
     def test_patch_bluebuild_workflow_pins_action(self) -> None:
