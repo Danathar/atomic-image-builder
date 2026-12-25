@@ -3,8 +3,8 @@ class AtomicImageBuilder < Formula
 
   desc "Beginner-focused terminal tool for GitHub-backed bootc image repos"
   homepage "https://github.com/Danathar/atomic-image-builder"
-  url "https://github.com/Danathar/atomic-image-builder/archive/refs/tags/v0.13.0.tar.gz"
-  sha256 "137e140fe7e3aab19d9fd1a94c4459852546419dc9c1fbcc88fc6697ed18a2e9"
+  url "https://github.com/Danathar/atomic-image-builder/archive/refs/tags/v0.14.0.tar.gz"
+  sha256 "948437cf474ee766dc919eba16c02222ae30f9589fa8e4fad6067d44ddee2101"
   license "GPL-3.0-only"
 
   # The tool shells out to all four of these and refuses to start without them,

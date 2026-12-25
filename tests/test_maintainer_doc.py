@@ -14,6 +14,11 @@ Why: The step used to say `atomic_image_builder.py` (line 37) while `VERSION`
      keeps it dropped.
 Goal: A line number written back into a doc fails here, in front of whoever
       wrote it, rather than misdirecting the next person cutting a release.
+
+It also holds *Order matters* to the one repair that works for a release tagged
+before the bump. The section used to say to bump and dispatch again. The tag
+does not move, so that passed `homebrew_formula.py --check` and left Homebrew
+installing the old version under the new number.
 """
 
 from __future__ import annotations
@@ -100,6 +105,17 @@ class MaintainerDocReleaseStepTests(unittest.TestCase):
             "the last time (#340) and every edit above VERSION would make it "
             "wrong again -- the fenced block below it locates the constant",
         )
+
+    def test_a_tag_without_the_bump_is_repaired_by_replacing_the_tag(self) -> None:
+        section = self.doc.split("\n### Order matters\n", 1)[1].split("\n### ", 1)[0]
+        self.assertNotIn(
+            "then re-dispatch",
+            " ".join(section.split()),
+            "the tag still points at the commit without the bump, so a second dispatch "
+            "releases the old version under the new number",
+        )
+        self.assertRegex(section, r"(?m)^gh release delete v[\d.]+ --cleanup-tag$")
+        self.assertIn("`publish-image.yml` refuses", " ".join(section.split()))
 
     def test_no_markdown_points_into_a_source_file_by_line_number(self) -> None:
         offenders = []
