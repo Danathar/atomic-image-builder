@@ -7984,23 +7984,37 @@ class App:
                 "The filename carries the owner because `/etc/pki/containers` is shared by every",
                 "image this machine trusts.",
                 "",
-                # Telling the reader to paste a bare object member into
-                # policy.json leaves them to work out the comma, and the stock
-                # Fedora policy has no `docker` object to paste it into at all
-                # -- so the literal instruction produced unparseable JSON and a
-                # switch that fails closed. Do the merge for them instead.
-                "Then add this repository to `/etc/containers/policy.json`. This command adds one",
-                "entry, keeps every other entry, creates `transports` -> `docker` if the file has",
-                "none -- the stock Fedora policy does not -- and always writes valid JSON:",
+                # Adding this image's entry is not enough. bootc refuses to
+                # verify while the policy's default is one "accept anything"
+                # rule, which is what stock Fedora ships. The default has to
+                # become "reject", and then each source needs its own accept
+                # entry, or podman stops pulling and loading other images. That
+                # is too much to edit by hand, so there is only a command. The
+                # sources are the ones Universal Blue's own policy lists.
+                # Fedora 45 moved the stock file from /etc to /usr/share.
+                "Then add this repository to `/etc/containers/policy.json` with the command below.",
+                "bootc refuses to verify any image while the policy accepts everything by default,",
+                "as it does on stock Fedora. In that case the command also makes `reject` the",
+                "default and gives registries, local storage and image archives their own entry that",
+                "accepts everything, so other images keep working. A stricter default is not changed.",
                 "",
                 "```bash",
                 "sudo python3 - <<'EOF'",
                 "import json, pathlib",
                 "",
                 'path = pathlib.Path("/etc/containers/policy.json")',
-                "policy = json.loads(path.read_text())",
-                'docker = policy.setdefault("transports", {}).setdefault("docker", {})',
-                f'docker["{image_repository}"] = [',
+                'stock = pathlib.Path("/usr/share/containers/policy.json")',
+                "policy = json.loads((path if path.exists() else stock).read_text())",
+                'transports = policy.setdefault("transports", {})',
+                'accept = [{"type": "insecureAcceptAnything"}]',
+                'if policy.get("default") == accept:',
+                '    policy["default"] = [{"type": "reject"}]',
+                "    for source in [",
+                '        "docker", "docker-daemon", "docker-archive", "containers-storage", "dir",',
+                '        "oci", "oci-archive", "atomic", "tarball", *transports,',
+                "    ]:",
+                '        transports.setdefault(source, {}).setdefault("", accept)',
+                f'transports.setdefault("docker", {{}})["{image_repository}"] = [',
                 "    {",
                 '        "type": "sigstoreSigned",',
                 f'        "keyPath": "{key_path}",',
@@ -8011,20 +8025,9 @@ class App:
                 "EOF",
                 "```",
                 "",
-                "It reads and parses the file before writing anything, so an already-broken",
-                "`policy.json` stops it rather than being overwritten. To edit the file by hand",
-                "instead, add this member to the `docker` object, comma-separated from whatever",
-                "is already there:",
-                "",
-                "```json",
-                f'"{image_repository}": [',
-                "  {",
-                '    "type": "sigstoreSigned",',
-                f'    "keyPath": "{key_path}",',
-                '    "signedIdentity": { "type": "matchRepository" }',
-                "  }",
-                "]",
-                "```",
+                "It starts from `/usr/share/containers/policy.json` if `/etc` has no such file, and",
+                "running it again is safe. It reads and parses the file before writing anything, so",
+                "an already-broken `policy.json` stops it rather than being overwritten.",
                 "",
                 "Cosign stores these signatures as registry attachments, whose lookup is disabled",
                 "by default. As root, create the repository-specific discovery file",
