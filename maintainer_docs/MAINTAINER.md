@@ -128,9 +128,20 @@ fact about a published tag — it cannot be recorded before the tag exists. That
 is why the formula update comes last, after the release, rather than riding
 along with the version bump.
 
-Tagging without bumping first is caught, not silently shipped: the workflow's
-`--check` compares the formula's tag against `VERSION` and fails. Bump, merge,
-then re-dispatch.
+Tagging without bumping first is caught, not silently shipped:
+`publish-image.yml` refuses a tag that does not name the commit's `VERSION`,
+and the formula workflow's `--check` compares the formula's tag against
+`VERSION` on `main` and fails. Do not bump and then dispatch either one again.
+The tag still points at the commit without the bump, so the formula would pass
+the check and Homebrew would install the old version under the new number.
+Delete the release together with its tag, then start again at step 1:
+
+```bash
+gh release delete v0.9.1 --cleanup-tag
+```
+
+The tag has to go too: `gh release create` ignores `--target` when the tag
+already exists.
 
 ### How Homebrew users actually get the new version
 
@@ -201,6 +212,10 @@ writes the version tag, so `:X.Y.Z` keeps naming the release after later
 merges. Each ref has a concurrency group of its own, so a release build
 waiting behind a merge cannot be cancelled by the next merge; merges to `main`
 share one group and settle on the newest commit.
+
+Both tags move only after the new image is signed. When the signing fails, the
+run is red and the tags stay where they were, so users keep getting the last
+signed image until the next merge publishes again.
 
 Expect a release to produce **two** image publishes: one from the release, one
 from merging the formula pull request into `main`. Same content, harmless.
@@ -296,10 +311,22 @@ Read the **direction** before acting. The message states it:
 
 ### Advisory: the formula pin
 
-`Formula points at v0.9.0 but the tool's VERSION is 0.9.1` means a release was
-cut and the formula never followed — so the automation did not run, or ran and
-failed. Homebrew users are stuck on the older version until this is fixed; they
-will not pick it up on their own. Fix with:
+`Formula points at v0.9.0 but the tool's VERSION is 0.9.1` has two causes, and
+the check does not know which. See whether the release exists:
+
+```bash
+gh release view v0.9.1
+```
+
+If it answers `release not found`, the version bump is merged and the release
+is not cut yet. Nothing is broken, and the command in the message cannot work
+before the tag exists. The advisory clears once
+[the release is cut](#cutting-a-release) and its formula pull request is
+merged.
+
+If the release is there, the formula never followed it: the automation did not
+run, or ran and failed. Homebrew users are stuck on the older version until
+this is fixed; they will not pick it up on their own. Fix with:
 
 ```bash
 gh workflow run update-homebrew-formula.yml -f tag=v0.9.1

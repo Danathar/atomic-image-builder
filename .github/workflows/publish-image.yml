@@ -49,6 +49,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # The version tag below is read from the script, not from the git tag. A
+      # release tagged before the version bump would push its build over the
+      # previous release's `:X.Y.Z`, so stop before anything is built.
+      - name: Check that a release tag names this version
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 ./atomic_image_builder.py --version | awk '{print $2}')"
+          if [[ "${GITHUB_REF}" == refs/tags/* && "${GITHUB_REF}" != "refs/tags/v${VERSION}" ]]; then
+            echo "::error::The tag ${GITHUB_REF#refs/tags/} does not name this commit's VERSION, ${VERSION}. Nothing was built. See 'Order matters' in maintainer_docs/MAINTAINER.md."
+            exit 1
+          fi
+
       - name: Determine version, short SHA, and lowercased owner
         id: meta
         run: |
@@ -96,12 +108,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Only the short-SHA tag goes up here. `latest` and `X.Y.Z` are what users
+      # and `contrib/aib` pull, so they move in the last step, once the digest
+      # is signed. While they went up here, each of two failed signings left
+      # `latest` for hours on an image the wrapper refuses to run.
       - name: Push to GHCR
         id: push-to-ghcr
         uses: redhat-actions/push-to-registry@94ade333c38ecc0e60e94785125d9a52ca423b37 # v3.0.0
         with:
           image: ${{ steps.build-image.outputs.image }}
-          tags: ${{ steps.build-image.outputs.tags }}
+          tags: ${{ steps.meta.outputs.short_sha }}
           registry: ghcr.io/${{ steps.meta.outputs.owner_lc }}
 
       # Already in ACTION_PINS -- the generated Containerfile workflow uses the
@@ -123,7 +139,8 @@ jobs:
       # its own HTTP retry re-sends the same entry, and the signature fails
       # although the log has it (#839). A new `cosign sign` invocation makes
       # new ephemeral keys, so its entry is distinct and does not conflict.
-      # Bounded, and still fatal: `contrib/aib` refuses an unsigned image.
+      # Bounded, and still fatal: `contrib/aib` refuses an unsigned image, so
+      # the step after this one must not run and move a public tag to it.
       - name: Sign the published image
         env:
           IMAGE: ghcr.io/${{ steps.meta.outputs.owner_lc }}/atomic-image-builder
@@ -142,3 +159,24 @@ jobs:
             fi
           done
           exit 1
+
+      # A copy inside the registry: every blob is already there, so only the
+      # manifest is written again, under the public tag. The source is the
+      # digest that was signed, because a release build of the same commit can
+      # rewrite the short-SHA tag. --preserve-digests fails the step rather than
+      # tag a manifest the signature does not cover. skopeo is on the runner
+      # image and reads the login that docker/login-action saved. A build of
+      # any other branch has no public tag, so it copies nothing.
+      - name: Point the public tags at the signed image
+        env:
+          IMAGE: ghcr.io/${{ steps.meta.outputs.owner_lc }}/atomic-image-builder
+          DIGEST: ${{ steps.push-to-ghcr.outputs.digest }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          for tag in ${TAGS}; do
+            if [ "${tag}" != "${SHORT_SHA}" ]; then
+              skopeo copy --preserve-digests "docker://${IMAGE}@${DIGEST}" "docker://${IMAGE}:${tag}"
+            fi
+          done
