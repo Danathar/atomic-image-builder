@@ -4615,7 +4615,13 @@ class App:
         # about: the tag matches, and the digest is what the host asked for.
         scanned_tag, scanned_digest = image_reference_tag_and_digest(base)
         curated_tag, _ = image_reference_tag_and_digest(matched.image_uri)
-        if curated_tag and scanned_tag != curated_tag and (scanned_tag or scanned_digest):
+        # A Fedora release that is not end of life is the host's own choice. The
+        # curated tag follows the system this tool runs on, which under `aib` is
+        # a container, so offering it could move the host up or down a release.
+        supported_fedora = matched.provider == "Fedora Atomic" and (
+            scanned_tag == "rawhide" or (scanned_tag.isdigit() and int(scanned_tag) >= int(FEDORA_ATOMIC_FALLBACK_TAG))
+        )
+        if curated_tag and scanned_tag != curated_tag and (scanned_tag or scanned_digest) and not supported_fedora:
             if scanned_tag:
                 self.gum.warn(
                     f"Your system is {host_state} :{scanned_tag}, but this tool recommends :{curated_tag} for {matched.name}."
