@@ -590,6 +590,11 @@ SCAN_UNSUPPORTED_BASE = "unsupported-base"
 # answer, so the caller stops rather than offering one.
 SCAN_UNPUBLISHED_ARCHITECTURE = "unpublished-architecture"
 
+# Bluefin LTS is published in Bluefin's own repositories, under these tags. It is
+# built on CentOS Stream, not Fedora, so it has no dnf5 for build.sh to run, and
+# Bluefin does not support switching a machine between the two.
+BLUEFIN_LTS_RE = re.compile(r"ghcr\.io/ublue-os/bluefin(?:-dx)?:(?:lts|stream10|10)(?:[-.@]|$)")
+
 # rpm-ostree records customizations in more fields than this tool reads.
 # `requested-packages` and `requested-base-removals` are the two it can carry,
 # because both are names an image build can install or remove from a
@@ -4602,6 +4607,13 @@ class App:
                     "Use 'Update Existing Image' to change it -- its saved settings are the source of truth.",
                     "Building a new image on top of it would lose them.",
                 )
+            elif BLUEFIN_LTS_RE.match(base):
+                self.menu_section(
+                    "Why This Stops Here",
+                    "This is Bluefin LTS, which is built on CentOS Stream. This tool only builds on Fedora-based images.",
+                    "Bluefin does not support switching a machine between the two.",
+                    "You can still make a Fedora-based image here, but this machine would need a fresh install to use it.",
+                )
             else:
                 self.menu_section(
                     "Why This Stops Here",
@@ -4809,6 +4821,8 @@ class App:
             return None
 
     def match_base_image(self, value: str) -> BaseImage | None:
+        if BLUEFIN_LTS_RE.match(value):
+            return None
         for image in BASE_IMAGES:
             if value == image.image_uri:
                 return image
@@ -6715,6 +6729,13 @@ class App:
             raise CommandError("Choose a supported build method before writing project files.")
         if not self.config.base_image_uri or re.search(r"\s", self.config.base_image_uri):
             raise CommandError("Base image URI is missing or invalid.")
+        if BLUEFIN_LTS_RE.match(self.config.base_image_uri):
+            raise CommandError(
+                f"This repo is based on Bluefin LTS ({self.config.base_image_uri}), which is built on CentOS "
+                "Stream. This tool only builds on Fedora-based images, so its builds fail. Pick another image "
+                "under 'Base image' in the update menu. A machine that runs Bluefin LTS needs a fresh install "
+                "to use it."
+            )
         if not self.match_base_image(self.config.base_image_uri):
             raise CommandError(f"Choose one of the supported base images: {supported_base_image_names()}.")
         if self.config.method == "bluebuild" and "@" in self.config.base_image_uri:
