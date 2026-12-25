@@ -8786,9 +8786,12 @@ class BuilderTests(unittest.TestCase):
             ]
         )
 
-        def fake_run(args, **_kwargs):
+        def fake_run(args, **kwargs):
             if "--workflow" in args:
                 self.assertEqual(args[args.index("--workflow") + 1], "build.yml")
+                # run() raises on a failed command unless told not to.
+                if image_builds.returncode != 0 and kwargs.get("check", True):
+                    raise CommandError(image_builds.stderr)
                 return image_builds
             return subprocess.CompletedProcess([], 0, recent, "")
 
