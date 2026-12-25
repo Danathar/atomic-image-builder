@@ -3990,6 +3990,52 @@ class BuilderTests(unittest.TestCase):
         with self.assertRaisesRegex(CommandError, "supported base images"):
             app.validate_config()
 
+    # Bluefin LTS is published in the same repositories as Bluefin and told
+    # apart only by the tag. These are the shapes its tags take.
+    BLUEFIN_LTS_REFS = (
+        "ghcr.io/ublue-os/bluefin:lts",
+        "ghcr.io/ublue-os/bluefin:lts-hwe",
+        "ghcr.io/ublue-os/bluefin:lts.20261222",
+        "ghcr.io/ublue-os/bluefin:stream10",
+        "ghcr.io/ublue-os/bluefin:10-testing",
+        "ghcr.io/ublue-os/bluefin-dx:lts",
+        "ghcr.io/ublue-os/bluefin-dx:lts@sha256:" + "a" * 64,
+    )
+
+    def test_validate_config_rejects_a_saved_bluefin_lts_base(self) -> None:
+        # Earlier versions let a scan save this base. The generated build runs
+        # dnf5, which CentOS Stream does not have, so no build of such a repo
+        # ever worked and an update has to say why.
+        for ref in self.BLUEFIN_LTS_REFS:
+            with self.subTest(ref=ref):
+                app = self.make_app()
+                app.config.base_image_uri = ref
+                app.config.base_image_name = "Bluefin (GNOME)"
+                message = ""
+                try:
+                    app.validate_config()
+                except CommandError as exc:
+                    message = str(exc)
+                self.assertIn("Bluefin LTS", message)
+                self.assertIn("CentOS Stream", message)
+                self.assertIn("Base image", message)
+
+    def test_match_base_image_tells_bluefin_from_bluefin_lts(self) -> None:
+        app = self.make_app()
+        for ref in self.BLUEFIN_LTS_REFS:
+            with self.subTest(ref=ref):
+                self.assertIsNone(app.match_base_image(ref))
+        for ref in (
+            "ghcr.io/ublue-os/bluefin:stable",
+            "ghcr.io/ublue-os/bluefin:latest",
+            "ghcr.io/ublue-os/bluefin:gts",
+            "ghcr.io/ublue-os/bluefin:45",
+            "ghcr.io/ublue-os/bluefin-dx:stable-daily",
+            "ghcr.io/ublue-os/bluefin@sha256:" + "a" * 64,
+        ):
+            with self.subTest(ref=ref):
+                self.assertIsNotNone(app.match_base_image(ref))
+
     def test_validate_config_rejects_empty_base_image_uri(self) -> None:
         app = self.make_app()
         app.config.base_image_uri = ""
@@ -10027,7 +10073,7 @@ class BuilderTests(unittest.TestCase):
 
         stub.confirm = confirm
         app.gum = stub
-        older = str(int(FEDORA_ATOMIC_DEFAULT_TAG) - 1)
+        older = str(int(FEDORA_ATOMIC_FALLBACK_TAG) - 1)
         status_payload = self.classic_fedora_status(f"fedora:fedora/{older}/x86_64/kinoite", [])
         with patch("atomic_image_builder.command_exists", side_effect=lambda name: name == "rpm-ostree"):
             with patch(
@@ -10311,11 +10357,62 @@ class BuilderTests(unittest.TestCase):
         warnings = [m for level, m in app.gum.messages if level == "warn"]
         self.assertEqual(warnings, [])
 
+    def scan_fedora_tag(self, tag: str, tool_release: int) -> tuple[App, list[str]]:
+        """Scan a Silverblue host on `tag` with the tool running on Fedora `tool_release`.
+
+        Returns the app and every question that offered another tag.
+        """
+        images = tuple(
+            dataclasses.replace(image, image_uri=f"{image.image_uri.rsplit(':', 1)[0]}:{tool_release}")
+            if image.provider == "Fedora Atomic"
+            else image
+            for image in BASE_IMAGES
+        )
+        stub = GumStub()
+        offers: list[str] = []
+
+        def confirm(prompt: str, default: bool = False) -> bool:
+            offers.append(prompt)
+            return default
+
+        stub.confirm = confirm
+        with patch("atomic_image_builder.BASE_IMAGES", images):
+            result, app, _stub = self.run_scan_with_status(
+                {
+                    "container-image-reference": f"ostree-unverified-registry:quay.io/fedora-ostree-desktops/silverblue:{tag}",
+                    "requested-packages": ["htop"],
+                },
+                gum=stub,
+            )
+        self.assertEqual(result, SCAN_OK)
+        return app, offers
+
+    def test_scan_os_keeps_a_supported_fedora_release_wherever_the_tool_runs(self) -> None:
+        # The recommended tag follows the system the tool runs on. That is the
+        # host under Homebrew and Fedora's container image under `aib`, so the
+        # same host was offered an upgrade by one, and by a tool on an older
+        # system than the host, a downgrade. Both had Yes as the default.
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for tool_release in (oldest, oldest + 1):
+            for tag in (str(oldest), str(oldest + 1), str(oldest + 2), "rawhide"):
+                with self.subTest(tool_release=tool_release, tag=tag):
+                    app, offers = self.scan_fedora_tag(tag, tool_release)
+                    self.assertEqual(offers, [])
+                    self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{tag}")
+
+    def test_scan_os_still_offers_a_newer_tag_to_an_unsupported_fedora_release(self) -> None:
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for tag in (str(oldest - 1), "testing"):
+            with self.subTest(tag=tag):
+                app, offers = self.scan_fedora_tag(tag, oldest)
+                self.assertEqual(offers, [f"Use the recommended :{oldest} tag instead?"])
+                self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{oldest}")
+
     def test_scan_os_offers_the_curated_tag_to_a_fedora_official_location_host(self) -> None:
         # The tag comparison is against the curated entry the alias resolved
         # to, so a host behind the recommended release is offered it exactly
         # as one on fedora-ostree-desktops would be.
-        app = self.scan_fedora_official_location(str(int(FEDORA_ATOMIC_DEFAULT_TAG) - 1))
+        app = self.scan_fedora_official_location(str(int(FEDORA_ATOMIC_FALLBACK_TAG) - 1))
 
         self.assertEqual(app.config.base_image_name, "Fedora Silverblue")
         self.assertEqual(app.config.base_image_uri, f"quay.io/fedora-ostree-desktops/silverblue:{FEDORA_ATOMIC_DEFAULT_TAG}")
@@ -10355,6 +10452,25 @@ class BuilderTests(unittest.TestCase):
         warnings = " ".join(m for level, m in app.gum.messages if level == "warn")
         self.assertIn("ghcr.io/danathar/my-custom-image:latest", warnings)
         self.assertIn("not one of the images this tool supports", warnings)
+
+    def test_scan_os_refuses_bluefin_lts_and_says_why(self) -> None:
+        # It used to pass as ordinary Bluefin on an odd tag. The recommended
+        # :stable moved a CentOS machine to Fedora, which Bluefin does not
+        # support, and keeping :lts gave a repo whose builds all failed.
+        for ref in self.BLUEFIN_LTS_REFS:
+            with self.subTest(ref=ref):
+                sections: list[str] = []
+                stub = GumStub()
+                stub.confirm = lambda prompt, default=False: self.fail(f"asked instead of refusing: {prompt}")
+                with patch.object(App, "menu_section", side_effect=lambda _title, *lines: sections.extend(lines)):
+                    result, app, _stub = self.run_scan_with_status(
+                        {"container-image-reference": f"ostree-image-signed:docker://{ref}"}, gum=stub
+                    )
+                self.assertEqual(result, SCAN_UNSUPPORTED_BASE)
+                self.assertEqual(app.config.base_image_uri, "")
+                self.assertEqual(app.config.base_image_name, "")
+                self.assertIn("CentOS Stream", " ".join(sections))
+                self.assertIn("fresh install", " ".join(sections))
 
     def test_scan_os_names_the_repo_when_the_running_image_is_tool_managed(self) -> None:
         # Telling someone their own image apart from a stranger's changes the
