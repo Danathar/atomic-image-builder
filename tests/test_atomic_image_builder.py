@@ -9789,6 +9789,35 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual([p for p in prompts if "recommended" in p], ["Use the recommended :stable tag instead?"])
         self.assertEqual(app.config.base_image_uri, "ghcr.io/ublue-os/bluefin-dx:stable")
 
+    def test_scan_os_does_not_default_to_a_release_for_a_bare_fedora_digest(self) -> None:
+        # The recommended Fedora tag follows the system the tool runs on, and a
+        # bare digest does not say which release the host is on, so Enter alone
+        # must not move it. Universal Blue tags do not follow the tool's system
+        # and keep Yes as the default.
+        digest = "sha256:" + "9" * 64
+        fedora = "quay.io/fedora-ostree-desktops/silverblue"
+        curated = f"{fedora}:{FEDORA_ATOMIC_DEFAULT_TAG}"
+        fedora_question = (f"Use Fedora release {FEDORA_ATOMIC_DEFAULT_TAG} ({curated}) instead?", False)
+        bazzite = "ghcr.io/ublue-os/bazzite"
+        bazzite_question = ("Use the recommended :stable tag instead?", True)
+        for repo, answer, question, expected in (
+            (fedora, None, fedora_question, f"{fedora}@{digest}"),
+            (fedora, True, fedora_question, curated),
+            (bazzite, None, bazzite_question, f"{bazzite}:stable"),
+        ):
+            with self.subTest(repo=repo, answer=answer):
+                asked: list[tuple[str, bool]] = []
+
+                def confirm(prompt: str, default: bool = False, *, asked=asked, answer=answer) -> bool:
+                    asked.append((prompt, default))
+                    return default if answer is None else answer
+
+                gum = GumStub()
+                gum.confirm = confirm
+                app = self.scan_ref(f"docker://{repo}@{digest}", gum)
+                self.assertEqual(asked, [question])
+                self.assertEqual(app.config.base_image_uri, expected)
+
     def test_scan_os_does_not_warn_about_a_digest_pinned_curated_tag(self) -> None:
         digest = "sha256:" + "0" * 64
         gum = GumStub()

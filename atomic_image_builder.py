@@ -4768,7 +4768,16 @@ class App:
                 self.gum.warn(
                     f"Your system is pinned to a digest rather than a tag, but this tool recommends :{curated_tag} for {matched.name}."
                 )
-            if self.gum.confirm(f"Use the recommended :{curated_tag} tag instead?", default=True):
+            question = f"Use the recommended :{curated_tag} tag instead?"
+            default = True
+            if matched.provider == "Fedora Atomic" and not scanned_tag:
+                # Same rule as choose_method: a bare digest does not say which
+                # release it is, so the curated tag may be a move to another
+                # one. Name it, and do not let Enter alone accept it.
+                self.gum.hint("The digest does not say which Fedora release your system is on.")
+                question = f"Use Fedora release {curated_tag} ({matched.image_uri}) instead?"
+                default = False
+            if self.gum.confirm(question, default=default):
                 self.config.base_image_uri = matched.image_uri
 
         self.gum.header("Scan Results")
