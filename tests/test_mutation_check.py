@@ -595,6 +595,11 @@ class BudgetTests(unittest.TestCase):
         self.assertIn("No surviving mutant outside the ledger among the mutants that ran.", out)
         self.assertNotIn("No module in the mutation table changed.", out)
 
+    def test_every_module_past_the_budget_is_listed(self) -> None:
+        with mock.patch.object(mutation_check.time, "monotonic", side_effect=[0.0, 3000.0, 3000.0]):
+            _, out = self.run_main([], git=mock.Mock(return_value="atomic_image_builder.py\ncoverage_badge.py\n"))
+        self.assertIn("Modules not started: `atomic_image_builder.py`, `coverage_badge.py`.", out)
+
     def test_zero_means_no_limit(self) -> None:
         check = mock.Mock(return_value=({"killed": 1}, []))
         code, out = self.run_main(["--budget-minutes", "0"], check=check, git=mock.Mock(return_value="coverage_badge.py\n"))
