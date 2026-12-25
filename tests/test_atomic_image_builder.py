@@ -19852,6 +19852,27 @@ class BuilderTests(unittest.TestCase):
         for token in ("- Description: ", "--current", "- Doug's daily driver"):
             self.assertNotIn(token, args)
 
+    def test_input_turns_off_gums_character_limit(self) -> None:
+        gum = Gum()
+        completed = subprocess.CompletedProcess(["gum", "input"], 0, "typed\n", "")
+        with patch.object(Gum, "interactive_stdout", return_value=completed) as interactive_mock:
+            gum.input(prompt="Packages: ")
+        self.assertIn("--char-limit=0", interactive_mock.call_args[0][0])
+
+    def test_input_returns_a_long_entry_whole_with_real_gum(self) -> None:
+        # gum input keeps 400 characters unless told otherwise and says nothing
+        # about the rest, so a pasted package list lost its last names and the
+        # one at the cut became a different name.
+        if shutil.which("gum") is None:
+            self.skipTest("gum is not installed")
+        names = " ".join(f"python3-example-package-{number:02}" for number in range(20))
+        gum = Gum()
+        gum.interactive_stdout = lambda args, *, stdin=None: drive_real_gum(args, stdin=stdin, keys=[names.encode(), b"\r"])
+        # See write_with_real_gum() for why the terminal probe is answered.
+        with patch.object(Gum, "terminal_available", return_value=True):
+            entered = gum.input(prompt="Packages: ", placeholder="package1 package2", width=70)
+        self.assertEqual(entered, names)
+
     def test_write_passes_placeholder_height_and_width_and_strips_trailing_newline(self) -> None:
         gum = Gum()
         completed = subprocess.CompletedProcess(["gum", "write"], 0, "typed text\n", "")
