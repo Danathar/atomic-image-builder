@@ -3875,9 +3875,9 @@ class BuilderTests(unittest.TestCase):
         # silent-unsigned outcome waiting to happen: the guard is false, the
         # steps are skipped, the run is green. Returning the text unchanged
         # here is what maintenance_notes.txt warns is hard to notice, so the
-        # update stops and says what to add by hand instead.
+        # update stops and says how to indent the job instead.
         workflow_text = "jobs:\n  build:\n      steps:\n        - if: env.FOO == 'true'\n          run: echo build\n"
-        with self.assertRaisesRegex(CommandError, r"'build' job reads env\.FOO.*Add 'FOO: bar'"):
+        with self.assertRaisesRegex(CommandError, r"'build' job reads env\.FOO.*by two spaces.*by four"):
             ensure_workflow_job_env_entries(workflow_text, [("FOO", "bar")])
 
     def test_ensure_workflow_job_env_entries_recognizes_quoted_job_ids(self) -> None:
@@ -3951,8 +3951,37 @@ class BuilderTests(unittest.TestCase):
                         run: echo build
             """
         )
-        with self.assertRaisesRegex(CommandError, r"env\.FOO on line 4, outside every job.*Add 'FOO: bar'"):
+        with self.assertRaisesRegex(CommandError, r"env\.FOO on line 4, outside every job.*by two spaces.*by four"):
             ensure_workflow_job_env_entries(workflow_text, [("FOO", "bar")])
+
+    def test_ensure_workflow_job_env_entries_says_how_to_indent_a_job_it_cannot_read(self) -> None:
+        # Both messages used to say to add the variable by hand and run the
+        # update again. The owner here already has it, in the right place, and
+        # following that advice printed the same message forever: what is in
+        # the way is the indentation.
+        for name_indent, key_indent in ((4, 8), (2, 6)):
+            with self.subTest(name_indent=name_indent, key_indent=key_indent):
+
+                def workflow(name_at: int, keys_at: int) -> str:
+                    return (
+                        "jobs:\n"
+                        f"{' ' * name_at}build:\n"
+                        f"{' ' * keys_at}env:\n"
+                        f"{' ' * keys_at}  FOO: bar\n"
+                        f"{' ' * keys_at}steps:\n"
+                        f"{' ' * keys_at}  - if: env.FOO == 'true'\n"
+                        f"{' ' * keys_at}    run: echo build\n"
+                    )
+
+                with self.assertRaises(CommandError) as caught:
+                    ensure_workflow_job_env_entries(workflow(name_indent, key_indent), [("FOO", "bar")])
+                message = str(caught.exception)
+                self.assertIn("its name is indented by two spaces", message)
+                self.assertIn("own keys, such as 'steps:', by four", message)
+                self.assertNotIn("by hand", message)
+                # Doing what it says gets the update through.
+                fixed = workflow(2, 4)
+                self.assertEqual(ensure_workflow_job_env_entries(fixed, [("FOO", "bar")]), fixed)
 
     def test_validate_config_rejects_unsupported_base_image(self) -> None:
         app = self.make_app()
@@ -16441,6 +16470,37 @@ class BuilderTests(unittest.TestCase):
         keys = self.action_input_keys(app.patch_bluebuild_action_inputs(template))
         self.assertEqual(sorted(keys), ["build_opts", "chunkah", "push", "recipe"])
 
+    def test_patch_bluebuild_action_inputs_replaces_inputs_with_quoted_keys(self) -> None:
+        # `"push":` is the push input to YAML. Matched by spelling it stayed
+        # beside the one written here, and GitHub runs nothing from a workflow
+        # with a duplicate key. The last case is what such an update left
+        # behind, which the next one has to repair.
+        app = self.make_bluebuild_app()
+        head = (
+            "jobs:\n"
+            "  bluebuild:\n"
+            "    steps:\n"
+            "      - name: Build Custom Image\n"
+            "        uses: blue-build/github-action@v1.13\n"
+            "        with:\n"
+        )
+        expected = app.patch_bluebuild_action_inputs(f"{head}          recipe: recipe.yml\n")
+        broken = expected + "          \"push\": 'true'\n"
+        for workflow_text in (
+            f"{head}          recipe: recipe.yml\n          \"push\": 'true'\n",
+            f"{head}          'build_opts': --verbose\n          recipe: recipe.yml\n          chunkah : 'false'\n",
+            f"{head}          \"rechunk\": 'true'\n          'build_chunked_oci': 'true'\n          recipe: recipe.yml\n",
+            broken,
+        ):
+            with self.subTest(workflow_text=workflow_text):
+                result = app.patch_bluebuild_action_inputs(workflow_text)
+                self.assertEqual(result, expected)
+                self.assertEqual(app.patch_bluebuild_action_inputs(result), result)
+        self.assertEqual(
+            list(parse_block_yaml(expected)["jobs"]["bluebuild"]["steps"][0]["with"]),
+            ["push", "build_opts", "chunkah", "recipe"],
+        )
+
     def test_patch_bluebuild_action_inputs_patch_step_returns_empty_list_unchanged(self) -> None:
         # patch_workflow_steps's flush_step never calls patch_step with an
         # empty block in practice, but patch_step still guards for it; capture
@@ -18988,6 +19048,32 @@ class BuilderTests(unittest.TestCase):
             app.patch_disk_artifact_names(workflow_text),
         )
 
+    def test_patch_disk_artifact_names_writes_at_the_indent_of_the_owners_inputs(self) -> None:
+        # `with:` entries four in from the key are valid YAML. A name written
+        # at two closed the mapping under them, and the whole disk workflow
+        # stopped parsing.
+        app = self.make_app()
+        workflow_text = (
+            "jobs:\n"
+            "  build:\n"
+            "    steps:\n"
+            "      - name: Upload\n"
+            "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1\n"
+            "        with:\n"
+            "            # both formats\n"
+            "            path: output\n"
+            "            overwrite: true\n"
+        )
+        result = app.patch_disk_artifact_names(workflow_text)
+        self.assertEqual(
+            result, workflow_text + "            name: ${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}\n"
+        )
+        self.assertEqual(
+            parse_block_yaml(result)["jobs"]["build"]["steps"][0]["with"],
+            {"path": "output", "overwrite": True, "name": "${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}"},
+        )
+        self.assertEqual(app.patch_disk_artifact_names(result), result)
+
     def test_patch_disk_artifact_names_leaves_a_step_with_no_inputs_alone(self) -> None:
         # No `with:` block to add an input to. Guessing where one should go is
         # exactly the silent-corruption failure the patchers here avoid.
@@ -19122,6 +19208,34 @@ class BuilderTests(unittest.TestCase):
         )
         self.assertIn("    runs-on: ubuntu-99.04\n", result)
         self.assertNotIn("ubuntu-99.04-arm", result)
+
+    def test_patch_disk_workflow_platform_reads_a_quoted_or_commented_runner_choice(self) -> None:
+        # The dispatch input goes whatever the runner line looks like, so a
+        # choice left standing reads an input that is never set and always
+        # picks the ARM runner for an x86_64 image.
+        app = self.make_app()
+        choice = "${{ inputs.platform == 'amd64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}"
+        doubled = choice.replace("'", "''")
+        for value, runner in (
+            (f'"{choice}"', "ubuntu-24.04"),
+            (f"'{doubled}'", "ubuntu-24.04"),
+            (f"{choice} # x86 or ARM", "ubuntu-24.04 # x86 or ARM"),
+            (f'"{choice}"  # x86 or ARM', "ubuntu-24.04  # x86 or ARM"),
+        ):
+            with self.subTest(value=value):
+                result = app.patch_disk_workflow_platform(
+                    "on:\n"
+                    "  workflow_dispatch:\n"
+                    "    inputs:\n"
+                    "      platform:\n"
+                    "        type: choice\n"
+                    "jobs:\n"
+                    "  build:\n"
+                    f"    runs-on: {value}\n"
+                )
+                self.assertIn(f"    runs-on: {runner}\n", result)
+                self.assertNotIn("platform", result)
+                self.assertEqual(app.patch_disk_workflow_platform(result), result)
 
     def test_patch_disk_workflow_platform_drops_an_arm_only_step(self) -> None:
         app = self.make_app()
