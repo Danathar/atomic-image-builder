@@ -436,7 +436,9 @@ STALE_CHUNKAH_COMMENT_BLOCKS: tuple[str, ...] = tuple(
 GH_AUTH_PROBE = ("gh", "auth", "status", "--hostname", "github.com", "--active")
 PRECHECK_REQUIRED_TOOLS: tuple[str, ...] = ("gum", "git", "gh", "cosign")
 BREW_INSTALLABLE_TOOLS: tuple[str, ...] = ("gum", "git", "gh", "cosign")
-HOST_REQUIRED_TOOLS: tuple[str, ...] = ("dnf5", "rpm-ostree")
+# Not dnf5: Fedora leaves it out of the Silverblue and Kinoite its installer sets
+# up, and only package search and the name checks use it. preflight() warns.
+HOST_REQUIRED_TOOLS: tuple[str, ...] = ("rpm-ostree",)
 
 
 @dataclass(frozen=True)
@@ -3429,7 +3431,7 @@ class App:
                 self.menu_section(
                     "Host Requirements",
                     f"Missing host tools: {', '.join(host_tools)}",
-                    "This tool expects a supported rpm-ostree / bootc desktop image with dnf5 and rpm-ostree available.",
+                    "This tool expects a supported rpm-ostree / bootc desktop image with rpm-ostree available.",
                 )
                 print()
             # Esc here leaves just as Enter does: enter_to_continue() reads
@@ -3458,7 +3460,7 @@ class App:
             print()
             print(f"Missing host tools: {', '.join(host_tools)}")
             print()
-            print("This tool expects a supported rpm-ostree / bootc desktop image with dnf5 and rpm-ostree available.")
+            print("This tool expects a supported rpm-ostree / bootc desktop image with rpm-ostree available.")
         print()
 
     def menu_section(self, title: str, *lines: str) -> None:
@@ -3581,6 +3583,10 @@ class App:
         self.gum.success("git found")
         self.gum.success(f"GitHub CLI authenticated as: {self.github_user}")
         self.gum.success("cosign found (new repos can configure signing automatically)")
+        if not command_exists("dnf5"):
+            print()
+            self.gum.warn("dnf5 is not installed, so package search and package name checks are off.")
+            self.gum.hint("You can still type exact package names. A wrong name shows up when GitHub builds the image.")
 
         print()
         self.gum.enter_to_continue("Press Enter to continue...")
@@ -8173,6 +8179,7 @@ def usage_text() -> str:
             "",
             f"Requires {', '.join(PRECHECK_REQUIRED_TOOLS)} and a GitHub login (gh auth login).",
             f"Also requires {', '.join(HOST_REQUIRED_TOOLS)}, already present on rpm-ostree desktops.",
+            "Uses dnf5, when it is there, for package search and name checks.",
         ]
     )
 

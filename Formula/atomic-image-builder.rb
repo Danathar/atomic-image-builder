@@ -35,10 +35,11 @@ class AtomicImageBuilder < Formula
 
   def caveats
     <<~EOS
-      atomic-image-builder also needs dnf5 and rpm-ostree. Those come from the
+      atomic-image-builder also uses dnf5 and rpm-ostree. Those come from the
       host, not from Homebrew: it reads the host's package metadata and talks to
       the host's rpm-ostreed. The tool targets Fedora Atomic and Universal Blue
-      desktops, where both are already present.
+      desktops, where rpm-ostree is already present. Package search needs dnf5,
+      which some of them leave out.
 
       The installed command is `aib-tool`. If you also use the container
       wrapper from contrib/aib, that one stays `aib`; the names are kept
