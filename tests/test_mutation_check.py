@@ -378,7 +378,7 @@ class ReportTests(unittest.TestCase):
 
 
 class CheckTests(unittest.TestCase):
-    def test_runs_init_then_skips_then_exec_then_dump(self) -> None:
+    def test_runs_init_then_skips_then_baseline_then_exec_then_dump(self) -> None:
         calls = []
 
         def cosmic_ray(*args):
@@ -395,7 +395,7 @@ class CheckTests(unittest.TestCase):
             calls.append(("skip", session.name, lines, bool(spans)))
 
         def run_until(command, deadline):
-            calls.append(("cosmic-ray", command[-3]))
+            calls.append(("cosmic-ray", command[len(mutation_check.COSMIC_RAY)]))
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
             mutation_check, cosmic_ray=cosmic_ray, git=git, skip_unwanted=skip, run_until=run_until
@@ -409,6 +409,7 @@ class CheckTests(unittest.TestCase):
                 ("cosmic-ray", "init"),
                 ("git", ("diff", "-U0", "origin/main", "--", "coverage_badge.py")),
                 ("skip", "coverage_badge.py.sqlite", {1, 2}, True),
+                ("cosmic-ray", "baseline"),
                 ("cosmic-ray", "exec"),
                 ("cosmic-ray", "dump"),
             ],
@@ -594,6 +595,11 @@ class BudgetTests(unittest.TestCase):
         self.assertIn("No surviving mutant outside the ledger among the mutants that ran.", out)
         self.assertNotIn("No module in the mutation table changed.", out)
 
+    def test_every_module_past_the_budget_is_listed(self) -> None:
+        with mock.patch.object(mutation_check.time, "monotonic", side_effect=[0.0, 3000.0, 3000.0]):
+            _, out = self.run_main([], git=mock.Mock(return_value="atomic_image_builder.py\ncoverage_badge.py\n"))
+        self.assertIn("Modules not started: `atomic_image_builder.py`, `coverage_badge.py`.", out)
+
     def test_zero_means_no_limit(self) -> None:
         check = mock.Mock(return_value=({"killed": 1}, []))
         code, out = self.run_main(["--budget-minutes", "0"], check=check, git=mock.Mock(return_value="coverage_badge.py\n"))
@@ -604,6 +610,86 @@ class BudgetTests(unittest.TestCase):
     def test_rejects_a_negative_budget(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             mutation_check.main(["--base", "b", "--budget-minutes", "-1"])
+
+
+# Stands in for cosmic-ray when the tests of atomic_image_builder.py already
+# fail. Its judge counts any failing test run as a killed mutant, so `dump`
+# holds nothing but killed ones, as a real run's does.
+FAKE_FAILING_BASELINE = """
+import sys
+from pathlib import Path
+
+if sys.argv[1] == "baseline" and "atomic_image_builder" in sys.argv[2]:
+    sys.exit("Baseline failed.")
+elif sys.argv[1] == "dump":
+    print((Path(__file__).parent / "dump").read_text())
+"""
+
+# Stands in for a cosmic-ray whose unmutated test run outlives the budget.
+FAKE_SLOW_BASELINE = """
+import os, sys, time
+from pathlib import Path
+
+here = Path(__file__).parent
+if sys.argv[1] == "baseline":
+    (here / "baseline").write_text(str(os.getpid()))
+    time.sleep(60)
+elif sys.argv[1] == "dump":
+    print((here / "dump").read_text())
+"""
+
+
+class BaselineTests(unittest.TestCase):
+    """The tests have to pass without a mutant before they can judge one."""
+
+    def run_main(self, fake: str, outcome: str | None, *changed: str, budget: str = "0") -> tuple[int, str, str]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in changed:
+            (self.root / name).write_text("x = 1\n")
+        (self.root / "fake.py").write_text(fake)
+        (self.root / "dump").write_text(dump_row("core/NumberReplacer", 1, outcome, module="coverage_badge.py"))
+        (self.root / "ledger.json").write_text(json.dumps({"accepted": []}))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.multiple(
+            mutation_check,
+            ROOT=self.root,
+            COSMIC_RAY=(sys.executable, str(self.root / "fake.py")),
+            git=mock.Mock(side_effect=lambda *args: "\n".join(changed) if "--name-only" in args else ""),
+            skip_unwanted=mock.Mock(),
+        ), mock.patch.object(mutation_check.os, "chdir"), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = mutation_check.main(
+                ["--base", "b", "--ledger", str(self.root / "ledger.json"), "--budget-minutes", budget]
+            )
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_a_module_whose_tests_already_fail_is_not_reported_as_clean(self) -> None:
+        code, out, err = self.run_main(FAKE_FAILING_BASELINE, "killed", "atomic_image_builder.py")
+        self.assertEqual(code, 1, f"tests that fail without a mutant gave a passing check:\n{out}")
+        self.assertIn("- `atomic_image_builder.py`: **not checked.** Its tests fail", out)
+        self.assertIn(f"`PYTHONPATH=tests python3 -m unittest {' '.join(TARGETS['atomic_image_builder.py'])}`", out)
+        self.assertNotIn("No surviving mutant", out)
+        self.assertNotIn("killed", out)
+        self.assertIn("Baseline failed.", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_the_other_modules_are_still_checked(self) -> None:
+        code, out, _ = self.run_main(FAKE_FAILING_BASELINE, "killed", "atomic_image_builder.py", "coverage_badge.py")
+        self.assertEqual(code, 1, f"tests that fail without a mutant gave a passing check:\n{out}")
+        self.assertIn("- `coverage_badge.py`: 1 killed\n", out)
+        self.assertIn("- `atomic_image_builder.py`: **not checked.**", out)
+        self.assertIn("No surviving mutant outside the ledger among the mutants that ran.", out)
+
+    def test_the_time_budget_covers_the_unmutated_run(self) -> None:
+        started = time.monotonic()
+        code, out, _ = self.run_main(FAKE_SLOW_BASELINE, None, "coverage_badge.py", budget="0.1")
+        self.assertTrue((self.root / "baseline").exists(), "the tests were never run without a mutant")
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertFalse(running(int((self.root / "baseline").read_text())), "the unmutated run outlived the budget")
+        self.assertEqual(code, 1)
+        self.assertIn("0.1-minute time budget ran out. Mutants not run: 1.", out)
+        self.assertNotIn("not checked", out)
 
 
 class RunUntilTests(unittest.TestCase):
