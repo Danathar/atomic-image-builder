@@ -436,7 +436,9 @@ STALE_CHUNKAH_COMMENT_BLOCKS: tuple[str, ...] = tuple(
 GH_AUTH_PROBE = ("gh", "auth", "status", "--hostname", "github.com", "--active")
 PRECHECK_REQUIRED_TOOLS: tuple[str, ...] = ("gum", "git", "gh", "cosign")
 BREW_INSTALLABLE_TOOLS: tuple[str, ...] = ("gum", "git", "gh", "cosign")
-HOST_REQUIRED_TOOLS: tuple[str, ...] = ("dnf5", "rpm-ostree")
+# Not dnf5: Fedora leaves it out of the Silverblue and Kinoite its installer sets
+# up, and only package search and the name checks use it. preflight() warns.
+HOST_REQUIRED_TOOLS: tuple[str, ...] = ("rpm-ostree",)
 
 
 @dataclass(frozen=True)
@@ -556,6 +558,13 @@ BASE_IMAGES: tuple[BaseImage, ...] = (
 )
 
 
+# One package per desktop in BASE_IMAGES. `dnf5 remove -y` also removes whatever
+# needs the packages it is given, so taking out a library can take the desktop
+# with it, and the build would still pass. With these protected, dnf5 stops and
+# names the package that is in the way. It adds them to its own protected list.
+PROTECTED_DESKTOP_PACKAGES = ("gnome-shell", "plasma-workspace", "sway", "budgie-desktop", "cosmic-session")
+
+
 def supported_base_image_names() -> str:
     return ", ".join(image.name for image in BASE_IMAGES)
 
@@ -614,10 +623,14 @@ INITRAMFS_SCAN_FIELDS: tuple[tuple[str, str], ...] = (
     ("initramfs-args", "Custom initramfs arguments"),
 )
 
-COMMON_SERVICES: tuple[tuple[str, str], ...] = (
-    ("SSH remote access", "sshd.service"),
-    ("Tailscale VPN", "tailscaled.service"),
-    ("Cockpit web admin", "cockpit.socket"),
+# Label, unit, and the package to install with it. Not every base image has
+# Tailscale or Cockpit, and enabling a unit that is not there fails the build.
+# All of them have openssh-server. `cockpit` pulls in cockpit-ws, which owns the
+# socket, and the parts that make the web page usable.
+COMMON_SERVICES: tuple[tuple[str, str, str], ...] = (
+    ("SSH remote access", "sshd.service", ""),
+    ("Tailscale VPN", "tailscaled.service", "tailscale"),
+    ("Cockpit web admin", "cockpit.socket", "cockpit"),
 )
 
 
@@ -1097,6 +1110,15 @@ def image_reference_tag_and_digest(image_ref: str) -> tuple[str, str]:
     ref, _, digest = image_ref.partition("@")
     _, _, tag = ref.rsplit("/", 1)[-1].partition(":")
     return tag, digest
+
+
+def is_supported_fedora_tag(image: BaseImage, tag: str) -> bool:
+    # A Fedora release that is not end of life is the host's own choice. The
+    # curated tag follows the system this tool runs on, which under `aib` is
+    # a container, so offering it could move the host up or down a release.
+    return image.provider == "Fedora Atomic" and (
+        tag == "rawhide" or (tag.isdigit() and int(tag) >= int(FEDORA_ATOMIC_FALLBACK_TAG))
+    )
 
 
 def format_daily_rebuild_note(
@@ -3448,7 +3470,7 @@ class App:
                 self.menu_section(
                     "Host Requirements",
                     f"Missing host tools: {', '.join(host_tools)}",
-                    "This tool expects a supported rpm-ostree / bootc desktop image with dnf5 and rpm-ostree available.",
+                    "This tool expects a supported rpm-ostree / bootc desktop image with rpm-ostree available.",
                 )
                 print()
             # Esc here leaves just as Enter does: enter_to_continue() reads
@@ -3477,7 +3499,7 @@ class App:
             print()
             print(f"Missing host tools: {', '.join(host_tools)}")
             print()
-            print("This tool expects a supported rpm-ostree / bootc desktop image with dnf5 and rpm-ostree available.")
+            print("This tool expects a supported rpm-ostree / bootc desktop image with rpm-ostree available.")
         print()
 
     def menu_section(self, title: str, *lines: str) -> None:
@@ -3600,6 +3622,10 @@ class App:
         self.gum.success("git found")
         self.gum.success(f"GitHub CLI authenticated as: {self.github_user}")
         self.gum.success("cosign found (new repos can configure signing automatically)")
+        if not command_exists("dnf5"):
+            print()
+            self.gum.warn("dnf5 is not installed, so package search and package name checks are off.")
+            self.gum.hint("You can still type exact package names. A wrong name shows up when GitHub builds the image.")
 
         print()
         self.gum.enter_to_continue("Press Enter to continue...")
@@ -3777,7 +3803,8 @@ class App:
             return
         print()
         self.gum.hint("Without your system's details, the base image has to be chosen by hand.")
-        self.gum.hint("Running through the aib wrapper or distrobox lets the tool read it for you.")
+        self.gum.hint("Running through the aib wrapper lets the tool read it for you.")
+        self.gum.hint("In a distrobox, hand it over first, as docs/installing.md#distrobox shows.")
         print()
         if self.gum.confirm("Choose a base image and continue?", default=True):
             self.create_new_image()
@@ -3905,8 +3932,25 @@ class App:
             # it, so settle it here rather than at "Start GitHub build".
             matched = self.match_base_image(self.config.base_image_uri)
             self.gum.warn("BlueBuild cannot use a digest-pinned base image, and your system is pinned to one.")
-            if matched and self.gum.confirm(f"Use the tagged {matched.image_uri} instead?", default=True):
-                self.config.base_image_uri = matched.image_uri
+            tagged_uri = matched.image_uri if matched else ""
+            question = f"Use the tagged {tagged_uri} instead?"
+            default = True
+            if matched and matched.provider == "Fedora Atomic":
+                pinned_tag, _ = image_reference_tag_and_digest(self.config.base_image_uri)
+                if is_supported_fedora_tag(matched, pinned_tag):
+                    # Drop only the digest, so the host stays on its release.
+                    tagged_uri = self.config.base_image_uri.partition("@")[0]
+                    question = f"Use the tagged {tagged_uri} instead?"
+                elif not pinned_tag:
+                    # A bare digest does not say which release it is, so the
+                    # curated tag may be a move to another one. Name it, and
+                    # do not let Enter alone accept it.
+                    release, _ = image_reference_tag_and_digest(tagged_uri)
+                    self.gum.hint("The digest does not say which Fedora release your system is on.")
+                    question = f"Use Fedora release {release} ({tagged_uri}) instead?"
+                    default = False
+            if matched and self.gum.confirm(question, default=default):
+                self.config.base_image_uri = tagged_uri
             else:
                 self.config.method = "containerfile"
                 self.gum.hint("Using the Containerfile method instead, which supports digest pins.")
@@ -4285,7 +4329,9 @@ class App:
     def select_common_services(self) -> None:
         self.gum.header("Common Services")
         self.gum.controls("Up/Down move", "x select", "Enter save", "Esc back", "Ctrl+C quit")
-        label_to_service = {f"{label} ({service})": service for label, service in COMMON_SERVICES}
+        label_to_service = {f"{label} ({service})": service for label, service, _package in COMMON_SERVICES}
+        service_packages = {service: package for _label, service, package in COMMON_SERVICES if package}
+        self.gum.hint(f"Not every base image has these packages, so ticking their service adds them: {', '.join(service_packages.values())}.")
         options = list(label_to_service)
         selected = [label for label, service in label_to_service.items() if service in self.config.services]
         try:
@@ -4302,6 +4348,8 @@ class App:
         remaining = [service for service in self.config.services if service not in label_to_service.values()]
         chosen_services = [label_to_service[label] for label in picked]
         self.config.services = unique([*remaining, *chosen_services])
+        needed = [service_packages[service] for service in chosen_services if service in service_packages]
+        self.config.packages = unique([*self.config.packages, *needed])
         self.gum.success(f"Total services configured: {len(self.config.services)}")
 
     def add_services_manually(self) -> None:
@@ -4641,12 +4689,7 @@ class App:
         # about: the tag matches, and the digest is what the host asked for.
         scanned_tag, scanned_digest = image_reference_tag_and_digest(base)
         curated_tag, _ = image_reference_tag_and_digest(matched.image_uri)
-        # A Fedora release that is not end of life is the host's own choice. The
-        # curated tag follows the system this tool runs on, which under `aib` is
-        # a container, so offering it could move the host up or down a release.
-        supported_fedora = matched.provider == "Fedora Atomic" and (
-            scanned_tag == "rawhide" or (scanned_tag.isdigit() and int(scanned_tag) >= int(FEDORA_ATOMIC_FALLBACK_TAG))
-        )
+        supported_fedora = is_supported_fedora_tag(matched, scanned_tag)
         if curated_tag and scanned_tag != curated_tag and (scanned_tag or scanned_digest) and not supported_fedora:
             if scanned_tag:
                 self.gum.warn(
@@ -4710,6 +4753,14 @@ class App:
             self.gum.header("Packages To Carry Over")
             self.gum.controls("Up/Down move", "x select", "Enter continue", "Esc back", "Ctrl+C quit")
             self.menu_section("Selection", "Leave everything unselected if you want to skip carrying these packages over.")
+            # The status JSON does not say which repository a package came from,
+            # so the tool cannot sort these out for the user.
+            self.menu_section(
+                "Packages From Other Repositories",
+                "Your image can only install packages from the repositories its base image has turned on.",
+                "One from anywhere else (RPM Fusion, a COPR, a vendor such as Google) fails the build, so untick it.",
+                "You can keep a COPR package if you add its COPR in Software Selection.",
+            )
             print()
             try:
                 selected = self.gum.choose(
@@ -5677,6 +5728,11 @@ class App:
         remaining = [package for package in unique(packages) if results[package] is not True]
         if remaining:
             results.update(self.lookup_host_packages(remaining, resolve_provides=False))
+        if os.environ.get("AIB_DISABLE_LOCAL_BUILD"):
+            # Set by the container image, where rpm sees the container's
+            # packages and not the host's. "Not found" is then not an answer,
+            # so keep the name as unchecked. build.sh skips it if it is wrong.
+            results = {package: found or None for package, found in results.items()}
         return results
 
     def lookup_installed_host_packages(self, packages: Sequence[str]) -> dict[str, bool | None]:
@@ -7779,7 +7835,14 @@ class App:
                 *brew_setup_staging_run_lines(indent="        "),
             ])
 
-        if self.config.copr_repos or self.config.packages or self.config.removed_packages:
+        if self.config.removed_packages:
+            # The dnf module runs remove and install as two transactions, which
+            # breaks a swap (see package_change_lines). It has no setting for
+            # that, so a removal runs build.sh's own commands instead. The
+            # script module only sets -eu, hence the first line.
+            script = "\n".join(["set -ouex pipefail", "", *self.package_change_lines()]).rstrip()
+            lines.extend(["", "  - type: script", "    snippets:", "      - |", textwrap.indent(script, " " * 8)])
+        elif self.config.copr_repos or self.config.packages:
             lines.extend(["", "  - type: dnf"])
             if self.config.copr_repos:
                 # BlueBuild's dnf module leaves the COPRs it enabled in place
@@ -7792,10 +7855,6 @@ class App:
             if self.config.packages:
                 lines.extend(["    install:", "      packages:"])
                 for pkg in self.config.packages:
-                    lines.append(f"        - {yaml_scalar(pkg)}")
-            if self.config.removed_packages:
-                lines.extend(["    remove:", "      packages:"])
-                for pkg in self.config.removed_packages:
                     lines.append(f"        - {yaml_scalar(pkg)}")
 
         if self.config.services:
@@ -7981,16 +8040,33 @@ class App:
                 "",
             ]
         )
+        lines.extend(self.package_change_lines())
+        if self.config.services:
+            lines.append("# Enable systemd services")
+            for service in self.config.services:
+                lines.append(f"systemctl enable {shell_quote(service)}")
+            lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
+
+    def package_change_lines(self) -> list[str]:
+        # The package part of build.sh, shared with the BlueBuild recipe so
+        # both methods build the same image.
+        lines: list[str] = []
         if self.config.copr_repos:
             lines.append("# Enable COPR repositories")
             for repo in self.config.copr_repos:
                 lines.append(f"dnf5 -y copr enable {shell_quote(repo)}")
             lines.append("")
-        if self.config.removed_packages:
+        # Asking one transaction to remove and install the same name is a
+        # contradiction dnf5 can refuse. The image should end up with it.
+        removed = [pkg for pkg in self.config.removed_packages if pkg not in self.config.packages]
+        protected = ",".join(name for name in PROTECTED_DESKTOP_PACKAGES if name not in removed)
+        protect = f"--setopt=protected_packages={protected}"
+        if removed:
             lines.append("# Remove packages from the base image when they are installed")
             lines.append("packages_to_remove=()")
             lines.append("for pkg in \\")
-            for pkg in self.config.removed_packages:
+            for pkg in removed:
                 lines.append(f"    {shell_quote(pkg)} \\")
             lines[-1] = lines[-1].removesuffix(" \\")
             lines.extend(
@@ -8002,13 +8078,40 @@ class App:
                     '        echo "Skipping removal of $pkg because it is not installed in the base image."',
                     "    fi",
                     "done",
-                    'if ((${#packages_to_remove[@]})); then',
-                    '    dnf5 remove -y "${packages_to_remove[@]}"',
+                ]
+            )
+        if removed and self.config.packages:
+            # One transaction, so a replacement is there to keep what needed
+            # the removed package. In two, `dnf5 remove` first takes all of
+            # that along. --allowerasing gives "do" the same removals as
+            # `dnf5 remove`; without it, it refuses if anything else has to go.
+            lines.extend(["", "# Install packages, in the same transaction as the removals", "packages_to_install=("])
+            lines.extend(f"    {shell_quote(pkg)}" for pkg in self.config.packages)
+            lines.extend(
+                [
+                    ")",
+                    "if ((${#packages_to_remove[@]})); then",
+                    f"    dnf5 do -y --allowerasing {protect} \\",
+                    '        --action=remove "${packages_to_remove[@]}" \\',
+                    '        --action=install "${packages_to_install[@]}"',
+                    "else",
+                    '    dnf5 install -y "${packages_to_install[@]}"',
                     "fi",
                     "",
                 ]
             )
-        if self.config.packages:
+        elif removed:
+            lines.extend(
+                [
+                    "if ((${#packages_to_remove[@]})); then",
+                    f'    dnf5 remove -y {protect} "${{packages_to_remove[@]}}"',
+                    "fi",
+                    "",
+                    "# dnf5 install -y <your-packages-here>",
+                    "",
+                ]
+            )
+        elif self.config.packages:
             lines.append("# Install packages")
             lines.append("dnf5 install -y \\")
             for index, pkg in enumerate(self.config.packages):
@@ -8026,12 +8129,7 @@ class App:
             lines.append("# Clean dnf metadata before the final image is committed")
             lines.append("dnf5 clean all")
             lines.append("")
-        if self.config.services:
-            lines.append("# Enable systemd services")
-            for service in self.config.services:
-                lines.append(f"systemctl enable {shell_quote(service)}")
-            lines.append("")
-        return "\n".join(lines).rstrip() + "\n"
+        return lines
 
     def generate_readme(self) -> str:
         # The generated project README is intentionally brief and practical:
@@ -8284,6 +8382,7 @@ def usage_text() -> str:
             "",
             f"Requires {', '.join(PRECHECK_REQUIRED_TOOLS)} and a GitHub login (gh auth login).",
             f"Also requires {', '.join(HOST_REQUIRED_TOOLS)}, already present on rpm-ostree desktops.",
+            "Uses dnf5, when it is there, for package search and name checks.",
         ]
     )
 
