@@ -604,6 +604,20 @@ Offering ARM again is not a runner label away. It needs the image workflow to
 build and publish the ARM variant first; only then is the disk side worth
 changing back.
 
+An Update Keeps a Newer Action Version
+--------------------------------------
+Generated repositories ship .github/dependabot.yml, so an owner can merge an
+action release this tool does not pin yet. pin_action_uses_line() keeps such a
+line (uses_ref_is_newer()) and rewrites every other ref of a known action to the
+pin, as before. The version comes from the comment after a full SHA, or from a
+tag ref, and only the parts both versions have are compared, which is also how
+the weekly freshness audit reads a label.
+
+Known limits. A pin labelled `v7` cannot tell v7.1.0 from v7.0.0, so v7.1.0 goes
+back to the pin; label a pin with its full version to keep minor releases. The
+comment is trusted, not checked against GitHub: the tool patches text and does
+not look up commits. A newer tag ref (`@v8`) stays a tag.
+
 remove-unwanted-software Pin Tracks a Branch, Not a Tag
 -------------------------------------------------------
 Since the 1dd3b65 snapshot refresh, upstream image-template pins

@@ -1491,6 +1491,33 @@ def step_uses_action(step_lines: Sequence[str], action: str) -> bool:
     )
 
 
+def action_version(text: str) -> tuple[int, ...] | None:
+    """Read an action version like `v4.1.4` or `v7` as numbers, or None."""
+    match = re.fullmatch(r"v(\d+(?:\.\d+)*)", text)
+    return tuple(int(part) for part in match.group(1).split(".")) if match else None
+
+
+def uses_ref_is_newer(ref: str, suffix: str, label: str) -> bool:
+    """Whether a `uses:` line is already at a later version than the pin `label`.
+
+    The version is the ref itself when that is a tag, and the first word of
+    the comment when the ref is a full SHA -- where Dependabot, Renovate and
+    this tool all write it. Only the parts both versions have are compared:
+    a pin labelled `v7` says nothing about minor releases, so `v7.0.0` is not
+    newer than it. A branch, or a SHA with no version beside it, is not known
+    to be newer, and neither is anything next to a pin that names a branch.
+    """
+    written = ref
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        comment = re.match(r"\s+#\s*(\S+)", suffix)
+        written = comment.group(1) if comment else ""
+    theirs, ours = action_version(written), action_version(label)
+    if theirs is None or ours is None:
+        return False
+    shared = min(len(theirs), len(ours))
+    return theirs[:shared] > ours[:shared]
+
+
 def pin_action_uses_line(line: str) -> str:
     # When patching upstream workflow text, we rewrite "uses:" lines to pinned
     # SHAs. This avoids supply-chain drift if an upstream tag ever changes.
@@ -1506,8 +1533,8 @@ def pin_action_uses_line(line: str) -> str:
     match = WORKFLOW_USES_LINE_RE.fullmatch(line)
     if not match:
         return line
-    prefix, quote, action, _ref, _suffix = match.groups()
-    pin = ACTION_REF_PINS.get(f"{action}@{_ref}") or ACTION_PINS.get(action)
+    prefix, quote, action, ref, suffix = match.groups()
+    pin = ACTION_REF_PINS.get(f"{action}@{ref}") or ACTION_PINS.get(action)
     if not pin:
         return line
     sha, label = pin
@@ -1522,6 +1549,12 @@ def pin_action_uses_line(line: str) -> str:
     current = ACTION_PINS.get(action)
     if current is not None and current[0] == sha:
         label = current[1]
+    # Generated repositories ship a Dependabot config for their actions, so
+    # between two releases of this tool an owner can be ahead of its pins.
+    # Writing the pin back would undo a bump they reviewed and merged, the way
+    # an update once undid a newer cosign-release (#347).
+    if uses_ref_is_newer(ref, suffix, label):
+        return line
     return f"{prefix}{quote}{action}@{sha}{quote} # {label}"
 
 
