@@ -13,18 +13,26 @@ mutant the ledger in .mutation-survivors.json has not already accepted.
 It mutates the files in place, one mutant at a time, and cosmic-ray restores
 each file afterwards. Run it in a checkout you are not editing.
 
-Exit status: 0 when no unaccepted mutant survives, 1 when one does, 2 when
-cosmic-ray itself fails.
+--budget-minutes bounds the whole run, so a large change still gets a report
+before the CI job's own limit: when it runs out, cosmic-ray and its test
+processes are stopped, the module's text is put back, and the report says what
+was not run. 0 means no limit.
+
+Exit status: 0 when every mutant ran and no unaccepted one survives, 1 when one
+survives or the budget ran out first, 2 when cosmic-ray itself fails.
 """
 
 import argparse
 import ast
+import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -94,6 +102,9 @@ KEPT_SWAPS = {
 }
 
 TIMEOUT_SECONDS = 120.0
+# Under the mutation job's 60 minutes in ci.yml, leaving time for its setup.
+BUDGET_MINUTES = 50.0
+COSMIC_RAY = (sys.executable, "-m", "cosmic_ray.cli")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -253,10 +264,20 @@ def outcomes(dump: str) -> dict[str, int]:
     return counts
 
 
-def report(results: dict[str, tuple[dict[str, int], list[dict]]], accepted) -> tuple[str, int]:
-    """Markdown for every target that ran, and how many survivors are new."""
+def not_run(results: dict[str, tuple[dict[str, int], list[dict]]]) -> int:
+    """How many mutants the time budget left without a result."""
+    return sum(counts.get("not run", 0) for counts, _ in results.values())
+
+
+def report(
+    results: dict[str, tuple[dict[str, int], list[dict]]],
+    accepted,
+    unstarted: list[str] | tuple[str, ...] = (),
+    budget_minutes: float = BUDGET_MINUTES,
+) -> tuple[str, int]:
+    """Markdown for every changed target, and how many survivors are new."""
     out = ["## Mutation check", ""]
-    if not results:
+    if not results and not unstarted:
         out.append("No module in the mutation table changed.")
         return "\n".join(out) + "\n", 0
     new = []
@@ -264,9 +285,20 @@ def report(results: dict[str, tuple[dict[str, int], list[dict]]], accepted) -> t
         summary = ", ".join(f"{counts[k]} {k}" for k in sorted(counts) if k != "skipped")
         out.append(f"- `{target}`: {summary or 'no mutant on a changed line'}")
         new.extend(s for s in found if not is_accepted(s, accepted))
+    out.extend(f"- `{target}`: not started" for target in unstarted)
     out.append("")
+    missed = not_run(results)
+    incomplete = bool(missed or unstarted)
+    if incomplete:
+        modules = ", ".join(f"`{target}`" for target in unstarted) or "none"
+        out += [
+            f"**Incomplete run:** the {budget_minutes:g}-minute time budget ran out. "
+            f"Mutants not run: {missed}. Modules not started: {modules}.",
+            "",
+        ]
     if not new:
-        out.append("No surviving mutant outside the ledger.")
+        scope = " among the mutants that ran" if incomplete else ""
+        out.append(f"No surviving mutant outside the ledger{scope}.")
         return "\n".join(out) + "\n", 0
     out += [
         f"{len(new)} surviving mutant(s) are not in `.mutation-survivors.json`. "
@@ -302,20 +334,110 @@ def git(*args: str) -> str:
 
 
 def cosmic_ray(*args: str) -> str:
-    return subprocess.run(
-        [sys.executable, "-m", "cosmic_ray.cli", *args], check=True, capture_output=True, text=True
-    ).stdout
+    return subprocess.run([*COSMIC_RAY, *args], check=True, capture_output=True, text=True).stdout
 
 
-def check(target: str, base: str, workdir: Path) -> tuple[dict[str, int], list[dict]]:
-    """Mutate the lines of `target` that differ from `base`; return the outcome."""
+def descendants(listing: str, root: int) -> list[int]:
+    """`root` and every process below it, from `ps -o pid= -o ppid=` output."""
+    children = {}
+    for line in listing.splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    found = [root]
+    for pid in found:
+        found.extend(children.get(pid, []))
+    return found
+
+
+def send(pid: int, signum: int) -> None:
+    """Signal `pid`, and the process group it leads if it leads one."""
+    for kill in (os.killpg, os.kill):
+        # No such group, or (macOS) one holding only zombies.
+        with contextlib.suppress(OSError):
+            kill(pid, signum)
+
+
+def stop_tree(root: int) -> None:
+    """Kill `root`, a process this script started, and everything below it.
+
+    cosmic-ray starts each test command in a session of its own, so killing
+    cosmic-ray's group alone would leave the tests running. Every process is
+    paused before any is killed: a killed parent's children are reparented and
+    can no longer be found, and a running one can start more.
+    """
+    paused = set()
+    send(root, signal.SIGSTOP)
+    try:
+        while True:
+            listing = subprocess.run(
+                ["ps", "-A", "-o", "pid=", "-o", "ppid="], check=True, capture_output=True, text=True
+            ).stdout
+            found = set(descendants(listing, root)) - paused
+            if not found:
+                break
+            for pid in found:
+                send(pid, signal.SIGSTOP)
+            paused |= found
+    finally:
+        # The root too, so a failed listing cannot leave it paused for ever.
+        for pid in paused | {root}:
+            send(pid, signal.SIGKILL)
+
+
+def exit_on_signal(signum, _frame) -> None:
+    raise SystemExit(128 + signum)
+
+
+def run_until(command: list[str], deadline: float | None) -> None:
+    """Run `command`, stopping it and its children at `deadline` (a
+    time.monotonic() value). None means no deadline."""
+    # In a session of its own, the command no longer gets the signals sent to
+    # this script's group, so turn them into an exit that stops it.
+    previous = {
+        signum: signal.signal(signum, exit_on_signal)
+        for signum in (signal.SIGTERM, signal.SIGHUP)
+        if signal.getsignal(signum) == signal.SIG_DFL
+    }
+    try:
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+        ) as process:
+            try:
+                timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return
+            finally:
+                if process.poll() is None:
+                    stop_tree(process.pid)
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command, stdout, stderr)
+
+
+def check(
+    target: str, base: str, workdir: Path, deadline: float | None = None
+) -> tuple[dict[str, int], list[dict]]:
+    """Mutate the lines of `target` that differ from `base`; return the outcome.
+
+    Mutants still pending at `deadline` are counted as "not run".
+    """
     config = workdir / (target.replace("/", "_") + ".toml")
     session = config.with_suffix(".sqlite")
     config.write_text(config_text(target, TARGETS[target]), encoding="utf-8")
     cosmic_ray("init", str(config), str(session))
     lines = changed_lines(git("diff", "-U0", base, "--", target))
-    skip_unwanted(session, lines, annotation_spans((ROOT / target).read_text(encoding="utf-8")))
-    cosmic_ray("exec", str(config), str(session))
+    module = ROOT / target
+    skip_unwanted(session, lines, annotation_spans(module.read_text(encoding="utf-8")))
+    original = module.read_bytes()
+    try:
+        run_until([*COSMIC_RAY, "exec", str(config), str(session)], deadline)
+    finally:
+        # A stopped cosmic-ray never puts its mutant back.
+        if module.read_bytes() != original:
+            module.write_bytes(original)
     dump = cosmic_ray("dump", str(session))
     return outcomes(dump), survivors(dump, ROOT)
 
@@ -324,23 +446,36 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", required=True, help="the git revision the change is compared against")
     parser.add_argument("--ledger", type=Path, default=LEDGER, help="the accepted-survivor ledger")
+    parser.add_argument(
+        "--budget-minutes",
+        type=float,
+        default=BUDGET_MINUTES,
+        help="time limit for the whole run; 0 means none (default: %(default)g)",
+    )
     args = parser.parse_args(argv)
+    if not args.budget_minutes >= 0:
+        parser.error("--budget-minutes must be 0 or more")
+    deadline = time.monotonic() + args.budget_minutes * 60 if args.budget_minutes else None
 
     accepted = load_ledger(args.ledger)
     # --diff-filter=d leaves out a module the change deleted or renamed away: it no longer exists to mutate.
     changed = set(git("diff", "--name-only", "--diff-filter=d", args.base, "--", *TARGETS).splitlines())
     results = {}
+    unstarted = []
     os.chdir(ROOT)
     try:
         with tempfile.TemporaryDirectory() as workdir:
             for target in sorted(changed & TARGETS.keys()):
-                results[target] = check(target, args.base, Path(workdir))
+                if deadline is not None and time.monotonic() >= deadline:
+                    unstarted.append(target)
+                else:
+                    results[target] = check(target, args.base, Path(workdir), deadline)
     except subprocess.CalledProcessError as error:
         print(f"mutation check failed: {' '.join(error.cmd)}\n{error.stderr}", file=sys.stderr)
         return 2
-    text, new = report(results, accepted)
+    text, new = report(results, accepted, unstarted, args.budget_minutes)
     print(text, end="")
-    return 1 if new else 0
+    return 1 if new or unstarted or not_run(results) else 0
 
 
 if __name__ == "__main__":
