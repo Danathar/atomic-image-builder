@@ -5160,6 +5160,11 @@ class App:
         # the user's global git config already being set. We always configure a
         # local author identity before committing so first-time users do not hit
         # "please tell me who you are" commit failures.
+        #
+        # The same goes for the push. A gh login does not always give git a
+        # password for github.com, so add gh as a credential helper. git asks
+        # the helpers in the user's own config first.
+        run(["git", "config", "credential.https://github.com.helper", "!gh auth git-credential"], cwd=repo_dir)
         login = self.github_user or self.config.github_user or TOOL_SLUG
         name = self.github_user or self.config.github_user or TOOL_NAME
         email = f"{login}@users.noreply.github.com"
@@ -5815,7 +5820,12 @@ class App:
                 self.seed_project_template(tmpdir)
                 branch = self.repo_default_branch(owner, repo)
                 run(["git", "init", "-b", branch], cwd=tmpdir)
-                run(["git", "remote", "add", "origin", f"https://github.com/{owner}/{repo}.git"], cwd=tmpdir)
+                # Ask gh which address to push to, as "gh repo clone" does for
+                # an update. A login that chose SSH often has a key and nothing
+                # that works over HTTPS.
+                protocol = run(["gh", "config", "get", "git_protocol", "--host", "github.com"], check=False).stdout.strip()
+                remote = f"git@github.com:{owner}/{repo}.git" if protocol == "ssh" else f"https://github.com/{owner}/{repo}.git"
+                run(["git", "remote", "add", "origin", remote], cwd=tmpdir)
                 self.configure_temp_repo_git_identity(tmpdir)
                 self.write_project_files(tmpdir, include_workflow=True, default_branch=branch)
                 run(["git", "add", "-A"], cwd=tmpdir)

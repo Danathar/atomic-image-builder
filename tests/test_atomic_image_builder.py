@@ -7224,6 +7224,85 @@ class BuilderTests(unittest.TestCase):
         self.assertIn(["git", "config", "user.email", "example@users.noreply.github.com"], run_calls)
         self.assertIn(["git", "commit", "-m", f"Initial image configuration via {TOOL_SLUG}"], run_calls)
 
+    def remote_added_by_do_build(self, git_protocol: str) -> list[str]:
+        """The address do_build pushes a new repo to when gh's git_protocol setting is ``git_protocol``.
+
+        An empty string stands for a gh that cannot answer and exits 1.
+        """
+        app = self.make_app()
+        app.github_available = True
+        app.github_user = "example"
+        app.gum = GumStub()
+        remotes: list[str] = []
+
+        def fake_run(args, *, check=True, **_kwargs):
+            if args[:3] == ["gh", "repo", "view"]:
+                return subprocess.CompletedProcess(list(args), 1, "", "")
+            if args[:4] == ["gh", "config", "get", "git_protocol"]:
+                if check and not git_protocol:
+                    raise CommandError("gh config get failed")
+                return subprocess.CompletedProcess(list(args), 0 if git_protocol else 1, f"{git_protocol}\n", "")
+            if args[:4] == ["git", "remote", "add", "origin"]:
+                remotes.append(args[4])
+            return subprocess.CompletedProcess(list(args), 0, "", "")
+
+        with patch("atomic_image_builder.command_exists", return_value=True):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                with patch.object(app, "ensure_signing_ready", return_value=True):
+                    with patch.object(app, "repo_default_branch", return_value="main"):
+                        with patch.object(app, "seed_project_template", return_value=None):
+                            with patch.object(app, "write_project_files", return_value=None):
+                                self.assertTrue(app.do_build())
+        return remotes
+
+    def test_do_build_pushes_over_ssh_when_gh_is_set_to_ssh(self) -> None:
+        self.assertEqual(self.remote_added_by_do_build("ssh"), ["git@github.com:example/test-image.git"])
+
+    def test_do_build_pushes_over_https_unless_gh_is_set_to_ssh(self) -> None:
+        for git_protocol in ("https", ""):
+            with self.subTest(git_protocol=git_protocol):
+                self.assertEqual(
+                    self.remote_added_by_do_build(git_protocol), ["https://github.com/example/test-image.git"]
+                )
+
+    def github_password_for_a_push(self, global_config: str) -> str:
+        """The password real git would send to github.com from a repo this tool prepared, or an empty string."""
+        app = self.make_app()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh = root / "bin/gh"
+            gh.parent.mkdir()
+            gh.write_text(
+                '#!/bin/sh\n[ "$*" = "auth git-credential get" ] && printf "username=example\\npassword=from-gh\\n"\n'
+            )
+            gh.chmod(0o755)
+            (root / "gitconfig").write_text(global_config)
+            # setUp() puts os.environ back. An empty GIT_ASKPASS stops git from
+            # opening a password window on a desktop.
+            os.environ.update(
+                GIT_CONFIG_GLOBAL=str(root / "gitconfig"), GIT_CONFIG_NOSYSTEM="1", GIT_ASKPASS="", GIT_TERMINAL_PROMPT="0",
+                PATH=f"{gh.parent}:{os.environ['PATH']}",
+            )
+            repo_dir = root / "repo"
+            subprocess.run(["git", "init", "-q", str(repo_dir)], check=True)
+            app.configure_temp_repo_git_identity(repo_dir)
+            answer = subprocess.run(
+                ["git", "credential", "fill"], cwd=repo_dir, input="protocol=https\nhost=github.com\n\n",
+                text=True, capture_output=True, check=False,
+            ).stdout
+        return "".join(line.removeprefix("password=") for line in answer.splitlines() if line.startswith("password="))
+
+    def test_push_uses_the_gh_login_when_git_has_no_credentials(self) -> None:
+        # A user who answered no to gh's "Authenticate Git with your GitHub
+        # credentials?" is logged in, but git still asks for a password.
+        self.assertEqual(self.github_password_for_a_push(""), "from-gh")
+
+    def test_push_asks_the_users_own_credential_helper_first(self) -> None:
+        helper = "\thelper = \"!f() { test $1 = get && printf 'username=me\\\\npassword=mine\\\\n'; }; f\"\n"
+        for section in ("[credential]\n", '[credential "https://github.com"]\n'):
+            with self.subTest(section):
+                self.assertEqual(self.github_password_for_a_push(section + helper), "mine")
+
     def test_do_build_warns_about_hand_edited_managed_repos(self) -> None:
         app = self.make_app()
         app.github_available = True
