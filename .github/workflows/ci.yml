@@ -8,6 +8,13 @@ on:
   # demand for a commit that did not itself touch the measured files.
   workflow_dispatch:
 
+# A newer push to a branch or pull request replaces the run for the older
+# commit. Every main commit keeps its own group (run_id), so no main run is
+# cancelled, running or queued.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-24.04
