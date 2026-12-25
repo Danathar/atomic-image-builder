@@ -3762,9 +3762,12 @@ class App:
         if outcome == SCAN_OK:
             self.create_new_image(scanned=True)
             return
-        if outcome in (SCAN_CANCELLED, SCAN_UNPUBLISHED_ARCHITECTURE):
-            # For the architecture, scan_os has already said why: any base
-            # chosen by hand is an image this machine cannot switch to.
+        if outcome == SCAN_CANCELLED:
+            return
+        if outcome == SCAN_UNPUBLISHED_ARCHITECTURE:
+            # scan_os has already said why: any base chosen by hand is an image
+            # this machine cannot switch to. main_menu clears the screen next.
+            self.gum.enter_to_continue("Press Enter to return to the main menu...")
             return
         if outcome == SCAN_UNSUPPORTED_BASE:
             # scan_os has already explained what it found. Defaulting to no:
@@ -3908,6 +3911,8 @@ class App:
             else:
                 self.config.method = "containerfile"
                 self.gum.hint("Using the Containerfile method instead, which supports digest pins.")
+                # The next step's header clears the screen.
+                self.gum.enter_to_continue()
         self.gum.success(f"Build method: {METHOD_DISPLAY[self.config.method]}")
 
     def choose_base_image(self, *, step: int | None = None, total_steps: int | None = None) -> None:
@@ -4207,6 +4212,9 @@ class App:
     def add_copr(self) -> None:
         # COPR is powerful but advanced. The UI copy here tries to frame it as
         # optional so new users do not feel forced to understand it immediately.
+        #
+        # Both rejections below pause: the calling menu's header clears the
+        # screen next, and the entry would seem to vanish without a reason.
         self.gum.header("Add COPR Repository")
         self.menu_section(
             "When To Use COPR",
@@ -4226,6 +4234,7 @@ class App:
             return
         if not COPR_REPO_RE.fullmatch(repo):
             self.gum.error("Enter the COPR repo as owner/project or @group/project.")
+            self.gum.enter_to_continue("The COPR was not added. Press Enter to go back...")
             return
         proposed_copr_repos = unique([*self.config.copr_repos, repo])
         print()
@@ -4243,6 +4252,7 @@ class App:
         # otherwise read as a rejected name and drop the repo as well.
         packages = [package for package in pkgs.replace(",", " ").split() if package not in self.config.packages]
         if packages and not self.add_packages_to_config(packages, source_label=f"COPR {repo}"):
+            self.gum.enter_to_continue("The COPR and its packages were not added. Press Enter to go back...")
             return
         self.config.copr_repos = proposed_copr_repos
         self.config.normalize()
@@ -4325,6 +4335,8 @@ class App:
             self.validate_token_list(services, SERVICE_TOKEN_RE, "systemd service")
         except CommandError as exc:
             self.gum.error(str(exc))
+            # add_services redraws with a clearing header next.
+            self.gum.enter_to_continue("No services were added. Press Enter to go back...")
             return
         self.config.services.extend(services)
         self.config.normalize()
