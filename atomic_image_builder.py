@@ -2614,6 +2614,20 @@ def managed_path(base_dir: Path, relative: str) -> Path:
     return current
 
 
+def read_managed_text(base_dir: Path, path: Path) -> str:
+    # The user may have edited this file in an editor that saves another
+    # encoding. The caller writes the text back, so replacing the bytes that do
+    # not decode, as run() does for output, would push the damage to the repo.
+    try:
+        return path.read_text()
+    except UnicodeDecodeError as exc:
+        line = exc.object[: exc.start].count(b"\n") + 1
+        raise CommandError(
+            f"Line {line} of `{path.relative_to(base_dir)}` is not UTF-8 text, so this tool cannot update the file. "
+            "Save the file as UTF-8 in your repo, commit it, and run the update again."
+        ) from exc
+
+
 def run(
     args: Sequence[str],
     *,
@@ -7612,11 +7626,11 @@ class App:
         for name in ("iso-gnome.toml", "iso-kde.toml"):
             path = managed_path(base_dir, f"disk_config/{name}")
             if path.exists():
-                path.write_text(self.patch_installer_config(path.read_text()))
+                path.write_text(self.patch_installer_config(read_managed_text(base_dir, path)))
         selected_name = self.installer_config_name()
         selected_path = managed_path(base_dir, f"disk_config/{selected_name}")
         if selected_path.exists():
-            iso_text = selected_path.read_text()
+            iso_text = read_managed_text(base_dir, selected_path)
         else:
             template_path = CONTAINERFILE_TEMPLATE_DIR / "disk_config" / selected_name
             if not template_path.is_file():
@@ -7735,7 +7749,7 @@ class App:
 
         readme_path.write_text(self.generate_readme())
 
-        existing_gitignore = file_lines(gitignore_path.read_text()) if gitignore_path.exists() else []
+        existing_gitignore = file_lines(read_managed_text(base_dir, gitignore_path)) if gitignore_path.exists() else []
         for entry in ["cosign.key", "cosign.private"]:
             if entry not in existing_gitignore:
                 existing_gitignore.append(entry)
@@ -7756,7 +7770,7 @@ class App:
                 if template_workflow.exists():
                     shutil.copy2(template_workflow, workflow_path)
             if workflow_path.exists():
-                workflow_path.write_text(self.patch_bluebuild_workflow(workflow_path.read_text(), default_branch=default_branch))
+                workflow_path.write_text(self.patch_bluebuild_workflow(read_managed_text(base_dir, workflow_path), default_branch=default_branch))
 
     def write_container_project_files(self, base_dir: Path, *, include_workflow: bool, default_branch: str = "main") -> None:
         # This is the "materialize the repo" step for Containerfile mode. It
@@ -7771,7 +7785,7 @@ class App:
 
         readme_path.write_text(self.generate_readme())
 
-        existing_gitignore = file_lines(gitignore_path.read_text()) if gitignore_path.exists() else []
+        existing_gitignore = file_lines(read_managed_text(base_dir, gitignore_path)) if gitignore_path.exists() else []
         for entry in ["cosign.key", "_build*/", "output/", "*_chunkah_*"]:
             if entry not in existing_gitignore:
                 existing_gitignore.append(entry)
@@ -7787,7 +7801,7 @@ class App:
         managed_path(base_dir, "system_files").mkdir(parents=True, exist_ok=True)
         if not any(managed_path(base_dir, "system_files").iterdir()):
             managed_path(base_dir, "system_files/.gitkeep").write_text("")
-        existing_containerfile = containerfile_path.read_text() if containerfile_path.exists() else None
+        existing_containerfile = read_managed_text(base_dir, containerfile_path) if containerfile_path.exists() else None
         containerfile_path.write_text(self.render_containerfile(existing_containerfile))
         build_sh = managed_path(base_dir, "build_files/build.sh")
         build_sh.write_text(self.generate_build_sh())
@@ -7804,7 +7818,7 @@ class App:
                 shutil.copy2(template_justfile, justfile_path)
         justfile_text = ""
         if justfile_path.exists():
-            justfile_text = justfile_path.read_text()
+            justfile_text = read_managed_text(base_dir, justfile_path)
             justfile_path.write_text(self.patch_container_justfile(justfile_text))
         if not env_path.exists() and "image-template.env" in justfile_text:
             # Restored independently of the Justfile above: a repo can lose
@@ -7817,7 +7831,7 @@ class App:
             if template_env.exists():
                 shutil.copy2(template_env, env_path)
         if env_path.exists():
-            env_path.write_text(self.patch_image_template_env(env_path.read_text()))
+            env_path.write_text(self.patch_image_template_env(read_managed_text(base_dir, env_path)))
 
         self.write_installer_configs(base_dir)
 
@@ -7833,10 +7847,10 @@ class App:
                 if template_workflow.exists():
                     shutil.copy2(template_workflow, workflow_path)
             if workflow_path.exists():
-                workflow_path.write_text(self.patch_container_workflow(workflow_path.read_text(), default_branch=default_branch))
+                workflow_path.write_text(self.patch_container_workflow(read_managed_text(base_dir, workflow_path), default_branch=default_branch))
             disk_workflow_path = managed_path(base_dir, ".github/workflows/build-disk.yml")
             if disk_workflow_path.exists():
-                disk_workflow_path.write_text(self.patch_container_disk_workflow(disk_workflow_path.read_text(), default_branch=default_branch))
+                disk_workflow_path.write_text(self.patch_container_disk_workflow(read_managed_text(base_dir, disk_workflow_path), default_branch=default_branch))
 
     def write_project_files(self, base_dir: Path, *, include_workflow: bool, default_branch: str = "main") -> None:
         # Always write the canonical state file first. That way the repo can be

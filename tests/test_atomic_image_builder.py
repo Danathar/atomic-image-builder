@@ -15607,6 +15607,40 @@ class BuilderTests(unittest.TestCase):
         )
         return app
 
+    # --- a managed file that is not UTF-8 ---------------------------------
+
+    def test_write_project_files_names_a_managed_file_that_is_not_utf8(self) -> None:
+        # An editor that saves cp1252 leaves bytes Python cannot decode.
+        # UnicodeDecodeError is not a CommandError, so no menu caught it and
+        # the session ended in a traceback.
+        workflow = ".github/workflows/build.yml"
+        cases = [
+            (self.make_app, relative)
+            for relative in (
+                ".gitignore", "Containerfile", "Justfile", "image-template.env", "disk_config/iso-gnome.toml",
+                "disk_config/iso-kde.toml", workflow, ".github/workflows/build-disk.yml",
+            )
+        ]
+        cases += [(self.make_bluebuild_app, relative) for relative in (".gitignore", workflow)]
+        for make_app, relative in cases:
+            app = make_app()
+            with self.subTest(method=app.config.method, file=relative), tempfile.TemporaryDirectory() as tmp:
+                repo_dir = Path(tmp) / "clone"
+                app.seed_project_template(repo_dir)
+                app.write_project_files(repo_dir, include_workflow=True)
+                path = repo_dir / relative
+                edited = path.read_bytes() + b"# caf\xe9\n"
+                path.write_bytes(edited)
+                error: Exception | None = None
+                try:
+                    app.write_project_files(repo_dir, include_workflow=True)
+                except (CommandError, UnicodeDecodeError) as exc:
+                    error = exc
+                self.assertEqual(type(error).__name__, "CommandError")
+                last_line = edited.count(b"\n")
+                self.assertIn(f"Line {last_line} of `{relative}` is not UTF-8", str(error))
+                self.assertEqual(path.read_bytes(), edited)
+
     # --- symlinks in a managed repo ---------------------------------------
     # A managed repo is a clone of whatever is on GitHub, and git checks out
     # symlinks as symlinks. Every one of these would, before managed_path,
