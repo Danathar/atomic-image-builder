@@ -10,6 +10,9 @@ lines a change touches in the modules listed in TARGETS, runs only the test
 files that exercise each one, and prints a Markdown report of every surviving
 mutant the ledger in .mutation-survivors.json has not already accepted.
 
+Each module's tests first run with no mutant. When they already fail, every
+mutant would look noticed, so the report says so and gives no result for it.
+
 It mutates the files in place, one mutant at a time, and cosmic-ray restores
 each file afterwards. Run it in a checkout you are not editing.
 
@@ -19,7 +22,8 @@ processes are stopped, the module's text is put back, and the report says what
 was not run. 0 means no limit.
 
 Exit status: 0 when every mutant ran and no unaccepted one survives, 1 when one
-survives or the budget ran out first, 2 when cosmic-ray itself fails.
+survives, the budget ran out first or a module's tests fail without a mutant, 2
+when cosmic-ray itself fails.
 """
 
 import argparse
@@ -106,6 +110,10 @@ TIMEOUT_SECONDS = 120.0
 BUDGET_MINUTES = 50.0
 COSMIC_RAY = (sys.executable, "-m", "cosmic_ray.cli")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+class TestsAlreadyFail(Exception):
+    """A module's tests fail with no mutant in place, so they cannot judge one."""
 
 
 def kept_operator(name: str) -> bool:
@@ -274,10 +282,11 @@ def report(
     accepted,
     unstarted: list[str] | tuple[str, ...] = (),
     budget_minutes: float = BUDGET_MINUTES,
+    failing: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, int]:
     """Markdown for every changed target, and how many survivors are new."""
     out = ["## Mutation check", ""]
-    if not results and not unstarted:
+    if not results and not unstarted and not failing:
         out.append("No module in the mutation table changed.")
         return "\n".join(out) + "\n", 0
     new = []
@@ -286,6 +295,11 @@ def report(
         out.append(f"- `{target}`: {summary or 'no mutant on a changed line'}")
         new.extend(s for s in found if not is_accepted(s, accepted))
     out.extend(f"- `{target}`: not started" for target in unstarted)
+    out.extend(
+        f"- `{target}`: **not checked.** Its tests fail, or run past {TIMEOUT_SECONDS:g} seconds, without a mutant, "
+        f"so they cannot judge one. Make `PYTHONPATH=tests python3 -m unittest {' '.join(TARGETS[target])}` pass first."
+        for target in failing
+    )
     out.append("")
     missed = not_run(results)
     incomplete = bool(missed or unstarted)
@@ -297,8 +311,9 @@ def report(
             "",
         ]
     if not new:
-        scope = " among the mutants that ran" if incomplete else ""
-        out.append(f"No surviving mutant outside the ledger{scope}.")
+        if results:
+            scope = " among the mutants that ran" if incomplete or failing else ""
+            out.append(f"No surviving mutant outside the ledger{scope}.")
         return "\n".join(out) + "\n", 0
     out += [
         f"{len(new)} surviving mutant(s) are not in `.mutation-survivors.json`. "
@@ -422,7 +437,8 @@ def check(
 ) -> tuple[dict[str, int], list[dict]]:
     """Mutate the lines of `target` that differ from `base`; return the outcome.
 
-    Mutants still pending at `deadline` are counted as "not run".
+    Mutants still pending at `deadline` are counted as "not run". Raises
+    TestsAlreadyFail when the tests fail before anything is mutated.
     """
     config = workdir / (target.replace("/", "_") + ".toml")
     session = config.with_suffix(".sqlite")
@@ -431,6 +447,12 @@ def check(
     lines = changed_lines(git("diff", "-U0", base, "--", target))
     module = ROOT / target
     skip_unwanted(session, lines, annotation_spans(module.read_text(encoding="utf-8")))
+    # cosmic-ray counts any failing test run as a killed mutant, so tests that
+    # already fail would report every mutant killed and the module clean.
+    try:
+        run_until([*COSMIC_RAY, "baseline", str(config)], deadline)
+    except subprocess.CalledProcessError as error:
+        raise TestsAlreadyFail(f"{error.stdout}{error.stderr}") from error
     original = module.read_bytes()
     try:
         run_until([*COSMIC_RAY, "exec", str(config), str(session)], deadline)
@@ -462,20 +484,25 @@ def main(argv=None) -> int:
     changed = set(git("diff", "--name-only", "--diff-filter=d", args.base, "--", *TARGETS).splitlines())
     results = {}
     unstarted = []
+    failing = []
     os.chdir(ROOT)
     try:
         with tempfile.TemporaryDirectory() as workdir:
             for target in sorted(changed & TARGETS.keys()):
                 if deadline is not None and time.monotonic() >= deadline:
                     unstarted.append(target)
-                else:
+                    continue
+                try:
                     results[target] = check(target, args.base, Path(workdir), deadline)
+                except TestsAlreadyFail as error:
+                    print(f"mutation check: the tests of {target} fail without a mutant\n{error}", file=sys.stderr)
+                    failing.append(target)
     except subprocess.CalledProcessError as error:
         print(f"mutation check failed: {' '.join(error.cmd)}\n{error.stderr}", file=sys.stderr)
         return 2
-    text, new = report(results, accepted, unstarted, args.budget_minutes)
+    text, new = report(results, accepted, unstarted, args.budget_minutes, failing)
     print(text, end="")
-    return 1 if new or unstarted or not_run(results) else 0
+    return 1 if new or unstarted or failing or not_run(results) else 0
 
 
 if __name__ == "__main__":
