@@ -106,6 +106,11 @@ replaced by a local build, a regenerated initramfs. Those are pinned to files
 on your machine, so no generated image reproduces them. Run `rpm-ostree status`
 before the reset if you want the full list.
 
+A carried package has to come from a repository that is turned on in the base
+image. One from anywhere else (RPM Fusion, a COPR, a vendor such as Google) fails
+the build. The scan cannot tell where a layered package came from, so untick those
+yourself. You can keep a COPR package if you add its COPR in Software Selection.
+
 If you have layered or removed packages since your last reboot, the scan reads
 that pending deployment rather than the one running now, and says so. It is the
 deployment `rpm-ostree reset` and `bootc switch` start from, so a package

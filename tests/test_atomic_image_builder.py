@@ -9146,6 +9146,28 @@ class BuilderTests(unittest.TestCase):
         # a pause or they flash past unread.
         self.assertTrue(any("carry over" in prompt for prompt in stub.prompts), stub.prompts)
 
+    def test_scan_warns_about_packages_from_other_repositories_before_the_choice(self) -> None:
+        # rpm-ostree does not record which repository a layered package came
+        # from, so Chrome or an RPM Fusion driver is ticked like any other. The
+        # base image has no such repository, and one name dnf5 cannot find
+        # fails the whole install.
+        app = self.make_app()
+        stub = GumStub()
+        shown: list[str] = []
+
+        def choose(options: list[str], **_kwargs: object) -> list[str]:
+            shown.extend(message for level, message in stub.messages if level == "hint")
+            return list(options)
+
+        stub.choose = choose
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            self.run_scan(app, self.scan_payload(["tmux", "google-chrome-stable"], []))
+        text = " ".join(shown)
+        self.assertIn("RPM Fusion", text)
+        self.assertIn("fails the build", text)
+        self.assertIn("COPR in Software Selection", text)
+
     def test_scan_results_and_the_package_chooser_are_separate_pages(self) -> None:
         # gum choose draws inline, so without a clear the results, the
         # explanation and a twenty-item list all land on one screen.

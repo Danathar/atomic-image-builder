@@ -4687,6 +4687,14 @@ class App:
             self.gum.header("Packages To Carry Over")
             self.gum.controls("Up/Down move", "x select", "Enter continue", "Esc back", "Ctrl+C quit")
             self.menu_section("Selection", "Leave everything unselected if you want to skip carrying these packages over.")
+            # The status JSON does not say which repository a package came from,
+            # so the tool cannot sort these out for the user.
+            self.menu_section(
+                "Packages From Other Repositories",
+                "Your image can only install packages from the repositories its base image has turned on.",
+                "One from anywhere else (RPM Fusion, a COPR, a vendor such as Google) fails the build, so untick it.",
+                "You can keep a COPR package if you add its COPR in Software Selection.",
+            )
             print()
             try:
                 selected = self.gum.choose(
