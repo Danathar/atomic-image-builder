@@ -2838,7 +2838,20 @@ class Gum:
         print(self.style(f"━━━  {title}  ━━━", foreground=ACCENT_COLOR, bold=True))
         print()
 
+    def command(self, line: str) -> None:
+        # For a command or URL the user copies. `gum style --width` wraps by
+        # writing real newlines into the text, and it breaks after a hyphen,
+        # so a long switch command came off the screen without the end of its
+        # image name. Printed as it is, only the terminal folds the line and a
+        # copy of it stays whole.
+        print(line)
+
     def hint(self, message: str) -> None:
+        # Half a URL is as useless as half a command, and callers build these
+        # lines from owner and repo names, so none can know if its line fits.
+        if "https://" in message:
+            self.command(message)
+            return
         print(self.style(message, width=self.content_width()))
 
     def instruction(self, message: str) -> None:
@@ -5820,7 +5833,8 @@ class App:
                     detail = "\n".join(part for part in [delete_proc.stdout, delete_proc.stderr] if part).strip()
                     if "delete_repo" in detail:
                         self.gum.hint("Your GitHub token needs the delete_repo scope to remove repos automatically.")
-                        self.gum.hint("Delete the repo manually, or run: gh auth refresh -h github.com -s delete_repo")
+                        self.gum.hint("Delete the repo manually, or add the scope with:")
+                        self.gum.command("  gh auth refresh -h github.com -s delete_repo")
                     else:
                         self.gum.hint("Delete the repo manually on GitHub before trying again.")
             raise
@@ -5880,6 +5894,22 @@ class App:
                 border="double",
             )
         )
+        # The box breaks whatever does not fit its width, and selecting a line
+        # in it picks up the border, so what has to be copied is repeated here.
+        self.gum.instruction("Links:")
+        self.gum.command(f"  https://github.com/{owner}/{repo}")
+        self.gum.command(f"  {ghcr_package_page_url(owner, repo)}")
+        self.gum.command(f"  https://github.com/{owner}/{repo}/actions")
+        print()
+        # No image exists yet. Whoever runs the reset now loses their packages
+        # and has nothing to switch to, so say when before the commands.
+        ready = "the first build has finished and the package is public"
+        if self.config.signing_enabled:
+            ready = "the first build has finished, the package is public and 'Trusting The Signing Key' is done"
+        self.gum.instruction(f"Only after {ready}, switch with:")
+        if self.carried_scan_customizations():
+            self.gum.command("  sudo rpm-ostree reset")
+        self.gum.command(f"  {self.bootc_switch_command(image_uri, signing_enabled=self.config.signing_enabled)}")
         print()
         self.show_managed_repo_warning()
         self.gum.enter_to_continue("Press Enter to return to the main menu...")
@@ -5920,7 +5950,8 @@ class App:
             )
             if proc.returncode == 0:
                 self.gum.success(f"Local test build succeeded: {tag}")
-                self.gum.hint(f"Try inspecting it with: podman image inspect {tag}")
+                self.gum.hint("Try inspecting it with:")
+                self.gum.command(f"  podman image inspect {tag}")
             else:
                 self.report_local_build_failure("Local podman build", proc)
         self.gum.enter_to_continue("Press Enter to return to the menu...")
@@ -6268,12 +6299,12 @@ class App:
                     else ()
                 ),
                 "Run both in the same session, and do not reboot in between:",
-                "  sudo rpm-ostree reset",
-                # Built from the arguments, not from self.config: this screen is
-                # reachable via the repo picker, which does not load the config.
-                f"  {self.bootc_switch_command(image_ref, signing_enabled=signing_enabled)}",
-                "  systemctl reboot",
             )
+            self.gum.command("  sudo rpm-ostree reset")
+            # Built from the arguments, not from self.config: this screen is
+            # reachable via the repo picker, which does not load the config.
+            self.gum.command(f"  {self.bootc_switch_command(image_ref, signing_enabled=signing_enabled)}")
+            self.gum.command("  systemctl reboot")
         self.gum.enter_to_continue("Press Enter to return to the main menu...")
 
     def load_repo_config(self, repo_dir: Path) -> None:

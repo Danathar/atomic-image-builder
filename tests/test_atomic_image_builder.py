@@ -154,6 +154,9 @@ class GumStub:
     def hint(self, message: str = "", *_args, **_kwargs) -> None:
         self.messages.append(("hint", message))
 
+    def command(self, line: str) -> None:
+        self.messages.append(("command", line))
+
     def instruction(self, *_args, **_kwargs) -> None:
         pass
 
@@ -7285,6 +7288,64 @@ class BuilderTests(unittest.TestCase):
                     output.getvalue(),
                 )
 
+    def test_do_build_repeats_what_to_copy_below_the_box(self) -> None:
+        # The box is at most the terminal's width less its border and padding,
+        # so it breaks the switch command and the longer URLs in two, and
+        # selecting them picks up the border as well.
+        #
+        # There is no image yet when this is on screen. Someone who ran the
+        # reset now would lose their packages and have nothing to switch to, so
+        # both commands stay below a line that says when to run them.
+        for carried, signed in ((True, True), (False, True), (False, False)):
+            with self.subTest(carried=carried, signed=signed):
+                app = self.make_app()
+                app.github_available = True
+                app.github_user = "example"
+                app.config.github_user = "example"
+                app.config.scan_omitted_customizations = carried
+                app.gum = GumStub()
+                app.gum.instruction = lambda message, shown=app.gum.messages: shown.append(("instruction", message))
+
+                def fake_run(args, **_kwargs):
+                    if args[:3] == ["gh", "repo", "view"]:
+                        return subprocess.CompletedProcess(list(args), 1, "", "")
+                    return subprocess.CompletedProcess(list(args), 0, "", "")
+
+                with redirect_stdout(io.StringIO()):
+                    with patch("atomic_image_builder.command_exists", return_value=True):
+                        with patch("atomic_image_builder.run", side_effect=fake_run):
+                            with patch.object(app, "ensure_signing_ready", return_value=signed):
+                                with patch.object(app, "repo_default_branch", return_value="main"):
+                                    with patch.object(app, "seed_project_template", return_value=None):
+                                        with patch.object(app, "write_project_files", return_value=None):
+                                            self.assertTrue(app.do_build())
+
+                self.assertEqual(
+                    [(level, message) for level, message in app.gum.messages if level in ("instruction", "command")],
+                    [
+                        ("instruction", "Links:"),
+                        ("command", "  https://github.com/example/test-image"),
+                        ("command", "  https://github.com/example/test-image/pkgs/container/test-image"),
+                        ("command", "  https://github.com/example/test-image/actions"),
+                        (
+                            "instruction",
+                            "Only after the first build has finished, the package is public and "
+                            "'Trusting The Signing Key' is done, switch with:"
+                            if signed
+                            else "Only after the first build has finished and the package is public, switch with:",
+                        ),
+                        # The reset has to run before the switch, so it is
+                        # listed first, and only when there is one to run.
+                        *([("command", "  sudo rpm-ostree reset")] if carried else []),
+                        (
+                            "command",
+                            "  sudo bootc switch --enforce-container-sigpolicy ghcr.io/example/test-image:latest"
+                            if signed
+                            else "  sudo bootc switch ghcr.io/example/test-image:latest",
+                        ),
+                    ],
+                )
+
     def test_do_build_omits_reset_hint_for_normal_build(self) -> None:
         app = self.make_app()
         app.github_available = True
@@ -7405,6 +7466,7 @@ class BuilderTests(unittest.TestCase):
                         app.do_build()
 
         self.assertTrue(any("delete_repo scope" in message for level, message in app.gum.messages if level == "hint"))
+        self.assertIn(("command", "  gh auth refresh -h github.com -s delete_repo"), app.gum.messages)
 
     def test_do_build_deletes_new_repo_when_interrupted_before_first_push(self) -> None:
         app = self.make_app()
@@ -8654,8 +8716,18 @@ class BuilderTests(unittest.TestCase):
                 with patch.object(app, "repo_signing_enabled", return_value=True):
                     with redirect_stdout(io.StringIO()):
                         app.render_build_status("Example", "my-image")
-        hints = " ".join(m for level, m in stub.messages if level == "hint")
+        hints = " ".join(m for level, m in stub.messages if level in ("hint", "command"))
         self.assertIn("sudo rpm-ostree reset", hints)
+        # Printed by command(), which never breaks a line. hint() does, and a
+        # switch command that comes off the screen in two halves names no image.
+        self.assertEqual(
+            [m for level, m in stub.messages if level == "command"],
+            [
+                "  sudo rpm-ostree reset",
+                "  sudo bootc switch --enforce-container-sigpolicy ghcr.io/example/my-image:latest",
+                "  systemctl reboot",
+            ],
+        )
         # The screen only has the state file's single flag, so the lead-in has
         # to be true whether the scan carried packages or only omitted some.
         self.assertIn("This repo was created from a scan of your current system's rpm-ostree customizations.", hints)
@@ -8668,6 +8740,40 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("every later bootc upgrade", hints)
         self.assertIn("dropping it disables both checks", hints.lower())
 
+    def test_build_status_keeps_commands_and_urls_whole_at_80_columns_with_real_gum(self) -> None:
+        # gum wraps a long line by writing real newlines into it, and it breaks
+        # after a hyphen, so on an 80-column terminal the switch command lost
+        # the end of its image name. Every line below is longer than 80.
+        if shutil.which("gum") is None:
+            self.skipTest("gum is not installed")
+        app = self.make_app()
+        app.gum = Gum()
+        run_url = "https://github.com/Example/my-atomic-image/actions/runs/1234567890"
+        runs = json.dumps(
+            [{"conclusion": "success", "event": "push", "workflowName": "Build container image", "displayTitle": "Initial image", "url": run_url}]
+        )
+        real_run = atomic_image_builder.run
+
+        def fake_run(args, **kwargs):
+            if args[0] == "gum":
+                return real_run(args, **kwargs)
+            return subprocess.CompletedProcess(list(args), 0, runs, "")
+
+        with patch.object(Gum, "terminal_width", return_value=80), patch.object(Gum, "enter_to_continue"):
+            with patch("atomic_image_builder.run", side_effect=fake_run):
+                with patch.object(app, "repo_carried_scan_customizations", return_value=True):
+                    with patch.object(app, "repo_signing_enabled", return_value=True):
+                        with redirect_stdout(io.StringIO()) as out:
+                            app.render_build_status("Example", "my-atomic-image")
+        for whole in (
+            "  sudo bootc switch --enforce-container-sigpolicy ghcr.io/example/my-atomic-image:latest\n",
+            "Make it public: https://github.com/Example/my-atomic-image/pkgs/container/my-atomic-image -> Package settings",
+            f"instead: {atomic_image_builder.BOOTC_REGISTRY_DOCS_URL}\n",
+            f" {run_url}\n",
+        ):
+            with self.subTest(whole):
+                self.assertIn(whole, out.getvalue())
+
     def test_build_status_lowercases_the_repo_in_the_image_reference(self) -> None:
         app = self.make_app()
         stub = GumStub()
@@ -8678,7 +8784,7 @@ class BuilderTests(unittest.TestCase):
                 with patch.object(app, "repo_signing_enabled", return_value=True):
                     with redirect_stdout(io.StringIO()):
                         app.render_build_status("Example", "My-Image")
-        hints = " ".join(m for level, m in stub.messages if level == "hint")
+        hints = " ".join(m for level, m in stub.messages if level in ("hint", "command"))
         self.assertIn("ghcr.io/example/my-image:latest", hints)
         self.assertNotIn("My-Image:latest", hints)
 
@@ -10879,6 +10985,7 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(context_exists[0])
         self.assertTrue(containerfile_exists[0])
         self.assertTrue(any(level == "success" and "atomic-image-builder-local-test:dryrun" in message for level, message in stub.messages))
+        self.assertIn(("command", "  podman image inspect atomic-image-builder-local-test:dryrun"), stub.messages)
 
     def bluebuild_local_build_app(self) -> tuple[App, GumStub, list[tuple[list[str], Path | None]], list[list[str]]]:
         """A BlueBuild app whose spinner records commands and fakes podman.
@@ -19626,6 +19733,17 @@ class BuilderTests(unittest.TestCase):
                     gum.hint("a helpful hint")
         style_mock.assert_called_once_with("a helpful hint", width=60)
         self.assertEqual(out.getvalue(), "styled hint\n")
+
+    def test_hint_prints_a_line_with_a_url_in_one_piece(self) -> None:
+        # style(width=...) breaks a long line with real newlines, so a URL
+        # copied off the screen stopped at the break and opened another page.
+        gum = Gum()
+        line = "Make it public: https://github.com/example/my-image/pkgs/container/my-image"
+        with patch.object(Gum, "content_width", return_value=40):
+            with patch.object(Gum, "style", return_value="broken in two"):
+                with redirect_stdout(io.StringIO()) as out:
+                    gum.hint(line)
+        self.assertEqual(out.getvalue(), f"{line}\n")
 
     def test_instruction_prints_styled_message_with_accent_and_bold(self) -> None:
         gum = Gum()
