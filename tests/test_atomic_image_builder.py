@@ -5017,6 +5017,45 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(any("brew install cosign" in message for level, message in app.gum.messages if level == "hint"))
         self.assertEqual(stub.prompts, ["Press Enter to exit to the terminal..."])
 
+    def run_preflight_without(self, missing: str) -> tuple[bool, "GumStub"]:
+        """preflight() with everything present but `missing`. Returns (started, gum)."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.ensure_available = lambda: None
+        app.gum = stub
+        with patch("atomic_image_builder.command_exists", side_effect=lambda name: name != missing):
+            with patch("atomic_image_builder.run", return_value=subprocess.CompletedProcess(["gh"], 0, "", "")):
+                with patch.object(app, "github_login_name", return_value="example"):
+                    with redirect_stdout(io.StringIO()):
+                        try:
+                            app.preflight()
+                        except SystemExit:
+                            return False, stub
+        return True, stub
+
+    def test_preflight_starts_without_dnf5_and_says_what_is_off(self) -> None:
+        # Fedora leaves dnf5 out of the Silverblue and Kinoite its installer
+        # sets up. The scan needs only rpm-ostree there, and package search
+        # and the name checks already cope without dnf5.
+        started, stub = self.run_preflight_without("dnf5")
+        self.assertTrue(started, stub.messages)
+        warnings = [message for level, message in stub.messages if level == "warn"]
+        self.assertEqual(len(warnings), 1, stub.messages)
+        self.assertIn("dnf5 is not installed", warnings[0])
+        self.assertIn("package search", warnings[0])
+        # Shown before the pause, or the main menu clears it unread.
+        self.assertEqual(stub.prompts, ["Press Enter to continue..."])
+
+    def test_preflight_says_nothing_about_dnf5_when_it_is_there(self) -> None:
+        started, stub = self.run_preflight_without("podman")
+        self.assertTrue(started, stub.messages)
+        self.assertFalse([message for _level, message in stub.messages if "dnf5" in message])
+
+    def test_preflight_still_requires_rpm_ostree(self) -> None:
+        started, stub = self.run_preflight_without("rpm-ostree")
+        self.assertFalse(started)
+        self.assertTrue(any("Missing host tools: rpm-ostree" in message for _level, message in stub.messages), stub.messages)
+
     def test_preflight_requires_github_cli(self) -> None:
         app = self.make_app()
         stub = GumStub()
@@ -5350,6 +5389,7 @@ class BuilderTests(unittest.TestCase):
         # text has to name both or it sends someone down a dead end.
         for tool in (*atomic_image_builder.PRECHECK_REQUIRED_TOOLS, *atomic_image_builder.HOST_REQUIRED_TOOLS):
             self.assertIn(tool, usage)
+        self.assertNotIn("requires dnf5", usage)
 
     def test_main_prints_help_and_exits_without_running_app(self) -> None:
         for flag in ("--help", "-h"):
@@ -6117,6 +6157,38 @@ class BuilderTests(unittest.TestCase):
         errors = [message for level, message in stub.messages if level == "error"]
         self.assertTrue(any("not found: typoone, typotwo" in message for message in errors), errors)
         self.assertFalse(any("uupd" in message for message in errors), errors)
+
+    def check_unlisted_removal(self, *, in_container: bool) -> tuple[App, list[str]]:
+        """Type `uupd` as a removal where neither rpm nor the repositories list it."""
+        app = self.make_app()
+        stub = GumStub()
+        stub.spinner_result = lambda _title, command, *, cwd=None: subprocess.CompletedProcess(list(command), 0, "", "")
+        app.gum = stub
+        rpm = subprocess.CompletedProcess(["rpm"], 1, "package uupd is not installed\n", "")
+        with (
+            patch.dict("os.environ", {"AIB_DISABLE_LOCAL_BUILD": "1"} if in_container else {}),
+            patch("atomic_image_builder.command_exists", return_value=True),
+            patch("atomic_image_builder.run", return_value=rpm),
+        ):
+            kept = app.filter_available_manual_removed_packages(["uupd"])
+        return app, kept
+
+    def test_manual_removal_entry_in_the_container_keeps_a_name_it_cannot_check(self) -> None:
+        # In the published container rpm reads the container's own packages.
+        # uupd is on every Universal Blue host and in no Fedora repository, so
+        # it was refused as "not installed here" to a user who has it (#371
+        # fixed the same refusal for installs outside the container).
+        app, kept = self.check_unlisted_removal(in_container=True)
+        self.assertEqual(kept, ["uupd"])
+        self.assertFalse(app.last_manual_removed_package_check_had_missing)
+        self.assertEqual([message for level, message in app.gum.messages if level == "error"], [])
+        warnings = [message for level, message in app.gum.messages if level == "warn"]
+        self.assertEqual(warnings, ["Could not fully check some package removals on this system."])
+
+    def test_manual_removal_entry_on_the_host_still_refuses_an_unknown_name(self) -> None:
+        app, kept = self.check_unlisted_removal(in_container=False)
+        self.assertEqual(kept, [])
+        self.assertTrue(app.last_manual_removed_package_check_had_missing)
 
     def test_filter_modes_ask_the_lookup_for_their_own_build_step(self) -> None:
         app = self.make_app()
@@ -7255,6 +7327,51 @@ class BuilderTests(unittest.TestCase):
         app.gum = stub
         app.select_common_services()
         self.assertEqual(app.config.services, ["custom.service", COMMON_SERVICES[1][1]])
+
+    def pick_common_services(self, app: App, *names: str) -> list[str]:
+        """Tick exactly `names` on the Common Services screen. Returns what it said before the list."""
+        stub = GumStub()
+        shown: list[str] = []
+
+        def choose(options: list[str], **_kwargs: object) -> list[str]:
+            shown.extend(message for _level, message in stub.messages)
+            return [option for option in options if any(f"({name})" in option for name in names)]
+
+        stub.choose = choose
+        app.gum = stub
+        app.select_common_services()
+        return shown
+
+    def test_select_common_services_adds_the_package_a_service_needs(self) -> None:
+        # Fedora Atomic images have neither Tailscale nor Cockpit, and Bluefin
+        # has no Cockpit. `systemctl enable` for a unit that is not installed
+        # fails, and with it every build of the new repo.
+        app = self.make_app()
+        app.config.packages = ["htop"]
+        shown = self.pick_common_services(app, "sshd.service", "tailscaled.service", "cockpit.socket")
+        self.assertEqual(app.config.services, ["sshd.service", "tailscaled.service", "cockpit.socket"])
+        self.assertEqual(app.config.packages, ["htop", "tailscale", "cockpit"])
+        self.assertIn("tailscale, cockpit", " ".join(shown))
+        build_sh = app.generate_build_sh()
+        self.assertLess(build_sh.index("    cockpit"), build_sh.index("systemctl enable cockpit.socket"))
+
+    def test_select_common_services_adds_a_package_once_and_never_removes_one(self) -> None:
+        # The package may be wanted without the service, so unticking the
+        # service is no reason to drop it.
+        app = self.make_app()
+        self.pick_common_services(app, "tailscaled.service")
+        self.pick_common_services(app, "tailscaled.service")
+        self.assertEqual(app.config.packages, ["tailscale"])
+        self.pick_common_services(app)
+        self.assertEqual(app.config.services, [])
+        self.assertEqual(app.config.packages, ["tailscale"])
+
+    def test_select_common_services_adds_no_package_for_sshd(self) -> None:
+        # Every supported base image ships openssh-server.
+        app = self.make_app()
+        self.pick_common_services(app, "sshd.service")
+        self.assertEqual(app.config.services, ["sshd.service"])
+        self.assertEqual(app.config.packages, [])
 
     def test_select_common_services_back_is_noop(self) -> None:
         app = self.make_app()
@@ -8966,6 +9083,9 @@ class BuilderTests(unittest.TestCase):
         create_mock.assert_called_once_with()
         hints = " ".join(m for level, m in stub.messages if level == "hint")
         self.assertIn("chosen by hand", hints)
+        # Someone in a distrobox sees this too, and there the tool cannot read
+        # the state on its own, so they need the page that says how.
+        self.assertIn("docs/installing.md#distrobox", hints)
 
     def test_create_image_declining_the_fallback_starts_nothing(self) -> None:
         app = self.make_app()
@@ -9513,6 +9633,28 @@ class BuilderTests(unittest.TestCase):
         # The chooser takes the screen the moment it opens, so the results need
         # a pause or they flash past unread.
         self.assertTrue(any("carry over" in prompt for prompt in stub.prompts), stub.prompts)
+
+    def test_scan_warns_about_packages_from_other_repositories_before_the_choice(self) -> None:
+        # rpm-ostree does not record which repository a layered package came
+        # from, so Chrome or an RPM Fusion driver is ticked like any other. The
+        # base image has no such repository, and one name dnf5 cannot find
+        # fails the whole install.
+        app = self.make_app()
+        stub = GumStub()
+        shown: list[str] = []
+
+        def choose(options: list[str], **_kwargs: object) -> list[str]:
+            shown.extend(message for level, message in stub.messages if level == "hint")
+            return list(options)
+
+        stub.choose = choose
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            self.run_scan(app, self.scan_payload(["tmux", "google-chrome-stable"], []))
+        text = " ".join(shown)
+        self.assertIn("RPM Fusion", text)
+        self.assertIn("fails the build", text)
+        self.assertIn("COPR in Software Selection", text)
 
     def test_scan_results_and_the_package_chooser_are_separate_pages(self) -> None:
         # gum choose draws inline, so without a clear the results, the
@@ -13759,6 +13901,50 @@ class BuilderTests(unittest.TestCase):
         # The README is deliberately short, but it must still lead somewhere.
         self.assertIn("docs/installing.md", (root / "README.md").read_text())
 
+    def test_documented_distrobox_commands_hand_the_host_state_to_the_scan(self) -> None:
+        # Distrobox leaves the host's system D-Bus socket out of the box, so
+        # rpm-ostree has nothing to ask in there and the scan needs the state
+        # saved on the host first. This runs the documented lines, with the
+        # host's commands stubbed, and scans the file they hand to the tool.
+        installing = (Path(__file__).resolve().parents[1] / "docs/installing.md").read_text()
+        section = installing.split("\n### Distrobox\n", 1)[1].split("\n### ", 1)[0]
+        block = re.findall(r"```bash\n(.*?)```", section, flags=re.S)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            (home / ".cache").mkdir(parents=True)
+            host_status = Path(tmp) / "host-status.json"
+            host_status.write_text(self.classic_fedora_status("fedora:fedora/44/x86_64/silverblue", ["tmux"]))
+            stub_bin = Path(tmp) / "bin"
+            stub_bin.mkdir()
+            for name, body in {
+                "rpm-ostree": f'[ "$*" = "status --json" ] && cat "{host_status}"',
+                # `distrobox enter NAME -- COMMAND...` runs COMMAND as given.
+                "distrobox": 'if [ "$1" = enter ]; then shift 3; exec "$@"; fi',
+                "aib-tool": 'printf %s "$AIB_RPM_OSTREE_STATUS_FILE"',
+            }.items():
+                (stub_bin / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+                (stub_bin / name).chmod(0o755)
+            env = {**os.environ, "HOME": str(home), "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"}
+            result = subprocess.run(["bash", "-c", block], cwd=home, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout, "the documented commands start aib-tool without the host's rpm-ostree state")
+
+            app = self.make_app()
+            app.gum = GumStub()
+            app.gum.choose = lambda options, **_kwargs: list(options)
+            with patch.dict(os.environ, {"AIB_RPM_OSTREE_STATUS_FILE": result.stdout}):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(app.scan_os(), SCAN_OK)
+        self.assertEqual(app.config.scanned_packages, ["tmux"])
+
+    def test_docs_say_the_scan_needs_an_extra_step_in_a_distrobox(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        installing = (root / "docs/installing.md").read_text()
+        scan_row = next(line for line in installing.splitlines() if line.startswith("| Create Image From This System"))
+        self.assertIn("[extra step](#distrobox)", scan_row)
+        creating = (root / "docs/using.md").read_text().split("\n## Creating an image\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("[extra step](installing.md#distrobox)", " ".join(creating.split()))
+
     def test_plain_podman_run_snippet_forwards_no_github_credential(self) -> None:
         # The same failure mode e7bc782 fixed inside the wrapper, except
         # copy-pasteable: this snippet is offered as a first-class alternative
@@ -14439,7 +14625,105 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("nano", build_sh)
         self.assertIn('if rpm -q --quiet "$pkg"; then', build_sh)
         self.assertIn('echo "Skipping removal of $pkg because it is not installed in the base image."', build_sh)
-        self.assertIn('dnf5 remove -y "${packages_to_remove[@]}"', build_sh)
+        self.assertIn('"${packages_to_remove[@]}"', build_sh)
+
+    def run_package_script(self, script: str, *, installed: list[str], posix: bool = False) -> list[str]:
+        """Run a generated package script with stub rpm and dnf5 commands.
+
+        `installed` is what the stub `rpm -q` finds in the base image. Returns
+        one string per dnf5 call, so a test can compare whole commands.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            log = Path(tmp) / "dnf5.log"
+            log.touch()
+            names = " ".join(installed)
+            (bin_dir / "rpm").write_text(f'#!/bin/sh\ncase " {names} " in *" $3 "*) exit 0 ;; esac\nexit 1\n')
+            (bin_dir / "dnf5").write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n')
+            for stub in bin_dir.iterdir():
+                stub.chmod(0o755)
+            command = ["bash", "--posix", "-c", f"set -eu; {script}"] if posix else ["bash", "-c", script]
+            proc = subprocess.run(
+                command,
+                env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+                text=True,
+                capture_output=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"{proc.stderr}\n{script}")
+            return log.read_text().splitlines()
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_swaps_packages_in_one_transaction(self) -> None:
+        # `rpm-ostree override remove noopenh264 --install openh264` scans as
+        # one removal and one package. As two dnf5 transactions the removal
+        # takes everything that needs the package along with it, and on
+        # Silverblue that is GNOME: the replacement only arrives in the next
+        # transaction, too late to keep any of it.
+        app = self.make_app()
+        app.config.removed_packages = ["noopenh264", "not-in-the-base"]
+        app.config.packages = ["mozilla-openh264", "openh264"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["noopenh264"])
+        self.assertEqual(
+            calls,
+            [
+                "do -y --allowerasing "
+                "--setopt=protected_packages=gnome-shell,plasma-workspace,sway,budgie-desktop,cosmic-session "
+                "--action=remove noopenh264 --action=install mozilla-openh264 openh264",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_installs_normally_when_nothing_is_left_to_remove(self) -> None:
+        # The base image may have dropped the package since it was listed, and
+        # then there is only an install to run.
+        app = self.make_app()
+        app.config.removed_packages = ["noopenh264"]
+        app.config.packages = ["mozilla-openh264", "openh264"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=[])
+        self.assertEqual(calls, ["install -y mozilla-openh264 openh264", "clean all"])
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_protects_the_desktop_from_a_removal(self) -> None:
+        # Nothing is installed here, so there is no replacement to wait for:
+        # without the setting dnf5 answers its own prompt and removes the
+        # desktop that needed the package, and the build still succeeds.
+        app = self.make_app()
+        app.config.removed_packages = ["cups-libs"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["cups-libs"])
+        self.assertEqual(
+            calls,
+            [
+                "remove -y --setopt=protected_packages=gnome-shell,plasma-workspace,sway,budgie-desktop,cosmic-session cups-libs",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_does_not_protect_a_desktop_the_user_removes(self) -> None:
+        # Naming the desktop itself is a decision, not an accident. The others
+        # stay protected.
+        app = self.make_app()
+        app.config.removed_packages = ["gnome-shell"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["gnome-shell"])
+        self.assertEqual(
+            calls,
+            [
+                "remove -y --setopt=protected_packages=plasma-workspace,sway,budgie-desktop,cosmic-session gnome-shell",
+                "clean all",
+            ],
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_build_sh_keeps_a_package_listed_for_both_removal_and_install(self) -> None:
+        # Two transactions removed it and put it back. One transaction asked to
+        # do both is a contradiction dnf5 can refuse, so the install wins.
+        app = self.make_app()
+        app.config.removed_packages = ["firefox"]
+        app.config.packages = ["firefox", "htop"]
+        calls = self.run_package_script(app.generate_build_sh(), installed=["firefox"])
+        self.assertEqual(calls, ["install -y firefox htop", "clean all"])
 
     def test_generate_build_sh_with_copr_repos(self) -> None:
         app = self.make_app()
@@ -14575,23 +14859,21 @@ class BuilderTests(unittest.TestCase):
                         f"line {index + 1} continues into a blank line:\n{build_sh}",
                     )
 
-    def test_generate_build_sh_removes_packages_before_installing_and_cleans_after_both(self) -> None:
-        # Order is the contract, not just presence: a removal emitted after the
-        # install can uninstall something the user asked for (or a dependency
-        # the install just pulled in), and `dnf5 clean all` emitted before
-        # either one leaves the metadata it was added to drop in the image.
-        # test_generate_build_sh_with_copr_repos pins enable/install/disable
-        # this way already; nothing pins removals or the clean.
+    def test_generate_build_sh_cleans_after_the_package_changes_and_before_services(self) -> None:
+        # Order is the contract, not just presence: `dnf5 clean all` emitted
+        # before the package changes leaves the metadata it was added to drop
+        # in the image. test_generate_build_sh_with_copr_repos pins
+        # enable/install/disable this way already; nothing pins the clean.
         app = self.make_app()
         app.config.removed_packages = ["vim-enhanced"]
         app.config.packages = ["htop"]
         app.config.services = ["tailscaled.service"]
         build_sh = app.generate_build_sh()
-        remove_pos = build_sh.index("dnf5 remove -y")
+        swap_pos = build_sh.index("--action=remove")
         install_pos = build_sh.index("dnf5 install -y")
         clean_pos = build_sh.index("dnf5 clean all")
         enable_pos = build_sh.index("systemctl enable")
-        self.assertLess(remove_pos, install_pos)
+        self.assertLess(swap_pos, clean_pos)
         self.assertLess(install_pos, clean_pos)
         self.assertLess(clean_pos, enable_pos)
 
@@ -16317,19 +16599,35 @@ class BuilderTests(unittest.TestCase):
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertNotIn("repos", dnf)
 
-    def test_generate_recipe_includes_removed_packages(self) -> None:
-        app = self.make_bluebuild_app()
-        app.config.removed_packages = ["firefox"]
-        recipe = app.generate_recipe()
-        self.assertIn("remove:", recipe)
-        self.assertIn('        - "firefox"', recipe)
-
-    def test_generate_recipe_quotes_removed_package_with_trailing_colon(self) -> None:
-        app = self.make_bluebuild_app()
-        app.config.removed_packages = ["epel:"]
-        recipe = app.generate_recipe()
-        self.assertIn('        - "epel:"', recipe)
-        self.assertNotIn("        - epel:", recipe)
+    @unittest.skipUnless(shutil.which("bash"), "bash is not installed")
+    def test_generate_recipe_makes_the_same_package_changes_as_build_sh(self) -> None:
+        # BlueBuild's dnf module runs remove and install as two transactions,
+        # so a swap there takes the desktop with it just as build.sh did. With
+        # a removal in the list the recipe runs build.sh's own commands from a
+        # script module, which BlueBuild hands to `/bin/sh -c "set -eu; ..."`.
+        # On these images /bin/sh is bash in POSIX mode.
+        shapes = {
+            "swap": {"removed_packages": ["noopenh264"], "packages": ["openh264"]},
+            "removal only": {"removed_packages": ["cups-libs"]},
+            "swap from a COPR": {
+                "copr_repos": ["owner/project"],
+                "removed_packages": ["noopenh264"],
+                "packages": ["openh264"],
+            },
+        }
+        for name, selections in shapes.items():
+            with self.subTest(shape=name):
+                app = self.make_bluebuild_app()
+                for field, values in selections.items():
+                    setattr(app.config, field, values)
+                installed = selections["removed_packages"]
+                modules = [module for module in self.recipe_document(app)["modules"] if module["type"] in {"dnf", "script"}]
+                self.assertEqual([module["type"] for module in modules], ["script"])
+                (snippet,) = modules[0]["snippets"]
+                self.assertEqual(
+                    self.run_package_script(snippet, installed=installed, posix=True),
+                    self.run_package_script(app.generate_build_sh(), installed=installed),
+                )
 
     def test_generate_recipe_includes_services(self) -> None:
         app = self.make_bluebuild_app()
@@ -16379,7 +16677,8 @@ class BuilderTests(unittest.TestCase):
         recipe = app.generate_recipe()
         self.assertIn("- type: files", recipe)
         self.assertIn("- type: containerfile", recipe)
-        self.assertIn("- type: dnf", recipe)
+        self.assertIn("- type: script", recipe)
+        self.assertIn("\n        set -ouex pipefail\n", recipe)
         self.assertIn("- type: systemd", recipe)
         self.assertIn("- type: signing", recipe)
 
@@ -16448,18 +16747,16 @@ class BuilderTests(unittest.TestCase):
         if libyaml_document is not None:
             self.assertEqual(libyaml_document["description"], "My \x80 image")
 
-    def test_generate_recipe_nests_packages_under_install_and_removals_under_remove(self) -> None:
+    def test_generate_recipe_nests_packages_under_install(self) -> None:
         # Substring assertions cannot tell "install:" from "remove:": emitting
         # the install list under remove keeps every assertIn passing while the
-        # generated image uninstalls what the user asked to add, and with both
-        # lists set it duplicates the key so one of them is silently dropped.
+        # generated image uninstalls what the user asked to add.
         app = self.make_bluebuild_app()
         app.config.packages = ["htop", "tmux"]
-        app.config.removed_packages = ["firefox"]
         app.config.copr_repos = ["kylegospo/bazzite"]
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertEqual(dnf["install"], {"packages": ["htop", "tmux"]})
-        self.assertEqual(dnf["remove"], {"packages": ["firefox"]})
+        self.assertNotIn("remove", dnf)
         self.assertEqual(dnf["repos"], {"cleanup": True, "copr": ["kylegospo/bazzite"]})
 
     def test_generate_recipe_enables_services_rather_than_masking_them(self) -> None:
@@ -16480,10 +16777,8 @@ class BuilderTests(unittest.TestCase):
         # the property the fix is for.
         app = self.make_bluebuild_app()
         app.config.packages = ["epel:"]
-        app.config.removed_packages = ["epel:"]
         dnf = self.recipe_module(self.recipe_document(app), "dnf")
         self.assertEqual(dnf["install"]["packages"], ["epel:"])
-        self.assertEqual(dnf["remove"]["packages"], ["epel:"])
 
     def test_generate_recipe_brew_snippets_stay_one_scalar_and_three_literal_blocks(self) -> None:
         app = self.make_bluebuild_app()
@@ -16525,7 +16820,7 @@ class BuilderTests(unittest.TestCase):
         document = self.recipe_document(app)
         self.assertEqual(
             [module["type"] for module in document["modules"]],
-            ["files", "containerfile", "dnf", "systemd", "signing"],
+            ["files", "containerfile", "script", "systemd", "signing"],
         )
         self.assertEqual(document["modules"][0]["files"], [{"source": "system", "destination": "/"}])
         self.assertEqual(document["modules"][-1], {"type": "signing"})
@@ -17468,6 +17763,70 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(app.config.method, "containerfile")
         self.assertEqual(app.config.base_image_uri, digest_uri)
 
+    def choose_bluebuild_for_pinned_base(self, base: str, *, answer: bool | None = None) -> tuple[App, list[tuple[str, bool]]]:
+        """Pick BlueBuild on a digest-pinned base. No `answer` presses Enter. Returns the questions and their defaults."""
+        app = self.make_app()
+        app.config.base_image_uri = f"{base}@sha256:" + "0" * 64
+        asked: list[tuple[str, bool]] = []
+
+        def confirm(prompt: str, default: bool = False) -> bool:
+            asked.append((prompt, default))
+            return default if answer is None else answer
+
+        stub = GumStub()
+        stub.choose = lambda options, **_kwargs: [options[1]]
+        stub.confirm = confirm
+        app.gum = stub
+        with redirect_stdout(io.StringIO()):
+            app.choose_method(step=1, total_steps=5)
+        return app, asked
+
+    def test_choose_method_keeps_the_fedora_release_of_a_pinned_host(self) -> None:
+        # The catalog tag follows the system the tool runs on, so offering it
+        # here could move a locked host to another release on Enter (#1119).
+        # At most one of these tags is the catalog's own.
+        oldest = int(FEDORA_ATOMIC_FALLBACK_TAG)
+        for repo in ("quay.io/fedora-ostree-desktops/silverblue", "quay.io/fedora/fedora-silverblue"):
+            for tag in (str(oldest), str(oldest + 1), str(oldest + 2), "rawhide"):
+                with self.subTest(repo=repo, tag=tag):
+                    app, asked = self.choose_bluebuild_for_pinned_base(f"{repo}:{tag}")
+                    self.assertEqual(asked, [(f"Use the tagged {repo}:{tag} instead?", True)])
+                    self.assertEqual(app.config.method, "bluebuild")
+                    self.assertEqual(app.config.base_image_uri, f"{repo}:{tag}")
+
+    def test_choose_method_does_not_default_to_a_release_for_a_bare_fedora_digest(self) -> None:
+        repo = "quay.io/fedora-ostree-desktops/silverblue"
+        curated = f"{repo}:{FEDORA_ATOMIC_DEFAULT_TAG}"
+        question = (f"Use Fedora release {FEDORA_ATOMIC_DEFAULT_TAG} ({curated}) instead?", False)
+
+        app, asked = self.choose_bluebuild_for_pinned_base(repo)
+        self.assertEqual(asked, [question])
+        self.assertEqual(app.config.method, "containerfile")
+        self.assertEqual(app.config.base_image_uri, f"{repo}@sha256:" + "0" * 64)
+
+        app, asked = self.choose_bluebuild_for_pinned_base(repo, answer=True)
+        self.assertEqual(asked, [question])
+        self.assertEqual(app.config.method, "bluebuild")
+        self.assertEqual(app.config.base_image_uri, curated)
+
+    def test_choose_method_still_offers_the_catalog_tag_for_other_pinned_bases(self) -> None:
+        # Universal Blue tags do not follow the system the tool runs on, and
+        # an end of life Fedora release is not one to keep building on.
+        old = int(FEDORA_ATOMIC_FALLBACK_TAG) - 1
+        for base, curated in (
+            ("ghcr.io/ublue-os/bazzite:testing", "ghcr.io/ublue-os/bazzite:stable"),
+            ("ghcr.io/ublue-os/bazzite", "ghcr.io/ublue-os/bazzite:stable"),
+            (
+                f"quay.io/fedora-ostree-desktops/silverblue:{old}",
+                f"quay.io/fedora-ostree-desktops/silverblue:{FEDORA_ATOMIC_DEFAULT_TAG}",
+            ),
+        ):
+            with self.subTest(base=base):
+                app, asked = self.choose_bluebuild_for_pinned_base(base)
+                self.assertEqual(asked, [(f"Use the tagged {curated} instead?", True)])
+                self.assertEqual(app.config.method, "bluebuild")
+                self.assertEqual(app.config.base_image_uri, curated)
+
     def test_choose_method_defaults_to_containerfile_on_empty_choice(self) -> None:
         app = self.make_app()
         app.config.method = "bluebuild"
@@ -17803,7 +18162,7 @@ class BuilderTests(unittest.TestCase):
             with redirect_stdout(stdout):
                 app.render_preflight_failure(
                     missing_tools=["gum", "cosign"],
-                    missing_host_tools=["dnf5"],
+                    missing_host_tools=["rpm-ostree"],
                     github_login_missing=True,
                     github_account_error=True,
                 )
@@ -17813,8 +18172,8 @@ class BuilderTests(unittest.TestCase):
         self.assertIn("brew install gum cosign", output)
         self.assertIn("Run: gh auth login", output)
         self.assertIn("gh auth status && gh auth login", output)
-        self.assertIn("Missing host tools: dnf5", output)
-        self.assertIn("rpm-ostree", output)
+        self.assertIn("Missing host tools: rpm-ostree", output)
+        self.assertNotIn("dnf5", output)
 
     def test_render_preflight_failure_gum_path_covers_account_and_host_sections(self) -> None:
         app = self.make_app()
@@ -17826,12 +18185,12 @@ class BuilderTests(unittest.TestCase):
             with redirect_stdout(stdout):
                 app.render_preflight_failure(
                     missing_tools=[],
-                    missing_host_tools=["dnf5", "rpm-ostree"],
+                    missing_host_tools=["rpm-ostree"],
                     github_account_error=True,
                 )
         hints = [msg for level, msg in stub.messages if level == "hint"]
         self.assertTrue(any("gh auth status && gh auth login" in msg for msg in hints))
-        self.assertTrue(any("Missing host tools: dnf5, rpm-ostree" in msg for msg in hints))
+        self.assertTrue(any("Missing host tools: rpm-ostree" in msg for msg in hints))
         self.assertEqual(stub.prompts, ["Press Enter to exit to the terminal..."])
 
     def test_render_preflight_failure_plain_text_fallback_skips_absent_sections(self) -> None:

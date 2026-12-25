@@ -9,16 +9,19 @@ Three ways to run Atomic Image Builder. Pick one; they are the same tool.
 > wrapper would pull and verify the image and then fail to start it with an
 > "exec format error".
 
-| Path                   | Command                     | Tracks                      | Needs                                     |
-| ---------------------- | --------------------------- | --------------------------- | ----------------------------------------- |
-| [Homebrew](#homebrew)  | `aib-tool`                  | Tagged releases             | `brew`, plus host `dnf5` and `rpm-ostree` |
-| [Podman](#podman)      | `aib`                       | `main`, rebuilt every merge | `podman`                                  |
-| [Source](#from-source) | `./atomic_image_builder.py` | Your checkout               | Python 3.10+, plus the tools below        |
+| Path                   | Command                     | Tracks                      | Needs                              |
+| ---------------------- | --------------------------- | --------------------------- | ---------------------------------- |
+| [Homebrew](#homebrew)  | `aib-tool`                  | Tagged releases             | `brew`, plus host `rpm-ostree`     |
+| [Podman](#podman)      | `aib`                       | `main`, rebuilt every merge | `podman`                           |
+| [Source](#from-source) | `./atomic_image_builder.py` | Your checkout               | Python 3.10+, plus the tools below |
 
-The tool needs `dnf5` and `rpm-ostree`. Where they come from depends on how you
-run it. With Homebrew or a source checkout they come from the host — which is
-why those paths target Fedora Atomic and Universal Blue desktops, where both are
-already present. The container image bundles its own, so Podman is
+The tool needs `rpm-ostree`, and uses `dnf5` for package search and package-name
+checks. Where they come from depends on how you run it. With Homebrew or a source
+checkout they come from the host — which is why those paths target Fedora Atomic
+and Universal Blue desktops, where `rpm-ostree` is already present. Universal Blue
+images have `dnf5` too, but Fedora leaves it out of the Silverblue and Kinoite its
+installer sets up. The tool still works there, without package search and
+package-name checks. The container image bundles both, so Podman is
 almost the whole prerequisite there — the `aib` wrapper also wants `cosign`, to
 verify the image's signature before running it.
 
@@ -308,14 +311,21 @@ uses, so the two cannot disagree about what counts as a genuine image.
 ### Distrobox
 
 [Distrobox](https://distrobox.it/) integrates the container with your host: it
-shares your home directory, so your host `gh` login is reused directly, and host
-system access, so the system scan can read the host's `rpm-ostree` state — no
-wrapper or manual mounts needed:
+shares your home directory, so your host `gh` login is reused directly. Create
+the box once, then start the tool with the last two commands:
 
 ```bash
 distrobox create --name aib --pull --image ghcr.io/danathar/atomic-image-builder:latest
-distrobox enter aib -- aib-tool
+rpm-ostree status --json > ~/.cache/aib-status.json
+distrobox enter aib -- env AIB_RPM_OSTREE_STATUS_FILE="$HOME/.cache/aib-status.json" aib-tool
 ```
+
+What Distrobox does not share is the host's system D-Bus, and without it
+`rpm-ostree` inside the box cannot read your host's state. So the second command
+saves that state on the host, and the third tells the tool which file to scan.
+Run both every time: the file is a snapshot, and an old one describes your
+system as it was then. A plain `distrobox enter aib -- aib-tool` starts the tool
+too, but the scan cannot run and you have to pick the base image by hand.
 
 `distrobox create --pull` fetches the image at creation time, but `distrobox
 enter` never re-pulls afterwards — unlike `podman run --pull=newer`, there is no
@@ -334,8 +344,9 @@ you installed inside the box, not your own files or your `gh` login.
 | Feature                                                          | Containerized (`podman run` or distrobox)                                                                                                                                                                                  |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Create/update image repos, view build status, rotate signing key | Full fidelity                                                                                                                                                                                                              |
-| Create Image From This System (the scan)                         | Works via the `aib` wrapper or distrobox; unavailable with a bare `podman run` (no host state)                                                                                                                             |
+| Create Image From This System (the scan)                         | Works via the `aib` wrapper; a distrobox needs an [extra step](#distrobox); unavailable with a bare `podman run` (no host state)                                                                                           |
 | Package search and exact-name checks                             | Work, but the image ships with no DNF metadata, so the first search or exact-name entry offers to download it. The `aib` wrapper keeps that download in a named volume; with a bare `podman run --rm` it repeats every run |
+| Checking a package name you type for removal                     | Not available, because the container cannot see your host's packages. A name it cannot find is kept, and the build skips it if the base image does not have it.                                                            |
 | Local Podman test build                                          | Not available — the option reports this and does nothing; see below                                                                                                                                                        |
 
 The image includes `podman` only because `rpm-ostree` (a required dependency the
@@ -353,12 +364,13 @@ If you would rather run the script directly, you will need these on your host:
 
 - Python 3.10 or newer
 - `gum`, `git`, `gh`, and `cosign`
-- `dnf5` (used for package-name validation) and `rpm-ostree` (used for system scanning)
+- `rpm-ostree` (used for system scanning)
+- Optional: `dnf5`, for package search and package-name checks
 - Optional: `podman`, for local test builds
 
 The app checks for the required tools at startup and exits if any are missing. On
-Universal Blue and Fedora Atomic desktop images, `dnf5` and `rpm-ostree` are
-already present; install the rest with Homebrew:
+Universal Blue and Fedora Atomic desktop images, `rpm-ostree` is already present;
+install the rest with Homebrew:
 
 ```bash
 brew install gum git gh cosign
