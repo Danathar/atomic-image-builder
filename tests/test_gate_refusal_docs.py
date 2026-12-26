@@ -67,6 +67,7 @@ CLASS_KEYWORDS: dict[str, tuple[str, ...]] = {
     "test runner file option": ("bats", "--setup-suite-file", "--gather-test-outputs-in"),
     "redirection": ("redirection",),
     "shell expansion": ("brace",),
+    "shell standard input": ("standard input", "printf 'git log", "here-string", "bash <<'EOF'"),
     "unlisted program": ("setarch",),
     "wrapper": ("wrapper",),
     "write through git": ("--output=",),

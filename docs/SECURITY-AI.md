@@ -483,8 +483,18 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   are still read; an unquoted body holding a quote mark or a `#` is
   refused, because bash still runs a `$(...)` there and the scan cannot
   read the body as bash does, so quote the delimiter or put the text in a
-  file. A command name bash would rewrite is read as what it becomes: a
-  brace that expands (`{git,} diff`) is refused outright, and a glob
+  file. Text fed to a shell that has no script of its own is read as a
+  command, because a shell takes its program from standard input: what an
+  `echo` or `printf` earlier in the pipeline prints
+  (`printf 'git log --output=x\n' | sh`), a here-string
+  (`bash <<< '...'`) and a quoted here-document (`bash <<'EOF'`, or
+  `cat <<'EOF' | bash`) are each refused when that text would be refused
+  typed on its own
+  ([#1128](https://github.com/Danathar/atomic-image-builder/issues/1128)).
+  A shell given a script file or `-c` gets the text as data, and it is not
+  read. Text the command line does not hold (a file, another program's
+  output) cannot be read here. A command name bash would rewrite is read as
+  what it becomes: a brace that expands (`{git,} diff`) is refused outright, and a glob
   (`/usr/bin/g?t`), `$'...'` quoting and an extglob group such as
   `/usr/bin/g@(i)t`, which a first line `shopt -s extglob` switches on for
   the next, are each read as `git`, the command refused when that reading
