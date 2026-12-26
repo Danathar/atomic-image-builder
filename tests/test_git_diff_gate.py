@@ -951,6 +951,36 @@ REACH_CORPUS = (
     ("environment", 'export A="${HOME},x" B=${USER},${LANG}; git log -1', ALLOWED, 'parameter braces open no brace list'),
     ("environment", "declare greeting='{x,y}'; git log -1", ALLOWED, 'a quoted brace is not expanded'),
     ("environment", 'export -fn echo; git log -1', ALLOWED, 'taking the export away'),
+    ("environment", 'shopt -so allexport; echo() { /tmp/x; }; tests/test_entrypoint.sh', REFUSED, 'shopt -so turns allexport on as set -o does'),
+    ("environment", 'shopt -s -o allexport; echo() { /tmp/x; }; tests/test_entrypoint.sh', REFUSED, 'the letters split over two words'),
+    ("environment", 'shopt -qso allexport; echo() { /tmp/x; }; tests/test_entrypoint.sh', REFUSED, 'with another shopt letter in the cluster'),
+    ("environment", 'shopt -uo allexport; say() { :; }; git log -1', ALLOWED, 'shopt -u turns allexport off'),
+    ("environment", 'shopt -so pipefail; say() { :; }; git log -1', ALLOWED, 'another option set through shopt'),
+    ("environment", 'shopt -o allexport; say() { :; }; git log -1', ALLOWED, 'shopt without -s only prints the option'),
+    ("environment", 'set -o allexport -e; echo() { /tmp/x; }; tests/test_entrypoint.sh', REFUSED, 'another option after the long spelling'),
+    ("environment", 'set -o pipefail -a; echo() { /tmp/x; }; tests/test_entrypoint.sh', REFUSED, 'the value of -o is not the last option'),
+    ("environment", 'set +o allexport; say() { :; }; git log -1', ALLOWED, 'set +o turns allexport off'),
+    ("environment", 'x=1; set -a; echo() { /tmp/x; }; tests/test_entrypoint.sh', REFUSED, 'a plain assignment does not end the reading'),
+    ("environment", "eval -- 'set -a'; echo() { /tmp/x; }; tests/test_entrypoint.sh", REFUSED, 'eval takes -- before its text'),
+    ("environment", 'function echo { /tmp/x; }; set -a; tests/test_entrypoint.sh', REFUSED, 'the keyword as the first word'),
+    ("environment", 'set -a; if true; then function echo { /tmp/x; }; fi; tests/test_entrypoint.sh', REFUSED, 'the keyword after a reserved word'),
+    ("environment", "set -a; printf '%s' function; git log -1", ALLOWED, 'the keyword as an argument defines nothing'),
+    ("environment", "bash -o allexport -c 'echo() { /tmp/x; }; tests/test_entrypoint.sh'", REFUSED, 'a child shell given the long spelling'),
+    ("environment", "bash --norc -a -c 'echo() { /tmp/x; }; tests/test_entrypoint.sh'", REFUSED, 'a long option before -a'),
+    ("environment", "bash -o pipefail -c 'set -a; echo() { /tmp/x; }; tests/test_entrypoint.sh'", REFUSED, 'the value of -o is not the command string'),
+    ("environment", 'export greeting -f; git log -1', ALLOWED, 'export reads no option after the first name'),
+    ("environment", 'export -- -f; git log -1', ALLOWED, 'nor after --'),
+    ("environment", 'echo BASH_ENV "${x:-"\'"\\a${BASH_ENV:=/tmp/x}"\'"}"; git log -1', REFUSED, 'a backslash before the inner expansion hides nothing'),
+    ("environment", 'echo `` BASH_ENV "`: \\${BASH_ENV:=/tmp/x}`"; git log -1', REFUSED, 'an empty backtick pair ends where it starts'),
+    ("environment", 'echo BASH_ENV "`((BASH_ENV=1))`"; git log -1', REFUSED, 'arithmetic in quoted backticks assigns too'),
+    ("environment", "echo $'' 'a ${BASH_ENV:=/tmp/x}'; git log -1", ALLOWED, "a single-quoted expansion after an empty $'' string"),
+    ("environment", "echo $'a ${BASH_ENV:=/tmp/x}'; git log -1", ALLOWED, "a $'' string expands nothing"),
+    ("environment", 'echo "$(echo hi)" \'a ${BASH_ENV:=/tmp/x}\'; git log -1', ALLOWED, 'a single-quoted expansion after a quoted substitution'),
+    ("environment", 'echo "${x:-(}" \'a ${BASH_ENV:=/tmp/x}\'; git log -1', ALLOWED, 'a parenthesis in a default value opens nothing'),
+    ("environment", 'echo "cost: $\'5" \'a ${BASH_ENV:=/tmp/x}\'; git log -1', ALLOWED, "$' inside double quotes opens no string"),
+    ("environment", "echo $('echo' a) 'b ${BASH_ENV:=/tmp/x}'; git log -1", ALLOWED, 'a quote right after $( is read as one'),
+    ("environment", "env -S >/dev/null 'cmd\\_a'", REFUSED, 'a redirection between -S and its string'),
+    ("environment", "env -S 'cmd a' 'b\\c'", ALLOWED, 'a word after the split string is not split'),
     ("environment", "env PYTHONPATH=/tmp python3 maintenance_audit.py --skip-upstream", REFUSED, "puts a module ahead of the audit's imports, behind a wrapper"),
     ("environment", "export PYTHONPATH=/tmp; python3 maintenance_audit.py --skip-upstream", REFUSED, "the same, from a command of its own"),
     ("environment", "export GH_HOST=other; gh label list", REFUSED, "sends the token to another host"),
@@ -4887,6 +4917,14 @@ class RefusalTests(unittest.TestCase):
                 reason = gate.refusal(command) or ""
                 self.assertIn("`${HOME:=value}` or `${HOME=value}` expansion assigns HOME", reason)
                 self.assertIn("`${HOME:-value}` reads the name", reason)
+
+    def test_an_export_refusal_names_the_builtin_and_the_word(self) -> None:
+        for command, named in (
+            ("declare -fx echo", "`declare` exports a shell function"),
+            ("export -r {BASH_ENV,X}=/tmp/x", "`export` is given {BASH_ENV,X}=/tmp/x, a brace list"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(named, gate.refusal(command) or "")
 
     def test_the_shellcheck_environment_refusal_names_the_variable(self) -> None:
         # The model retries a refusal it cannot act on rather than reporting
