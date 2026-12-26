@@ -134,7 +134,8 @@ that is not a string, and a command whose shell words cannot be read (see
 refusal()). Anything else exits 0 and is left alone, so `git diff`, `git diff
 -- path`, `git log -p` and range arguments such as `HEAD..main` are
 unaffected. The body of a quoted-delimiter here-document is data rather than
-shell and is not read as words (see drop_quoted_heredoc_bodies()).
+shell and is not read as words (see drop_quoted_heredoc_bodies()), unless a
+shell is what reads it.
 
 Operands are judged lexically: absolute, or carrying a `..` path component.
 Resolving them with `realpath` and comparing against the checkout root reads
@@ -213,9 +214,17 @@ the default mode prompts, but bypass and auto modes do not (#772); so a
 command such a program would run is read on its own and refused when it
 would be refused standing alone (see unlisted_program_command()).
 
+Nor does the command have to be an argument. A shell with no script reads its
+program from standard input, so `echo 'git diff --no-index a b' | bash`, the
+same through `printf`, `bash <<< '...'` and `bash <<'EOF'` all run git while
+the string holds no git command (#1128). Text the string itself prints or
+writes into such a shell is read as a command of its own and refused when it
+would be refused standing alone (see shell_fed_refusal()).
+
 And one residual, which a `PreToolUse` hook reading one command string cannot
 close: a wrapper that takes its command from somewhere this hook cannot read
--- a file, standard input, an environment variable -- reaches any tool. None
+-- a file, another program's output, an environment variable -- reaches any
+tool. None
 of those matches an allow rule, so Claude Code prompts for them in the
 default mode.
 """
@@ -1709,8 +1718,9 @@ _QUOTED_HEREDOC_LINE = re.compile(
 )
 
 
-def drop_quoted_heredoc_bodies(command: str) -> str:
-    """The command with the body of each quoted-delimiter here-document cut.
+def cut_quoted_heredocs(command: str) -> tuple[str, list[str]]:
+    """The command with the body of each quoted-delimiter here-document cut,
+    and the bodies cut, in order, for shell_fed_refusal().
 
     A here-document whose delimiter is quoted (`<<'EOF'`, `<<"EOF"`,
     `<<\\EOF`) is inert to bash: no expansion, no substitution, no word
@@ -1736,6 +1746,7 @@ def drop_quoted_heredoc_bodies(command: str) -> str:
     """
     lines = command.split("\n")
     kept: list[str] = []
+    bodies: list[str] = []
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -1756,6 +1767,7 @@ def drop_quoted_heredoc_bodies(command: str) -> str:
             )
             if end is not None:
                 kept.append(line)
+                bodies.append("\n".join(lines[index + 1 : end]))
                 index = end + 1
                 continue
         if "<<" in line or not _SIMPLE_LINE.fullmatch(line):
@@ -1763,7 +1775,12 @@ def drop_quoted_heredoc_bodies(command: str) -> str:
             break
         kept.append(line)
         index += 1
-    return "\n".join(kept)
+    return "\n".join(kept), bodies
+
+
+def drop_quoted_heredoc_bodies(command: str) -> str:
+    """The command without the here-document bodies cut_quoted_heredocs() cuts."""
+    return cut_quoted_heredocs(command)[0]
 
 
 # An unquoted here-document operator and its delimiter word: `<<` or `<<-`
@@ -5212,6 +5229,289 @@ def exec_reading_redirection(
     return None
 
 
+# The shells that read their program from standard input when no argument
+# names one. Text piped into one of these, or written as its here-string or
+# here-document, is a command line, not data (#1128).
+STDIN_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
+# bash's long options that take the next word as their value.
+SHELL_VALUED_LONG = frozenset({"--rcfile", "--init-file"})
+# A script operand that is standard input under another name.
+STDIN_FILES = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+PIPES = frozenset({"|", "|&"})
+# One conversion of a printf format, `%%` included.
+PRINTF_DIRECTIVE = re.compile(r"%(?:%|[-+ #0]*(?:\*|[0-9]+)?(?:\.(?:\*|[0-9]*))?[A-Za-z])")
+
+# How many shell_fed_refusal() readings are open inside one another.
+_fed_depth = 0
+
+
+def shell_reads_stdin(words: list[str], start: int) -> bool:
+    """Does the shell named at `words[start]` take its program from standard
+    input?
+
+    It does with no operand, with `-s`, and when the script it is given is
+    standard input itself. A `-c` string or a script file is its program
+    otherwise, and standard input is that program's data.
+    """
+    index = start + 1
+    while index < len(words):
+        word = words[index]
+        if word in ("-", "--"):
+            index += 1
+            break
+        if word.startswith("--"):
+            index += 2 if word in SHELL_VALUED_LONG else 1
+        elif len(word) > 1 and word[0] in "-+":
+            if word[0] == "-" and "c" in word:
+                return False
+            if word[0] == "-" and "s" in word:
+                return True
+            # `-o pipefail`, `-euo pipefail`, `+O extglob`: a value each.
+            index += 1 + word.count("o") + word.count("O")
+        else:
+            break
+    return index >= len(words) or words[index] in STDIN_FILES
+
+
+def stdin_shell(invocation: Invocation) -> tuple[str, bool] | None:
+    """The shell this invocation starts that reads its program from standard
+    input, and whether a program in front of it may start it in another
+    directory or environment; or None.
+
+    The shell may be the command itself or stand behind any program that runs
+    its arguments (`timeout 5 bash`, `setarch x86_64 sh`), so each word is
+    tried. A program that only prints or matches its words, a gated command
+    (`shellcheck -s bash -`) and gh start no shell.
+    """
+    words = invocation.words
+    if not words:
+        return None
+    program = words[0]
+    if not invocation.wrapped and (
+        program in ARGUMENT_ONLY_PROGRAMS
+        or program in SEARCHER_PROGRAM_OPTIONS
+        or program == "gh"
+        or gated_name(words, 0) is not None
+    ):
+        return None
+    for index, word in enumerate(words):
+        spend()
+        shell = wrapper_basename(word)
+        if shell in STDIN_SHELLS and shell_reads_stdin(words, index):
+            ahead = [invocation.name, *words[1:]][:index]
+            moved = any(wrapper_basename(each) in OPAQUE_WRAPPERS for each in ahead) or (
+                invocation.wrapped and any(wrapper_relocates(each) for each in ahead)
+            )
+            return shell, moved
+    return None
+
+
+def decode_escapes(text: str) -> str:
+    """The text with the one-letter backslash escapes printf and `echo -e`
+    decode replaced; any other backslash is kept."""
+    return re.sub(
+        r"\\(.)", lambda match: ANSI_C_ESCAPES.get(match[1], match[0]), text, flags=re.DOTALL
+    )
+
+
+def printf_output(template: str, values: list[str]) -> str:
+    """What `printf template values...` prints, closely enough to read the
+    commands in it: each conversion prints its value as written, and the
+    format is used again while values are left, as printf does."""
+    template = decode_escapes(template)
+    used = 0
+
+    def convert(match: re.Match[str]) -> str:
+        nonlocal used
+        directive = match[0]
+        if directive == "%%":
+            return "%"
+        used += directive.count("*")
+        value = values[used] if used < len(values) else ""
+        used += 1
+        return decode_escapes(value) if directive.endswith("b") else value
+
+    printed: list[str] = []
+    while True:
+        spend()
+        before = used
+        printed.append(PRINTF_DIRECTIVE.sub(convert, template))
+        if used == before or used >= len(values):
+            return "".join(printed)
+
+
+def printed_text(invocation: Invocation) -> str | None:
+    """The text an `echo` or `printf` prints, or None for any other command."""
+    words = invocation.words
+    if words[:1] == ["echo"]:
+        start = 1
+        escapes = False
+        while start < len(words) and re.fullmatch(r"-[neE]+", words[start]):
+            escapes = escapes or "e" in words[start]
+            start += 1
+        text = " ".join(words[start:])
+        return decode_escapes(text) if escapes else text
+    if words[:1] == ["printf"]:
+        start = 2 if words[1:2] == ["--"] else 1
+        # `printf -v NAME` stores its text and prints nothing.
+        if start < len(words) and words[start] != "-v":
+            return printf_output(words[start], words[start + 1 :])
+    return None
+
+
+class _Pipe:
+    """One open group, `(...)`, `{ ...; }` or a substitution, for
+    shell_fed_texts(); the whole command is the outermost.
+
+    `inherited` is the text on the group's own standard input, `fed` the text
+    written so far into the pipeline being read, `first` the token that
+    pipeline starts at, `printed` all the text the group's commands print and
+    `start` its first command.
+    """
+
+    __slots__ = ("inherited", "fed", "first", "printed", "start")
+
+    def __init__(self, inherited: list[str]) -> None:
+        self.inherited = inherited
+        self.fed = list(inherited)
+        self.first: int | None = None
+        self.printed: list[str] = []
+        self.start: int | None = None
+
+
+def shell_fed_texts(
+    tokens: list[str], masked: list[str], raws: list[str], bodies: list[str]
+) -> Iterator[tuple[int, str, bool, list[str]]]:
+    """Each shell that reads its program from standard input, with the text
+    the command line hands it there, as (first token of its pipeline, shell,
+    moved, texts); see stdin_shell() for `moved`.
+
+    The text is what an `echo` or `printf` earlier in the pipeline prints, and
+    each here-string and cut here-document on the shell or on an earlier
+    command of the pipeline (`cat <<'EOF' | bash`). `bodies` are the bodies
+    cut_quoted_heredocs() cut: it stops at the first line it does not read as
+    plain, so they belong to the first here-document operators, in order. A
+    body it did not cut is still among the tokens and is read as commands of
+    this string already.
+    """
+    operators = (
+        index
+        for index, twin in enumerate(masked)
+        if twin.endswith("<<") and not twin.endswith(EXEC_HERE_STRING)
+    )
+    documents = dict(zip(operators, bodies))
+    stack = [_Pipe([])]
+    stage: list[int] = []
+    piped = False
+    for index in range(len(tokens) + 1):
+        # A separator past the end closes the last command.
+        twin = masked[index] if index < len(tokens) else ";"
+        if twin not in PROCESS_SUBSTITUTION and not is_operator(twin):
+            stage.append(index)
+            continue
+        spend()
+        pipe = stack[-1]
+        if not stage and piped and twin == "\n":
+            continue  # bash reads on past a newline after `|`
+        if stage:
+            if pipe.first is None:
+                pipe.first = stage[0]
+            if pipe.start is None:
+                pipe.start = stage[0]
+            texts = [documents[each] for each in stage if each in documents]
+            texts += [
+                tokens[each + 1]
+                for each in stage[:-1]
+                if masked[each].endswith(EXEC_HERE_STRING)
+            ]
+            invocation = command_words(
+                [tokens[each] for each in stage],
+                [masked[each] for each in stage],
+                [raws[each] for each in stage],
+            )
+            shell = stdin_shell(invocation)
+            if shell is not None:
+                yield pipe.first, *shell, [*pipe.fed, *texts]
+            printed = printed_text(invocation)
+            if printed is not None:
+                texts.append(printed)
+            pipe.fed += texts
+            pipe.printed += texts
+            stage = []
+        piped = twin in PIPES
+        if twin in ("(", "{") or twin in PROCESS_SUBSTITUTION:
+            stack.append(_Pipe(pipe.fed))
+        elif twin in (")", "}"):
+            if len(stack) > 1:
+                stack.pop()
+                outer = stack[-1]
+                outer.fed += pipe.printed
+                outer.printed += pipe.printed
+                outer.first = pipe.start if outer.first is None else outer.first
+                outer.start = pipe.start if outer.start is None else outer.start
+        elif not piped:
+            pipe.fed = list(pipe.inherited)
+            pipe.first = None
+
+
+def shell_fed_refusal(
+    fed: Iterable[tuple[int, str, bool, list[str]]],
+    cdpath: bool,
+    entered: dict[int, tuple[bool, str | None]],
+) -> str | None:
+    """Why text this command feeds to a shell as its program is refused, or
+    None (#1128).
+
+    `echo 'git diff --no-index /dev/null .env' | bash` prints the `.env` as
+    surely as the command typed on its own, and so do the same text from
+    `printf`, in a here-string and in a here-document, while the words of
+    this string hold only an echo and a bash. So each text that names a gated
+    command is read as a command of its own, and all of them together when
+    there are several, since the shell reads one after another. A text
+    that names none is left alone, as gated_command_strings() leaves one.
+
+    `entered` gives, for the token a pipeline starts at, typed_refusal()'s
+    `changed` and `left` from before it. The shell starts in the directory
+    this one is in, so a gated command in the text is refused after a cd that
+    left the checkout, and behind a wrapper that may start the shell
+    elsewhere, whatever its arguments are.
+    """
+    global _fed_depth
+    for first, shell, moved, texts in fed:
+        changed, left = entered.get(first, (True, None))
+        for text in [*texts, "\n".join(texts)] if len(texts) > 1 else texts:
+            spend()
+            gated = string_gated_name(text) or string_gated_name(unquoted(text))
+            if gated is None and not spells_a_gated_name(text):
+                continue
+            if moved or left is not None:
+                return (
+                    f"{shell} runs `{gated or 'a gated command'}` from text on its standard "
+                    f"input, and {f'`{left}`' if left is not None else 'the program in front of it'} "
+                    "may start it outside this checkout, where the operand checks here do "
+                    "not hold; run the command on its own from the checkout instead"
+                )
+            if _fed_depth >= EVAL_DEPTH_LIMIT:
+                raise OverBudget(
+                    f"the command feeds a shell text that feeds another shell more than "
+                    f"{EVAL_DEPTH_LIMIT} deep, further than this scan reads, so it is "
+                    "refused rather than left half-read; write the command it runs directly"
+                )
+            _fed_depth += 1
+            try:
+                reason = refusal(text, cdpath=cdpath, changed=changed)
+            finally:
+                _fed_depth -= 1
+            if reason is not None:
+                return (
+                    f"{shell} runs the text on its standard input as commands, and that "
+                    f"text is refused here on its own: {reason}. A command printed into "
+                    "a shell by echo or printf, or handed to it as a here-string or a "
+                    "here-document, runs as though it were typed, so it is read that way"
+                )
+    return None
+
+
 def global_refusal(arguments: list[str]) -> str | None:
     """The refused option, if one appears before the subcommand.
 
@@ -5652,7 +5952,7 @@ def default_refusal(name: str, reach: str) -> str:
 
 def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | None:
     """Why this command is blocked as its words are typed, or None."""
-    command = drop_quoted_heredoc_bodies(command)
+    command, bodies = cut_quoted_heredocs(command)
     body = heredoc_body_quote(command)
     if body is not None:
         return (
@@ -5780,7 +6080,11 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     # substitution starts with the outer line's flag (#972).
     # Read from the whole command, so once rather than for each segment.
     exports_functions = all(allexport_and_function(command))
+    # `changed` and `left` as they stand before each command, by its first
+    # token, for shell_fed_refusal().
+    entered: dict[int, tuple[bool, str | None]] = {}
     for positions in segment_positions(tokens, masked):
+        entered[positions[0]] = (changed, left)
         segment = [tokens[index] for index in positions]
         twins = [masked[index] for index in positions]
         if segment and wrapper_basename(segment[0]) == "env":
@@ -6482,7 +6786,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             "redirect the command itself from a file inside the checkout, spelled out "
             "in full (exec </dev/null is not refused)"
         )
-    return None
+    return shell_fed_refusal(shell_fed_texts(tokens, masked, raws, bodies), cdpath, entered)
 
 
 # The allow rows that start the interpreter, by the words each one opens

@@ -5238,6 +5238,141 @@ class QuotedHeredocTests(unittest.TestCase):
         self.assertIsNotNone(gate.refusal("echo '\U000F0000'"))
 
 
+class ShellFedTests(unittest.TestCase):
+    """shell_fed_refusal(): text fed to a shell runs as if it were typed (#1128)."""
+
+    HIDDEN = "git diff --no-index /dev/null .env"
+
+    def test_a_refused_command_fed_to_a_shell_is_refused(self) -> None:
+        hidden = self.HIDDEN
+        for command in (
+            f"echo '{hidden}' | bash",
+            f"echo {hidden} | bash",
+            "echo git log --output=x | bash",
+            f"echo -n '{hidden}' | bash",
+            f"echo -e 'true\\n{hidden}' | bash",
+            f"printf '{hidden}\\n' | sh",
+            "printf 'git log --output=x\\n' | sh",
+            f"printf -- '{hidden}\\n' | sh",
+            f"printf '%s\\n' '{hidden}' | sh",
+            f"printf '%s\\n' 'git status' '{hidden}' | sh",
+            "printf '%s %s\\n' git 'diff --no-index /dev/null .env' | sh",
+            f"/usr/bin/printf '{hidden}\\n' | /bin/sh",
+            f"bash <<< '{hidden}'",
+            f"bash <<'EOF'\n{hidden}\nEOF",
+            f"bash -euo pipefail <<'EOF'\ngit status\n{hidden}\nEOF",
+            f"cat <<'A' > notes.md\nplain\nA\nbash -s <<'B'\n{hidden}\nB",
+            f"cat <<'EOF' | bash\n{hidden}\nEOF",
+            "bash <<'EOF'\n/usr/bin/g?t diff --no-index /dev/null .env\nEOF",
+            f"echo '{hidden}' | tee log.txt | bash",
+            f"echo '{hidden}' |& bash",
+            f"echo '{hidden}' |\nbash",
+            f"echo '{hidden}' | timeout 5 bash -s",
+            f"echo '{hidden}' | setarch x86_64 sh",
+            f"(printf '{hidden}\\n') | sh",
+            f"{{ true; echo '{hidden}'; }} | bash",
+            f"echo '{hidden}' | {{ true; bash; }}",
+            # Each line passes alone; the shell runs the cd before the git.
+            "{ echo 'cd /tmp'; echo 'git diff -- x .env'; } | bash",
+        ):
+            with self.subTest(command=command):
+                reason = gate.refusal(command)
+                self.assertIsNotNone(reason)
+                self.assertIn("text on its standard input as commands", reason)
+
+    def test_text_no_shell_runs_and_harmless_text_are_left_alone(self) -> None:
+        hidden = self.HIDDEN
+        for command in (
+            "printf 'git log -1\\n' | sh",
+            "echo git status | bash",
+            "bash <<'EOF'\nset -e\ngit status\ngit log -1 --oneline\nEOF",
+            # The text names no gated command.
+            "echo \"it's fine\" | bash",
+            f"echo '{hidden}' | tee notes.txt",
+            f"echo '{hidden}' | grep bash",
+            f"echo '{hidden}'; bash",
+            f"echo '{hidden}' | wc -l; echo done | bash",
+            # The shell has a program of its own, so the text is its data.
+            f"echo '{hidden}' | bash check.sh",
+            f"bash -c cat <<'EOF'\n{hidden}\nEOF",
+            f"cat <<'EOF' > notes.md\n{hidden}\nEOF\nbash check.sh",
+            # `bash` is the value of another program's option.
+            f"shellcheck -s bash - <<'EOF'\n{hidden}\nEOF",
+            f"gh pr create --label bash --body-file - <<'EOF'\n{hidden}\nEOF",
+            # printf -v stores the text and prints nothing.
+            f"printf -v line '{hidden}' | bash",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
+    def test_a_shell_started_elsewhere_runs_no_gated_command(self) -> None:
+        for command in (
+            "cd /tmp\nbash <<'EOF'\ngit diff -- x .env\nEOF",
+            "env -C /tmp bash <<< 'git diff -- x .env'",
+            "systemd-run --user --pipe bash <<'EOF'\ngit diff -- x .env\nEOF",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("may start it outside this checkout", gate.refusal(command))
+        self.assertIsNone(gate.refusal("bash <<'EOF'\ngit diff -- x .env\nEOF"))
+
+    def test_a_shell_reads_standard_input_only_without_a_program(self) -> None:
+        for arguments, expected in (
+            ("", True),
+            ("-", True),
+            ("-s", True),
+            ("-s one two", True),
+            ("-e", True),
+            ("--", True),
+            ("--norc", True),
+            ("--rcfile rc", True),
+            ("-o pipefail", True),
+            ("-euo pipefail", True),
+            ("+O extglob", True),
+            ("/dev/stdin", True),
+            ("-c true", False),
+            ("-lc true", False),
+            ("run.sh", False),
+            ("-e run.sh", False),
+            ("-- run.sh", False),
+            ("--rcfile rc run.sh", False),
+            ("-o pipefail run.sh", False),
+        ):
+            with self.subTest(arguments=arguments):
+                words = ["bash", *arguments.split()]
+                self.assertIs(gate.shell_reads_stdin(words, 0), expected)
+
+    def test_printf_output_is_what_printf_prints(self) -> None:
+        for template, values in (
+            ("git diff\\n", []),
+            ("%s\\n", ["git diff", "git log"]),
+            ("%s %s\\n", ["git", "diff", "git"]),
+            ("%b", ["a\\tb"]),
+            ("%s", ["a\\tb"]),
+            ("%*s\\n", ["3", "git"]),
+            ("100%% %d\\n", ["7"]),
+            ("no conversion\\n", ["ignored"]),
+        ):
+            with self.subTest(template=template, values=values):
+                ran = subprocess.run(
+                    ["bash", "--norc", "--noprofile", "-c", 'printf "$@"', "_", template, *values],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(gate.printf_output(template, values), ran.stdout)
+
+    def test_shells_fed_inside_one_another_past_the_limit_are_refused(self) -> None:
+        def nested(depth: int) -> str:
+            command = "git log -1"
+            for level in range(depth):
+                command = f"bash <<'E{level}'\n{command}\nE{level}"
+            return command
+
+        self.assertIsNone(gate.budgeted_refusal(nested(gate.EVAL_DEPTH_LIMIT)))
+        self.assertIn("feeds another shell", gate.budgeted_refusal(nested(gate.EVAL_DEPTH_LIMIT + 1)))
+        self.assertEqual(gate._fed_depth, 0)
+
+
 class UntrackedImportTests(unittest.TestCase):
     """The allow rows that start the interpreter import from directories the
     session can write to. untracked_import_refusal() holds them to modules
