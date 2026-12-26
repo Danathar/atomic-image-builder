@@ -276,7 +276,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   runs on every file it diffs, the `GIT_CONFIG_*` family injects
   `diff.external` without needing `-c`, `GIT_DIR` and its relatives re-point
   the repository, index and object store, `PYTHONPATH` puts a module ahead of
-  the audit's imports, `LD_PRELOAD` loads code into any of these commands,
+  the audit's imports, `PYTHONUSERBASE` and `PYTHONPYCACHEPREFIX` make
+  `python3` load a planted startup file or compiled module, `LD_PRELOAD` loads code into any of these commands,
   `BASH_ENV` names a file bash runs before the pre-approved test scripts,
   `SHELLOPTS` and `PS4` make bash run a command before each line of them it
   traces, a `BASH_FUNC_` variable replaces a command they call, and

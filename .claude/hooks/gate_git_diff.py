@@ -409,6 +409,16 @@ REFUSED_ENVIRONMENT = (
         "re-points the standard library the audit imports from",
     ),
     (
+        "PYTHONUSERBASE",
+        "re-points the user site-packages folder, whose usercustomize.py "
+        "python3 runs before the first line of the audit or the tests",
+    ),
+    (
+        "PYTHONPYCACHEPREFIX",
+        "re-points the folder python3 loads compiled modules from, so a "
+        "planted .pyc runs in place of a module the audit or the tests import",
+    ),
+    (
         "LD_PRELOAD",
         "loads a library of its own into every one of these commands before a "
         "line is linted or a diff is printed",
