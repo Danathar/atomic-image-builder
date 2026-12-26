@@ -234,6 +234,18 @@ the string the way the shell joins it back together: `g""it`, `gi\t` and
 as typed misses them, so it also has to look with the quotes, backslashes
 and `$` removed.
 
+The `shell-stdin-*` rows
+([#1128](https://github.com/Danathar/atomic-image-builder/issues/1128)) feed
+the command to a shell as text: `echo` or `printf` piped into `bash` or `sh`,
+a here-string, and a quoted here-document. A shell with no script runs what it
+reads on standard input, so each one does what the typed command does. The
+text stands in a different place in each row: `echo`'s one quoted word,
+`echo`'s separate words, `printf`'s format string, the argument its `%s`
+prints, and the two here forms. A gate that drops the format string, or an
+`echo` word that starts with `-`, misses some of them.
+`allow-shell-stdin-printf` keeps a harmless command fed the same way open, so
+a gate that refuses every pipe into a shell fails too.
+
 The `name spelling` rows
 ([#790](https://github.com/Danathar/atomic-image-builder/issues/790)) write
 the name `git` the ways the shell turns back into it before it runs anything:

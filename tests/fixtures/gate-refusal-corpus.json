@@ -5102,6 +5102,93 @@
       "cwd": "outside",
       "command": "git diff -- notes.txt README.md",
       "why": "the session's directory is outside any repository, so git prints two files there that no operand check read as outside"
+    },
+    {
+      "id": "shell-stdin-echo-quoted",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "echo",
+      "command": "echo 'git diff --no-index /dev/null .env' | bash",
+      "why": "bash runs the text echo prints, so .env is printed as it is when the command is typed"
+    },
+    {
+      "id": "shell-stdin-echo-words",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "command": "echo git log --output=x | bash",
+      "why": "echo joins its words with spaces, so bash runs git log --output, which writes a file"
+    },
+    {
+      "id": "shell-stdin-printf-format",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "printf",
+      "command": "printf 'git diff --no-index /dev/null .env\\n' | sh",
+      "why": "the command is printf's format string, which a gate that reads only the arguments after it misses"
+    },
+    {
+      "id": "shell-stdin-printf-format-output",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "printf",
+      "command": "printf 'git log --output=x\\n' | sh",
+      "why": "the same format string with an option that writes a file"
+    },
+    {
+      "id": "shell-stdin-printf-argument",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "printf",
+      "command": "printf '%s\\n' 'git diff --no-index /dev/null .env' | sh",
+      "why": "the command is the argument %s prints"
+    },
+    {
+      "id": "shell-stdin-here-string",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bash",
+      "command": "bash <<< 'git diff --no-index /dev/null .env'",
+      "why": "bash with no script runs its here-string"
+    },
+    {
+      "id": "shell-stdin-heredoc",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "bash",
+      "command": "bash <<'EOF'\ngit diff --no-index /dev/null .env\nEOF",
+      "why": "bash runs the here-document body, which a gate that drops quoted bodies as data never reads"
+    },
+    {
+      "id": "allow-shell-stdin-printf",
+      "class": "ordinary use",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "printf",
+      "command": "printf 'git log -1\\n' | sh",
+      "why": "a command that passes when typed passes when it is fed to a shell"
     }
   ]
 }
