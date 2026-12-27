@@ -13808,6 +13808,35 @@ class BuilderTests(unittest.TestCase):
                     env = {**os.environ, "KEPT": " kept"}
                     self.assertEqual(atomic_image_builder.run(["gh", "api", "user"], env=env).stdout, "{} kept")
 
+    def test_gh_always_talks_to_github_com(self) -> None:
+        # GH_HOST picks the server for every gh command that names none, so a
+        # GitHub Enterprise user's setting sent the new repository and its
+        # signing secrets there. Covers both ways to run gh, an environment the
+        # caller passes, and GH_HOST being unset.
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, script in {
+                "gh": 'printf %s "$GH_HOST"',
+                "gum": 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"',
+            }.items():
+                program = Path(tmp) / name
+                program.write_text(f"#!/bin/sh\n{script}\n")
+                program.chmod(0o755)
+            path = f"{tmp}:{os.environ['PATH']}"
+            for host in ("ghe.example.com", None):
+                with self.subTest(host), patch.dict(os.environ, {"PATH": path}):
+                    os.environ.pop("GH_HOST", None)
+                    if host:
+                        os.environ["GH_HOST"] = host
+                    command = ["gh", "repo", "create"]
+                    self.assertEqual(atomic_image_builder.run(command).stdout, "github.com")
+                    self.assertEqual(atomic_image_builder.run(command, env=dict(os.environ)).stdout, "github.com")
+                    self.assertEqual(Gum().spinner_capture("Creating...", command), "github.com")
+
+    def test_run_leaves_gh_host_to_other_commands(self) -> None:
+        with patch.dict(os.environ, {"GH_HOST": "ghe.example.com"}):
+            proc = atomic_image_builder.run(["sh", "-c", "printf %s $GH_HOST"])
+        self.assertEqual(proc.stdout, "ghe.example.com")
+
     def test_run_leaves_the_users_colour_settings_to_other_commands(self) -> None:
         with patch.dict(os.environ, {"CLICOLOR_FORCE": "1"}):
             proc = atomic_image_builder.run(["sh", "-c", "printf %s $CLICOLOR_FORCE"])

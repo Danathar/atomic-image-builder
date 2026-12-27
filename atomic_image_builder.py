@@ -2756,10 +2756,18 @@ def run(
     # gh also has to forget two settings of the user's shell. Either one makes
     # it put colour codes in output it writes to a pipe, --json included, and
     # json.loads() cannot read those. Some gh commands run under "gum spin".
+    #
+    # And it has to talk to github.com, the only host this tool works with.
+    # People who also use a GitHub Enterprise server export GH_HOST, and every
+    # gh command that names no host of its own goes there instead: the login
+    # check passes for github.com, then the repository and its signing secrets
+    # are created on the other server. Set rather than removed, because gh
+    # without GH_HOST falls back to the only host it has a saved login for.
     if args[0] == "gh" or tuple(args[:2]) == ("gum", "spin"):
         env = dict(os.environ if env is None else env)
         for name in ("CLICOLOR_FORCE", "GH_FORCE_TTY"):
             env.pop(name, None)
+        env["GH_HOST"] = "github.com"
     proc = subprocess.run(
         list(args),
         cwd=str(cwd) if cwd else None,
