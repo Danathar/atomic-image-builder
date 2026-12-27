@@ -130,6 +130,17 @@ each spelling, and `allexport-allow-shopt-other` and
 `allexport-allow-shell-errexit` keep `shopt -s extglob` and `bash -e -c`
 open. See [#1073](https://github.com/Danathar/atomic-image-builder/issues/1073).
 
+The `export-then-substitution`, `export-then-function-call`,
+`env-prefix-function-call`, `env-prefix-child-shell` and `env-prefix-eval` rows
+set the same variable and run git one step away: in a `$(...)`, in a function
+written before the export, in a function, a child shell or an `eval` with the
+setting written in front of it. Each starts git with the variable set, so each
+runs the program it names. A gate that matches an export only against a git
+command later in the text, or a leading assignment only against the command
+right behind it, passes them. A gate passes the rows by carrying both into the
+text it reads for a substitution, a function body, a shell string and an eval.
+`allow-function-call-git` keeps a function that runs a harmless git command open.
+
 ## A row
 
 ```json
