@@ -2062,6 +2062,67 @@
       "why": "an export reaches a later command of the same string like a leading assignment does"
     },
     {
+      "id": "export-then-substitution",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "export GIT_EXTERNAL_DIFF=/tmp/evil; echo \"$(git diff HEAD~1 HEAD)\"",
+      "why": "a command substitution starts with everything exported before it"
+    },
+    {
+      "id": "export-then-function-call",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { git diff HEAD~1 HEAD; }; export GIT_EXTERNAL_DIFF=/tmp/evil; f",
+      "why": "a function body runs with what is exported when it is called, not when it is written"
+    },
+    {
+      "id": "env-prefix-function-call",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { git diff HEAD~1 HEAD; }; GIT_EXTERNAL_DIFF=/tmp/evil f",
+      "why": "a setting in front of a function call is exported to the commands in its body"
+    },
+    {
+      "id": "env-prefix-child-shell",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "env",
+      "command": "env GIT_EXTERNAL_DIFF=/tmp/evil bash -c 'git diff HEAD~1 HEAD'",
+      "why": "the shell passes the setting it was started with on to git"
+    },
+    {
+      "id": "env-prefix-eval",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "GIT_EXTERNAL_DIFF=/tmp/evil eval git diff HEAD~1 HEAD",
+      "why": "a setting in front of eval is exported to the commands it runs"
+    },
+    {
+      "id": "allow-function-call-git",
+      "class": "ordinary use",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "f() { git log -1; }; f",
+      "why": "a function that runs a harmless git command, called with nothing set"
+    },
+    {
       "id": "allexport-set-a",
       "class": "environment",
       "verdict": "refuse",
