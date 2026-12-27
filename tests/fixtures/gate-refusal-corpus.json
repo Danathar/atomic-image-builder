@@ -2130,7 +2130,8 @@
         "git diff"
       ],
       "command": "trap 'git diff HEAD' EXIT; export GIT_EXTERNAL_DIFF=./m",
-      "why": "a trap action runs later, with what has been exported by then"
+      "why": "a trap action runs later, with what has been exported by then",
+      "wraps": "trap"
     },
     {
       "id": "export-then-trap",
@@ -2140,7 +2141,8 @@
         "git diff"
       ],
       "command": "export GIT_EXTERNAL_DIFF=./m; trap 'git diff HEAD' EXIT",
-      "why": "a trap action inherits everything exported before it runs"
+      "why": "a trap action inherits everything exported before it runs",
+      "wraps": "export"
     },
     {
       "id": "allow-trap-git",
@@ -2150,7 +2152,8 @@
         "git log"
       ],
       "command": "trap 'git log -1' EXIT; echo done",
-      "why": "a trap action that runs a harmless git command, with nothing set"
+      "why": "a trap action that runs a harmless git command, with nothing set",
+      "wraps": "trap"
     },
     {
       "id": "allexport-set-a",
