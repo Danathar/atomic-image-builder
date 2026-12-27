@@ -5272,6 +5272,9 @@ class ShellFedTests(unittest.TestCase):
             f"(printf '{hidden}\\n') | sh",
             f"{{ true; echo '{hidden}'; }} | bash",
             f"echo '{hidden}' | {{ true; bash; }}",
+            f"{{ (echo '{hidden}') | bash; }}",
+            # Three values: read one place off, the command falls apart.
+            "printf '%s %s %s\\n' git log --output=x | sh",
             # Each line passes alone; the shell runs the cd before the git.
             "{ echo 'cd /tmp'; echo 'git diff -- x .env'; } | bash",
         ):
@@ -5301,6 +5304,12 @@ class ShellFedTests(unittest.TestCase):
             f"gh pr create --label bash --body-file - <<'EOF'\n{hidden}\nEOF",
             # printf -v stores the text and prints nothing.
             f"printf -v line '{hidden}' | bash",
+            # Nothing is printed, and echo without -e keeps its backslashes.
+            "printf | bash",
+            "echo | bash",
+            "echo 'true\\ngit log --output=x' | bash",
+            # The `)` of a case pattern closes no group.
+            "case x in x) git status;; esac",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(gate.refusal(command))
@@ -5314,6 +5323,35 @@ class ShellFedTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn("may start it outside this checkout", gate.refusal(command))
         self.assertIsNone(gate.refusal("bash <<'EOF'\ngit diff -- x .env\nEOF"))
+
+    def test_the_refusal_names_the_command_and_what_moved_the_shell(self) -> None:
+        in_front = "the program in front of it"
+        for command, mover in (
+            ("cd /tmp; bash <<< 'git diff -- x .env'", "`cd /tmp`"),
+            ("cd /tmp; bash <<< 'g\"i\"t diff -- x .env'", "`cd /tmp`"),
+            ("systemd-run bash <<< 'git diff -- x .env'", in_front),
+            ("setarch systemd-run bash <<< 'git diff -- x .env'", in_front),
+            ("setarch x86_64 systemd-run bash <<< 'git diff -- x .env'", in_front),
+        ):
+            with self.subTest(command=command):
+                reason = gate.refusal(command)
+                self.assertIn("bash runs `git` from text on its standard input", reason)
+                self.assertIn(f"{mover} may start it outside this checkout", reason)
+
+    def test_text_printed_in_a_group_is_read_from_where_the_group_starts(self) -> None:
+        # A cd into a folder of the checkout is followed only while no earlier
+        # command changed directory, so these show which command's directory
+        # the text was read from.
+        text = "echo 'cd docs; git diff -- x.md'"
+        for command in (
+            f"({text}) | bash",
+            f"{{ ({text}); }} | bash",
+            f"{{ {text}; cd docs; }} | bash",
+            f"{{ ({text}); cd docs; }} | bash",
+            f"{{ ({text}); (cd docs); }} | bash",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
 
     def test_a_shell_reads_standard_input_only_without_a_program(self) -> None:
         for arguments, expected in (
@@ -5331,9 +5369,12 @@ class ShellFedTests(unittest.TestCase):
             ("/dev/stdin", True),
             ("-c true", False),
             ("-lc true", False),
+            ("-sc true", False),
             ("run.sh", False),
             ("-e run.sh", False),
             ("-- run.sh", False),
+            ("-- -s", False),
+            ("--norc run.sh", False),
             ("--rcfile rc run.sh", False),
             ("-o pipefail run.sh", False),
         ):
@@ -5347,6 +5388,7 @@ class ShellFedTests(unittest.TestCase):
             ("%s\\n", ["git diff", "git log"]),
             ("%s %s\\n", ["git", "diff", "git"]),
             ("%b", ["a\\tb"]),
+            ("a\\qb\\n", []),
             ("%s", ["a\\tb"]),
             ("%*s\\n", ["3", "git"]),
             ("100%% %d\\n", ["7"]),
