@@ -140,6 +140,12 @@ command later in the text, or a leading assignment only against the command
 right behind it, passes them. A gate passes the rows by carrying both into the
 text it reads for a substitution, a function body, a shell string and an eval.
 `allow-function-call-git` keeps a function that runs a harmless git command open.
+The `trap-then-export` and `export-then-trap` rows do the same with a `trap`
+action, which runs when the script ends: git starts with the variable set
+whether the export is written after the `trap` or before it. A gate passes them
+by reading the action as a command line that carries every export in the string.
+`allow-trap-git` keeps a trap that runs a harmless git command open. See
+[#1134](https://github.com/Danathar/atomic-image-builder/issues/1134).
 
 ## A row
 
