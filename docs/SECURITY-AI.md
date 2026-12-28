@@ -509,6 +509,10 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   A function, a trap or a directory change such text sets up stays in that
   shell, so it is held against the other commands of the string as well
   ([#1142](https://github.com/Danathar/atomic-image-builder/issues/1142)).
+  A here-string or here-document written after a compound command
+  (`{ bash; } <<< '...'`) is read as the text of each shell inside it. A quoted
+  substitution in a here-string or a redirection target
+  (`cat <<< "$(...)"`) is read as a command, as one in an assignment is.
   A shell given a script file or `-c` gets the text as data, and it is not
   read. Text the command line does not hold (a file, another program's
   output) cannot be read here. A command name bash would rewrite is read as
