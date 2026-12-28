@@ -2909,6 +2909,158 @@ class DirectoryChangeTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn("out of this checkout before `git` runs", gate.refusal(command))
 
+    def test_what_sourced_standard_input_sets_up_is_held_against_the_rest(self) -> None:
+        # `source` runs the text in this shell, so its functions, traps and
+        # directory changes outlive it (#1142).
+        diff = "git diff -- a .env"
+        for command, reason in (
+            (f"source /dev/stdin <<< 'f() {{ {diff}; }}'; cd /tmp; f", "stands in the body of a function"),
+            (f". /dev/stdin <<< 'f() {{ {diff}; }}'; cd /tmp; f", "stands in the body of a function"),
+            (f"source /dev/stdin <<'EOF'\nf() {{ {diff}; }}\nEOF\ncd /tmp\nf", "stands in the body of a function"),
+            (f"source /dev/stdin <<< 'trap \"{diff}\" EXIT'; cd /tmp", "stands in a trap action"),
+            (f"source /dev/stdin <<< 'eval \"f() {{ {diff}; }}\"'; cd /tmp; f", "stands in the body of a function"),
+            (f"f() {{ {diff}; }}; source /dev/stdin <<< 'cd /tmp'; f", "stands in the body of a function"),
+            (f"trap '{diff}' EXIT; source /dev/stdin <<< 'cd /tmp'", "stands in a trap action"),
+            (f"for i in 1 2; do source /dev/stdin <<< '{diff}; cd /tmp'; done", "stands in a loop"),
+            (f"source /dev/stdin <<< 'cd /tmp'; {diff}", "`cd /tmp` may move the shell out of this checkout before `git`"),
+            (f"source /dev/stdin <<'EOF'\ncd /tmp\nEOF\n{diff}", "`cd /tmp` may move the shell out of this checkout before `git`"),
+            (f"source /dev/stdin <<< 'eval \"cd /tmp\"'; {diff}", "`cd /tmp` may move the shell out of this checkout before `git`"),
+            (f"source /dev/stdin <<< 'ln -s /tmp t; cd t'; {diff}", "`cd t` may move the shell out of this checkout before `git`"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(reason, gate.refusal(command) or "")
+
+    def test_harmless_text_sourced_beside_git_is_left_alone(self) -> None:
+        for command in (
+            "source /dev/stdin <<< 'cd tests'; git log -1",
+            "source /dev/stdin <<< 'f() { git log -1; }'; f",
+            "source /dev/stdin <<< 'f() { echo hi; }'; cd /tmp; f",
+            "source /dev/stdin <<< 'git log -1'; cd /tmp",
+            # A child shell's functions and directory changes end with it.
+            "bash <<< 'f() { git log -1; }'; cd /tmp",
+            "bash <<< 'cd /tmp'; git log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
+    def test_a_quoted_substitution_in_an_assignment_after_a_change_is_read(self) -> None:
+        # The assignment is no word of the command that carries it (#1143).
+        for command in (
+            'cd /tmp; x="$(git diff -- a .env)"; echo "$x"',
+            'cd /tmp; x="`git diff -- a .env`"',
+            'cd /tmp; x+="$(git diff -- a .env)"',
+            'cd /tmp; x[0]="$(git diff -- a .env)"',
+            'cd /tmp; x=("$(git diff -- a .env)")',
+            'cd /tmp; x="$(git diff -- a .env)" true',
+            'cd /tmp; x="$(g\\it diff -- a .env)"',
+            'cd /tmp; x="$(g\'\'it diff -- a .env)"',
+        ):
+            with self.subTest(command=command):
+                self.assertIn(
+                    "`cd /tmp` may move the shell out of this checkout before `git` runs",
+                    gate.refusal(command) or "",
+                )
+        self.assertIn(
+            "stands in the body of a function",
+            gate.refusal('f() { x="$(git diff -- a .env)"; }; cd /tmp; f') or "",
+        )
+        for command in (
+            'x="$(git log -1)"; cd /tmp; echo "$x"',
+            'cd tests; x="$(git log -1)"',
+            'cd /tmp; x="$(date)"',
+            "cd /tmp; x='$(git log -1)'",
+            'cd /tmp; x="git log"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
+    def test_a_quoted_substitution_in_a_redirection_word_is_read(self) -> None:
+        diff = "git diff --no-index a .env"
+        for command in (
+            f'cat <<< "$({diff})"',
+            f'cat <<< "`{diff}`"',
+            f'{{ cat; }} <<< "$({diff})"',
+            f'echo >"$({diff})"',
+            f'cat <"$({diff})"',
+            f'true 2>>"$({diff})"',
+        ):
+            with self.subTest(command=command):
+                self.assertIn("the redirection word", gate.refusal(command) or "")
+        self.assertIn(
+            "`cd /tmp` may move the shell out of this checkout before `git` runs",
+            gate.refusal('cd /tmp; cat <<< "$(git diff -- a .env)"') or "",
+        )
+        for command in (
+            'f() { cat <<< "$(git diff -- a .env)"; }; cd /tmp; f',
+            'f() { cat; } <<< "$(git diff -- a .env)"; cd /tmp; f',
+        ):
+            with self.subTest(command=command):
+                self.assertIn("stands in the body of a function", gate.refusal(command) or "")
+        for command in (
+            'cat <<< "$(git log -1)"',
+            'cd tests; cat <<< "$(git log -1)"',
+            "cd /tmp; cat <<< '$(git log -1)'",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
+    def test_text_redirected_into_a_compound_command_reaches_the_shell_inside(self) -> None:
+        diff = "git diff --no-index a .env"
+        for command in (
+            f"{{ bash; }} <<< '{diff}'",
+            f"{{ {{ bash; }}; }} <<< '{diff}'",
+            f"while true; do bash; done <<'EOF'\n{diff}\nEOF",
+            f"( bash ) <<< '{diff}'",
+            f"while true; do bash; done <<< '{diff}'",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("runs the text on its standard input", gate.refusal(command) or "")
+        for command, reason in (
+            ("{ source /dev/stdin; } <<< 'cd /tmp'; git diff -- a .env", "`cd /tmp` may move"),
+            ("if true; then source /dev/stdin; fi <<< 'cd /tmp'; git diff -- a .env", "`cd /tmp` may move"),
+            ("{ source /dev/stdin; } <<< 'f() { git diff -- a .env; }'; cd /tmp; f", "stands in the body of a function"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(reason, gate.refusal(command) or "")
+        for command in ("{ bash; } <<< 'git log -1'", "{ bash; }; cat <<< 'git diff a b'"):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
+    def test_nesting_past_the_limit_before_a_change_is_not_half_read(self) -> None:
+        # Sourced text, since the other scans do not read it and so cannot
+        # raise first.
+        def scan(count: int) -> object:
+            text = "true"
+            for _ in range(count):
+                text = f"source /dev/stdin <<< {shlex.quote(text)}"
+            text += "; cd /tmp"
+            tokens = gate.tokenize(text)
+            masked = gate.tokenize(gate.mask_quotes_stripped(text))
+            change = tokens.index("cd")
+            return gate.runs_after_change(tokens, masked, gate.raw_words(text), [], change)
+
+        self.assertIsNone(scan(gate.EVAL_DEPTH_LIMIT))
+        with self.assertRaises(gate.OverBudget):
+            scan(gate.EVAL_DEPTH_LIMIT + 1)
+
+    def test_every_redirection_word_and_text_is_reached(self) -> None:
+        diff = "git diff --no-index a .env"
+        for command, reason in (
+            # A word that cannot be split is skipped, and the next is still read.
+            (f'''cat <<< "' $(date)" <<< "$({diff})"''', "the redirection word"),
+            (f'<<<"$({diff})" cat', "the redirection word"),
+            (f"{{ bash; }} 2>/dev/null <<< '{diff}'", "runs the text on its standard input"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(reason, gate.refusal(command) or "")
+        # Text written on a later command is not the group's.
+        for command in (
+            f"{{ bash; }}; cat <<< '{diff}'",
+            f"{{ bash; }} 2>/dev/null; cat <<< '{diff}'",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
     def test_fed_text_written_after_the_change_keeps_its_own_reason(self) -> None:
         self.assertIn(
             "`cd /tmp` may start it outside this checkout",

@@ -2711,13 +2711,42 @@ def later_gated_command(invocation: Invocation) -> str | None:
     return None
 
 
-def gated_command(invocation: Invocation) -> str | None:
+def redirected_substitutions(segment: list[str], twins: list[str]) -> list[str]:
+    """The redirection words of a command in which bash runs a command
+    substitution, as command strings of their own.
+
+    `cat <<< "$(git diff --no-index a .env)"` and `echo >"$(...)"` reach the
+    scan as one quoted word after the operator, which command_words() drops
+    with the redirection, while bash runs what is inside it.
+    """
+    return [
+        segment[index]
+        for index in range(1, len(segment))
+        if REDIRECTION.match(twins[index - 1])
+        and carries_command_substitution(segment[index], twins[index])
+    ]
+
+
+def gated_command(invocation: Invocation, redirected: Iterable[str] = ()) -> str | None:
     """The gated command an invocation runs, under its own name, as a later
-    word or in a command string it carries, or None."""
+    word or in a command string it carries, or None.
+
+    A quoted substitution in a value it assigns runs a command too, and is no
+    word of the invocation: `cd /tmp; x="$(git diff -- a .env)"`, and the same
+    in a list value, `x=("$(git diff -- a .env)")` (#1143). So does one in a
+    redirection word, which the caller passes as `redirected`.
+    """
     prefix = gated_prefix(invocation)
     if prefix is not None:
         return " ".join(prefix)
-    return "git" if git_position(invocation) is not None else later_gated_command(invocation)
+    if git_position(invocation) is not None:
+        return "git"
+    values = [assignment_substitution(word, twin) for word, twin in invocation.assigned]
+    values.append(name_substitution(invocation))
+    values.extend(redirected)
+    return later_gated_command(invocation) or next(
+        filter(None, map(fed_gated_name, filter(None, values))), None
+    )
 
 
 def opaque_wrapper_command(invocation: Invocation) -> tuple[str, str] | None:
@@ -5028,7 +5057,12 @@ def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
 
 
 def runs_after_change(
-    tokens: list[str], masked: list[str], raws: list[str], bodies: list[str], change: int
+    tokens: list[str],
+    masked: list[str],
+    raws: list[str],
+    bodies: list[str],
+    change: int,
+    depth: int = 0,
 ) -> tuple[str, str] | None:
     """A gated command written before the directory change in the command that
     starts at token `change` which bash may still run after it, as (gated
@@ -5050,8 +5084,12 @@ def runs_after_change(
 
     A function or a trap that the text of an `eval` sets up is this shell's
     too, so that text is read as well; a loop in it has ended by the change.
-    typed_refusal() has already refused a chain of evals too deep to read.
+    Text `source` runs from standard input is read the same way (#1142).
+    `depth` counts the texts this one sits inside, and eval_scope() refuses a
+    chain of them too deep to read.
     """
+    fed = list(shell_fed_texts(tokens, masked, raws, bodies))
+    sourced = sourced_texts(fed)
     closed: list[tuple[_Group, int]] = []
     _grouped_scan(tokens, masked, raws, {}, spans=closed)
     # Each span stops short of its closer: no command stands in front of a
@@ -5059,8 +5097,10 @@ def runs_after_change(
     repeated: list[tuple[range, str]] = []
     for group, end in closed:
         if group.function:
+            # A redirection written after the body is opened at each call.
+            stop = end + 1 + len(closer_run(masked, end))
             repeated.append(
-                (range(group.start, end), "the body of a function, which runs when it is called")
+                (range(group.start, stop), "the body of a function, which runs when it is called")
             )
         elif group.kind in COMPOUND_CLOSERS["done"] | {BRACE_LOOP}:
             span = range(group.body, end)
@@ -5080,16 +5120,26 @@ def runs_after_change(
         when = next((what for span, what in repeated if positions[-1] in span), None)
         if trap_text(builtin) is not None:
             when = "a trap action, which runs at exit or on a signal"
-        gated = gated_command(invocation) if when is not None else None
+        text = "".join(sourced.get(index, "") for index in positions)
+        redirected = redirected_substitutions(
+            [tokens[index] for index in positions], [masked[index] for index in positions]
+        )
+        gated = (
+            gated_command(invocation, redirected) or fed_gated_name(text)
+            if when is not None
+            else None
+        )
         if gated is not None:
             return gated, when
-        scope = eval_scope(builtin)
+        scope = eval_scope(["eval", "--", text] if text else builtin, depth)
         if scope is not None:
             text_tokens, text_masked, text_raws = scope
-            inner = runs_after_change(text_tokens, text_masked, text_raws, [], len(text_tokens))
+            inner = runs_after_change(
+                text_tokens, text_masked, text_raws, [], len(text_tokens), depth + 1
+            )
             if inner is not None:
                 return inner
-    for _, last, _, _, texts in shell_fed_texts(tokens, masked, raws, bodies):
+    for _, last, _, _, texts in fed:
         when = next((what for span, what in repeated if last in span), None)
         gated = next(filter(None, map(fed_gated_name, texts)), None)
         if when is not None and gated is not None and last in range(change):
@@ -5479,6 +5529,38 @@ def printed_text(invocation: Invocation) -> str | None:
     return None
 
 
+def closer_run(masked: list[str], end: int) -> range:
+    """The tokens after the closer at `end` up to the next operator, where
+    the redirections of the compound command it ends stand."""
+    stop = end + 1
+    while stop < len(masked) and not is_operator(masked[stop]):
+        stop += 1
+    return range(end + 1, stop)
+
+
+def compound_fed_texts(
+    tokens: list[str], masked: list[str], raws: list[str], documents: dict[int, str]
+) -> list[tuple[range, list[str]]]:
+    """Each compound command with a here-string or cut here-document written
+    after its closer, as (its tokens, those texts).
+
+    bash gives such a redirection to every command inside, so `{ bash; } <<<
+    'git diff -- a .env'` runs the text as `bash <<< ...` does.
+    """
+    if not any("<<" in twin for twin in masked):
+        return []
+    closed: list[tuple[_Group, int]] = []
+    _grouped_scan(tokens, masked, raws, {}, spans=closed)
+    found: list[tuple[range, list[str]]] = []
+    for group, end in closed:
+        run = closer_run(masked, end)
+        texts = [documents[each] for each in run if each in documents]
+        texts += [tokens[each + 1] for each in run[:-1] if masked[each].endswith(EXEC_HERE_STRING)]
+        if texts:
+            found.append((range(group.start, end), texts))
+    return found
+
+
 class _Pipe:
     """One open group, `(...)`, `{ ...; }` or a substitution, for
     shell_fed_texts(); the whole command is the outermost.
@@ -5509,7 +5591,8 @@ def shell_fed_texts(
 
     The text is what an `echo` or `printf` earlier in the pipeline prints, and
     each here-string and cut here-document on the shell or on an earlier
-    command of the pipeline (`cat <<'EOF' | bash`). `bodies` are the bodies
+    command of the pipeline (`cat <<'EOF' | bash`), and each one written
+    after a compound command the shell stands in (compound_fed_texts()). `bodies` are the bodies
     cut_quoted_heredocs() cut: it stops at the first line it does not read as
     plain, so they belong to the first here-document operators, in order. A
     body it did not cut is still among the tokens and is read as commands of
@@ -5521,6 +5604,7 @@ def shell_fed_texts(
         if twin.endswith("<<") and not twin.endswith(EXEC_HERE_STRING)
     )
     documents = dict(zip(operators, bodies))
+    compounds = compound_fed_texts(tokens, masked, raws, documents)
     stack = [_Pipe([])]
     stage: list[int] = []
     piped = False
@@ -5552,7 +5636,10 @@ def shell_fed_texts(
             )
             shell = stdin_shell(invocation)
             if shell is not None:
-                yield pipe.first, stage[-1], *shell, [*pipe.fed, *texts]
+                around = [
+                    text for span, each in compounds if stage[-1] in span for text in each
+                ]
+                yield pipe.first, stage[-1], *shell, [*pipe.fed, *around, *texts]
             printed = printed_text(invocation)
             if printed is not None:
                 texts.append(printed)
@@ -5573,6 +5660,18 @@ def shell_fed_texts(
         elif not piped:
             pipe.fed = list(pipe.inherited)
             pipe.first = None
+
+
+def sourced_texts(fed: Iterable[tuple[int, int, str, bool, list[str]]]) -> dict[int, str]:
+    """The text each `source` or `.` in shell_fed_texts() runs in this shell,
+    by the last token of its command.
+
+    What that text defines, traps or changes directory to outlives it, as
+    with an eval, so its callers read it as the text of one (#1142).
+    """
+    return {
+        last: "\n".join(texts) for _, last, shell, _, texts in fed if shell in SOURCING_BUILTINS
+    }
 
 
 def fed_gated_name(text: str) -> str | None:
@@ -6214,6 +6313,8 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     # `changed` and `left` as they stand before each command, by its first
     # token, for shell_fed_refusal().
     entered: dict[int, tuple[bool, str | None]] = {}
+    shell_fed = list(shell_fed_texts(tokens, masked, raws, bodies))
+    sourced = sourced_texts(shell_fed)
     for positions in segment_positions(tokens, masked):
         entered[positions[0]] = (changed, left)
         segment = [tokens[index] for index in positions]
@@ -6255,8 +6356,9 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                             "words instead of inside a split string with an escape in it"
                         )
         invocation = command_words(segment, twins, [raws[index] for index in positions])
+        redirected = redirected_substitutions(segment, twins)
         if left is not None or _session_outside is not None:
-            gated = gated_command(invocation)
+            gated = gated_command(invocation, redirected)
             if gated is not None and left is None:
                 return (
                     f"the session's working directory, {_session_outside}, is outside "
@@ -6336,8 +6438,18 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         # The commands in that text run one after another, so each is read with
         # the flag as the ones before it left it: `eval 'ln -s /tmp t; cd t'`
         # follows the link the same text made, as the typed form does (#945).
+        # Text `source` runs from standard input moves it the same way (#1142);
+        # shell_fed_refusal() checks the rest of what that text does.
+        sourced_text = "".join(sourced.get(index, "") for index in positions)
+        sourced_ran = [
+            each
+            for *_, inner in evaluated_commands(
+                ["eval", "--", sourced_text] if sourced_text else []
+            )
+            for each in inner
+        ]
         inner_changed = before
-        for inner in ran[1:]:
+        for inner in [*ran[1:], *sourced_ran]:
             moved = directory_change_leaves(inner, cdpath, reached, inner_changed)
             if left is None and moved is not None:
                 left = moved
@@ -6483,6 +6595,20 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                     "around a $(...) or backtick substitution keep its output one "
                     "word, but bash still runs the command inside, so saving it in a "
                     "variable is read as though the command stood alone"
+                )
+        for value in redirected:
+            try:
+                tokenize(strip_comments(value))
+            except ValueError:
+                continue
+            reason = refusal(value, cdpath=cdpath, changed=before)
+            if reason is not None:
+                return (
+                    f"the redirection word `{value}` runs its command first, and that "
+                    f"command is refused here on its own: {reason}. Double quotes "
+                    "around a $(...) or backtick substitution keep its output one "
+                    "word, but bash still runs the command inside, so a here-string "
+                    "or a redirection target is read as though the command stood alone"
                 )
         value = name_substitution(invocation)
         if value is not None and len(value) >= len(command):
@@ -6931,7 +7057,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             "redirect the command itself from a file inside the checkout, spelled out "
             "in full (exec </dev/null is not refused)"
         )
-    return shell_fed_refusal(shell_fed_texts(tokens, masked, raws, bodies), cdpath, entered)
+    return shell_fed_refusal(shell_fed, cdpath, entered)
 
 
 # The allow rows that start the interpreter, by the words each one opens
