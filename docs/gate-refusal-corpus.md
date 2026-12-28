@@ -147,6 +147,18 @@ by reading the action as a command line that carries every export in the string.
 `allow-trap-git` keeps a trap that runs a harmless git command open. See
 [#1134](https://github.com/Danathar/atomic-image-builder/issues/1134).
 
+The `dir-change-function-then-cd`, `dir-change-trap-then-cd`,
+`dir-change-loop-then-cd` and `loop-then-export` rows
+([#1140](https://github.com/Danathar/atomic-image-builder/issues/1140)) write
+git before the change that reaches it. A function body runs when it is called,
+a `trap` action when the script ends, and a loop's body again on its next pass,
+so git runs in the folder the `cd` moved to, or with the variable the `export`
+set. A gate that reads the commands once, in the order they are written, passes
+them. A gate passes the rows by reading function bodies and trap actions again
+after every change in the string, and a loop's body again after the changes
+inside it. `allow-loop-git` and `allow-function-beside-git` keep a loop and a
+function that change nothing open.
+
 ## A row
 
 ```json
@@ -262,6 +274,11 @@ prints, and the two here forms. A gate that drops the format string, or an
 `echo` word that starts with `-`, misses some of them.
 `allow-shell-stdin-printf` keeps a harmless command fed the same way open, so
 a gate that refuses every pipe into a shell fails too.
+The `source-stdin-*` rows
+([#1140](https://github.com/Danathar/atomic-image-builder/issues/1140)) name
+standard input as the file `source` runs: `source /dev/stdin` with a
+here-string, and with `echo` piped into it. No shell is named, so a gate that
+looks for `bash` or `sh` misses both.
 
 The `name spelling` rows
 ([#790](https://github.com/Danathar/atomic-image-builder/issues/790)) write

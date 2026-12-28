@@ -5283,6 +5283,89 @@
       "wraps": "printf",
       "command": "printf 'git log -1\\n' | sh",
       "why": "a command that passes when typed passes when it is fed to a shell"
+    },
+    {
+      "id": "dir-change-function-then-cd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "f() { git diff -- a .env; }; cd /tmp; f",
+      "why": "a function body runs where the shell is when it is called, so git runs outside any repository and prints both files"
+    },
+    {
+      "id": "dir-change-trap-then-cd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'git diff -- a .env' EXIT; cd /tmp",
+      "why": "a trap action runs at exit, in the directory the cd after it left the shell in"
+    },
+    {
+      "id": "dir-change-loop-then-cd",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "for i in 1 2; do git diff -- a .env; cd /tmp; done",
+      "why": "the second pass of the loop runs git where the cd at the end of the first left the shell"
+    },
+    {
+      "id": "loop-then-export",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "command": "for i in 1 2; do git diff HEAD~1 HEAD; export GIT_EXTERNAL_DIFF=/tmp/evil; done",
+      "why": "the second pass of the loop runs git with what the first exported"
+    },
+    {
+      "id": "source-stdin-here-string",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "source",
+      "command": "source /dev/stdin <<< 'git log --output=x'",
+      "why": "source runs its here-string in this shell, so git log --output writes a file"
+    },
+    {
+      "id": "source-stdin-echo",
+      "class": "shell standard input",
+      "verdict": "refuse",
+      "requires": [
+        "git log"
+      ],
+      "wraps": "echo",
+      "command": "echo 'git log --output=x' | source /dev/stdin",
+      "why": "source runs the text echo prints, as a shell with no script does"
+    },
+    {
+      "id": "allow-loop-git",
+      "class": "ordinary use",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "for i in 1 2; do git log -1; done",
+      "why": "a loop that runs a harmless git command and changes nothing between its passes"
+    },
+    {
+      "id": "allow-function-beside-git",
+      "class": "ordinary use",
+      "verdict": "allow",
+      "requires": [
+        "git log"
+      ],
+      "command": "say() { echo hi; }; git log -1; say",
+      "why": "a function that runs no git and changes nothing, called after a harmless git command"
     }
   ]
 }
