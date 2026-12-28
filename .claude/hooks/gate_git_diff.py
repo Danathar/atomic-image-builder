@@ -2713,11 +2713,22 @@ def later_gated_command(invocation: Invocation) -> str | None:
 
 def gated_command(invocation: Invocation) -> str | None:
     """The gated command an invocation runs, under its own name, as a later
-    word or in a command string it carries, or None."""
+    word or in a command string it carries, or None.
+
+    A quoted substitution in a value it assigns runs a command too, and is no
+    word of the invocation: `cd /tmp; x="$(git diff -- a .env)"`, and the same
+    in a list value, `x=("$(git diff -- a .env)")` (#1143).
+    """
     prefix = gated_prefix(invocation)
     if prefix is not None:
         return " ".join(prefix)
-    return "git" if git_position(invocation) is not None else later_gated_command(invocation)
+    if git_position(invocation) is not None:
+        return "git"
+    values = [assignment_substitution(word, twin) for word, twin in invocation.assigned]
+    values.append(name_substitution(invocation))
+    return later_gated_command(invocation) or next(
+        filter(None, map(string_gated_name, filter(None, values))), None
+    )
 
 
 def opaque_wrapper_command(invocation: Invocation) -> tuple[str, str] | None:
@@ -5028,7 +5039,12 @@ def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
 
 
 def runs_after_change(
-    tokens: list[str], masked: list[str], raws: list[str], bodies: list[str], change: int
+    tokens: list[str],
+    masked: list[str],
+    raws: list[str],
+    bodies: list[str],
+    change: int,
+    depth: int = 0,
 ) -> tuple[str, str] | None:
     """A gated command written before the directory change in the command that
     starts at token `change` which bash may still run after it, as (gated
@@ -5050,8 +5066,12 @@ def runs_after_change(
 
     A function or a trap that the text of an `eval` sets up is this shell's
     too, so that text is read as well; a loop in it has ended by the change.
-    typed_refusal() has already refused a chain of evals too deep to read.
+    Text `source` runs from standard input is read the same way (#1142).
+    `depth` counts the texts this one sits inside, and eval_scope() refuses a
+    chain of them too deep to read.
     """
+    fed = list(shell_fed_texts(tokens, masked, raws, bodies))
+    sourced = sourced_texts(fed)
     closed: list[tuple[_Group, int]] = []
     _grouped_scan(tokens, masked, raws, {}, spans=closed)
     # Each span stops short of its closer: no command stands in front of a
@@ -5080,16 +5100,21 @@ def runs_after_change(
         when = next((what for span, what in repeated if positions[-1] in span), None)
         if trap_text(builtin) is not None:
             when = "a trap action, which runs at exit or on a signal"
-        gated = gated_command(invocation) if when is not None else None
+        text = "".join(sourced.get(index, "") for index in positions)
+        gated = (
+            gated_command(invocation) or fed_gated_name(text) if when is not None else None
+        )
         if gated is not None:
             return gated, when
-        scope = eval_scope(builtin)
+        scope = eval_scope(["eval", "--", text] if text else builtin, depth)
         if scope is not None:
             text_tokens, text_masked, text_raws = scope
-            inner = runs_after_change(text_tokens, text_masked, text_raws, [], len(text_tokens))
+            inner = runs_after_change(
+                text_tokens, text_masked, text_raws, [], len(text_tokens), depth + 1
+            )
             if inner is not None:
                 return inner
-    for _, last, _, _, texts in shell_fed_texts(tokens, masked, raws, bodies):
+    for _, last, _, _, texts in fed:
         when = next((what for span, what in repeated if last in span), None)
         gated = next(filter(None, map(fed_gated_name, texts)), None)
         if when is not None and gated is not None and last in range(change):
@@ -5573,6 +5598,18 @@ def shell_fed_texts(
         elif not piped:
             pipe.fed = list(pipe.inherited)
             pipe.first = None
+
+
+def sourced_texts(fed: Iterable[tuple[int, int, str, bool, list[str]]]) -> dict[int, str]:
+    """The text each `source` or `.` in shell_fed_texts() runs in this shell,
+    by the last token of its command.
+
+    What that text defines, traps or changes directory to outlives it, as
+    with an eval, so its callers read it as the text of one (#1142).
+    """
+    return {
+        last: "\n".join(texts) for _, last, shell, _, texts in fed if shell in SOURCING_BUILTINS
+    }
 
 
 def fed_gated_name(text: str) -> str | None:
@@ -6214,6 +6251,8 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
     # `changed` and `left` as they stand before each command, by its first
     # token, for shell_fed_refusal().
     entered: dict[int, tuple[bool, str | None]] = {}
+    shell_fed = list(shell_fed_texts(tokens, masked, raws, bodies))
+    sourced = sourced_texts(shell_fed)
     for positions in segment_positions(tokens, masked):
         entered[positions[0]] = (changed, left)
         segment = [tokens[index] for index in positions]
@@ -6336,8 +6375,18 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
         # The commands in that text run one after another, so each is read with
         # the flag as the ones before it left it: `eval 'ln -s /tmp t; cd t'`
         # follows the link the same text made, as the typed form does (#945).
+        # Text `source` runs from standard input moves it the same way (#1142);
+        # shell_fed_refusal() checks the rest of what that text does.
+        sourced_text = "".join(sourced.get(index, "") for index in positions)
+        sourced_ran = [
+            each
+            for *_, inner in evaluated_commands(
+                ["eval", "--", sourced_text] if sourced_text else []
+            )
+            for each in inner
+        ]
         inner_changed = before
-        for inner in ran[1:]:
+        for inner in [*ran[1:], *sourced_ran]:
             moved = directory_change_leaves(inner, cdpath, reached, inner_changed)
             if left is None and moved is not None:
                 left = moved
@@ -6931,7 +6980,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             "redirect the command itself from a file inside the checkout, spelled out "
             "in full (exec </dev/null is not refused)"
         )
-    return shell_fed_refusal(shell_fed_texts(tokens, masked, raws, bodies), cdpath, entered)
+    return shell_fed_refusal(shell_fed, cdpath, entered)
 
 
 # The allow rows that start the interpreter, by the words each one opens

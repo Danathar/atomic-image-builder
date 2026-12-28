@@ -376,6 +376,9 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   ([#1140](https://github.com/Danathar/atomic-image-builder/issues/1140)).
   A loop written with braces (`for i in 1 2; { ...; }`) and text handed to a
   shell there (`bash <<< '...'`) are read the same way.
+  A later command counts when it stands in a quoted substitution of an
+  assignment too (`cd /tmp; x="$(git diff -- a .env)"`)
+  ([#1143](https://github.com/Danathar/atomic-image-builder/issues/1143)).
   Where the function is called is not worked out, so a change after its last
   call is refused too. A change
   stays allowed only when its target is the project root (a literal path to
@@ -503,6 +506,9 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `source /dev/stdin` and `. /dev/stdin` run such text in the current shell and
   are read the same way
   ([#1140](https://github.com/Danathar/atomic-image-builder/issues/1140)).
+  A function, a trap or a directory change such text sets up stays in that
+  shell, so it is held against the other commands of the string as well
+  ([#1142](https://github.com/Danathar/atomic-image-builder/issues/1142)).
   A shell given a script file or `-c` gets the text as data, and it is not
   read. Text the command line does not hold (a file, another program's
   output) cannot be read here. A command name bash would rewrite is read as

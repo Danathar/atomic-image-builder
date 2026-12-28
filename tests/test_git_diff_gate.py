@@ -2909,6 +2909,69 @@ class DirectoryChangeTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn("out of this checkout before `git` runs", gate.refusal(command))
 
+    def test_what_sourced_standard_input_sets_up_is_held_against_the_rest(self) -> None:
+        # `source` runs the text in this shell, so its functions, traps and
+        # directory changes outlive it (#1142).
+        diff = "git diff -- a .env"
+        for command, reason in (
+            (f"source /dev/stdin <<< 'f() {{ {diff}; }}'; cd /tmp; f", "stands in the body of a function"),
+            (f". /dev/stdin <<< 'f() {{ {diff}; }}'; cd /tmp; f", "stands in the body of a function"),
+            (f"source /dev/stdin <<'EOF'\nf() {{ {diff}; }}\nEOF\ncd /tmp\nf", "stands in the body of a function"),
+            (f"source /dev/stdin <<< 'trap \"{diff}\" EXIT'; cd /tmp", "stands in a trap action"),
+            (f"source /dev/stdin <<< 'eval \"f() {{ {diff}; }}\"'; cd /tmp; f", "stands in the body of a function"),
+            (f"f() {{ {diff}; }}; source /dev/stdin <<< 'cd /tmp'; f", "stands in the body of a function"),
+            (f"trap '{diff}' EXIT; source /dev/stdin <<< 'cd /tmp'", "stands in a trap action"),
+            (f"for i in 1 2; do source /dev/stdin <<< '{diff}; cd /tmp'; done", "stands in a loop"),
+            (f"source /dev/stdin <<< 'cd /tmp'; {diff}", "`cd /tmp` may move the shell out of this checkout before `git`"),
+            (f"source /dev/stdin <<'EOF'\ncd /tmp\nEOF\n{diff}", "`cd /tmp` may move the shell out of this checkout before `git`"),
+            (f"source /dev/stdin <<< 'eval \"cd /tmp\"'; {diff}", "`cd /tmp` may move the shell out of this checkout before `git`"),
+            (f"source /dev/stdin <<< 'ln -s /tmp t; cd t'; {diff}", "`cd t` may move the shell out of this checkout before `git`"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(reason, gate.refusal(command) or "")
+
+    def test_harmless_text_sourced_beside_git_is_left_alone(self) -> None:
+        for command in (
+            "source /dev/stdin <<< 'cd tests'; git log -1",
+            "source /dev/stdin <<< 'f() { git log -1; }'; f",
+            "source /dev/stdin <<< 'f() { echo hi; }'; cd /tmp; f",
+            "source /dev/stdin <<< 'git log -1'; cd /tmp",
+            # A child shell's functions and directory changes end with it.
+            "bash <<< 'f() { git log -1; }'; cd /tmp",
+            "bash <<< 'cd /tmp'; git log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
+    def test_a_quoted_substitution_in_an_assignment_after_a_change_is_read(self) -> None:
+        # The assignment is no word of the command that carries it (#1143).
+        for command in (
+            'cd /tmp; x="$(git diff -- a .env)"; echo "$x"',
+            'cd /tmp; x="`git diff -- a .env`"',
+            'cd /tmp; x+="$(git diff -- a .env)"',
+            'cd /tmp; x[0]="$(git diff -- a .env)"',
+            'cd /tmp; x=("$(git diff -- a .env)")',
+            'cd /tmp; x="$(git diff -- a .env)" true',
+        ):
+            with self.subTest(command=command):
+                self.assertIn(
+                    "`cd /tmp` may move the shell out of this checkout before `git` runs",
+                    gate.refusal(command) or "",
+                )
+        self.assertIn(
+            "stands in the body of a function",
+            gate.refusal('f() { x="$(git diff -- a .env)"; }; cd /tmp; f') or "",
+        )
+        for command in (
+            'x="$(git log -1)"; cd /tmp; echo "$x"',
+            'cd tests; x="$(git log -1)"',
+            'cd /tmp; x="$(date)"',
+            "cd /tmp; x='$(git log -1)'",
+            'cd /tmp; x="git log"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
     def test_fed_text_written_after_the_change_keeps_its_own_reason(self) -> None:
         self.assertIn(
             "`cd /tmp` may start it outside this checkout",
