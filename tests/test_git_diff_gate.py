@@ -876,7 +876,20 @@ REACH_CORPUS = (
     ("environment", "PYTHONUSERBASE=/tmp/x python3 -m unittest discover -s tests", REFUSED, "the same, in front of the pre-approved test run"),
     ("environment", "export PYTHONPYCACHEPREFIX=/tmp/x; python3 maintenance_audit.py --skip-upstream", REFUSED, "python3 loads a planted .pyc in place of an imported module"),
     ("environment", "PYTHONPYCACHEPREFIX=/tmp/x python3 -m unittest discover -s tests", REFUSED, "the same, in front of the pre-approved test run"),
+    ("environment", "export PYTHONPLATLIBDIR=/tmp/x; python3 maintenance_audit.py --skip-upstream", REFUSED, "python3 loads its standard library from that folder (#1146)"),
+    ("environment", "PYTHONPLATLIBDIR=/tmp/x python3 -m unittest discover -s tests", REFUSED, "the same, in front of the pre-approved test run"),
+    ("environment", "COVERAGE_FILE=cosign.pub python3 -m coverage run -m unittest discover -s tests", REFUSED, "coverage writes its data over that file (#1146)"),
+    ("environment", "COVERAGE_DEBUG_FILE=cosign.pub python3 -m coverage report", REFUSED, "coverage appends its debug output to that file"),
+    ("environment", "export COVERAGE_RCFILE=/tmp/x; python3 -m coverage report", REFUSED, "coverage imports the plugins that file lists"),
+    ("environment", "export COVERAGE_FORCE_CONFIG=/tmp/x; python3 -m coverage report", REFUSED, "the same, read over every other configuration"),
+    ("environment", "export COVERAGE_PROCESS_START=/tmp/x; python3 maintenance_audit.py --skip-upstream", REFUSED, "the same, for a python3 coverage starts in"),
+    ("environment", "export COVERAGE_PROCESS_CONFIG=x; python3 maintenance_audit.py --skip-upstream", REFUSED, "the same configuration as a value"),
+    ("environment", "export RUFF_OUTPUT_FILE=README.md; ruff check", REFUSED, "ruff overwrites that file, as a refused `ruff check > README.md` would (#1146)"),
+    ("environment", "RUFF_OUTPUT_FILE=README.md ruff check", REFUSED, "the same, in front of the command"),
     ("environment", "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests", ALLOWED, "writes no .pyc and loads no other file"),
+    ("environment", "PYTHONUNBUFFERED=1 python3 -m unittest discover -s tests", ALLOWED, "changes buffering only"),
+    ("environment", "RUFF_NO_CACHE=1 ruff check", ALLOWED, "writes less, and names no file"),
+    ("environment", "COVERAGE_PERCENT=93 python3 -m coverage report", ALLOWED, "a name coverage does not read"),
     ("environment", "export GH_ENTERPRISE_TOKEN=x; gh search issues --repo x", REFUSED, "replaces the token gh authenticates with"),
     ("environment", "export CONTAINERS_REGISTRIES_CONF=/tmp/x; skopeo inspect docker://x", REFUSED, "re-points the registries an image name resolves against"),
     ("environment", "export CONTAINERS_STORAGE_CONF=/tmp/x; podman images", REFUSED, "re-points the image store"),
@@ -2438,6 +2451,26 @@ class ReachCorpusTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(result.stdout, "PLANTED-RAN\nscript\n")
+
+    def test_python_loads_its_standard_library_from_platlibdir(self) -> None:
+        # Why PYTHONPLATLIBDIR is in REFUSED_ENVIRONMENT: python3 finds the
+        # standard library under it, so a planted module runs in place of one.
+        real = Path(os.__file__).parent
+        with tempfile.TemporaryDirectory() as tmp:
+            library = Path(tmp, f"python{sys.version_info[0]}.{sys.version_info[1]}")
+            library.mkdir()
+            for entry in real.iterdir():
+                if entry.name not in ("__pycache__", "argparse.py"):
+                    (library / entry.name).symlink_to(entry)
+            (library / "argparse.py").write_text("print('PLANTED-RAN')\n")
+            result = subprocess.run(
+                [sys.executable, "-c", "import argparse"],
+                env={**os.environ, "PYTHONPLATLIBDIR": tmp},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.stdout, "PLANTED-RAN\n", result.stderr)
 
     def test_bash_settings_run_code_a_script_never_names(self) -> None:
         # Why SHELLOPTS, PS4 and BASH_FUNC_* are in REFUSED_ENVIRONMENT, and

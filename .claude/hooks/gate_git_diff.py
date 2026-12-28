@@ -435,6 +435,40 @@ REFUSED_ENVIRONMENT = (
         "planted .pyc runs in place of a module the audit or the tests import",
     ),
     (
+        "PYTHONPLATLIBDIR",
+        "re-points the folder python3 loads its standard library from, so a "
+        "planted module runs in place of one the audit or the tests import",
+    ),
+    (
+        "COVERAGE_FILE",
+        "names the data file coverage writes, any path included, the write a "
+        "redirection on the test run is refused for",
+    ),
+    (
+        "COVERAGE_DEBUG_FILE",
+        "names a file coverage appends its debug output to, any path included",
+    ),
+    (
+        "COVERAGE_RCFILE",
+        "names the configuration coverage reads in place of .coveragerc, which "
+        "can list a plugin for it to import and run",
+    ),
+    (
+        "COVERAGE_FORCE_CONFIG",
+        "names a configuration coverage reads over every other, which can list "
+        "a plugin for it to import and run",
+    ),
+    (
+        "COVERAGE_PROCESS_*",
+        "hands coverage the configuration for a python3 it starts in, which can "
+        "list a plugin for it to import and run",
+    ),
+    (
+        "RUFF_OUTPUT_FILE",
+        "names a file ruff overwrites with its report, the write `ruff check > "
+        "file` is refused for",
+    ),
+    (
         "LD_PRELOAD",
         "loads a library of its own into every one of these commands before a "
         "line is linted or a diff is printed",
