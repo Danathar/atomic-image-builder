@@ -374,6 +374,8 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   (`f() { git diff -- a .env; }; cd /tmp; f`), in a `trap` action, or in a loop
   that also holds the change
   ([#1140](https://github.com/Danathar/atomic-image-builder/issues/1140)).
+  A loop written with braces (`for i in 1 2; { ...; }`) and text handed to a
+  shell there (`bash <<< '...'`) are read the same way.
   Where the function is called is not worked out, so a change after its last
   call is refused too. A change
   stays allowed only when its target is the project root (a literal path to

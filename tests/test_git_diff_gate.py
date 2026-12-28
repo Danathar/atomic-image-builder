@@ -2826,6 +2826,32 @@ class DirectoryChangeTests(unittest.TestCase):
             (f"until {diff}; do cd /tmp; done", "a loop"),
             (f"while true; do {diff}; cd /tmp; done", "a loop"),
             (f"for i in 1 2; do for j in 1 2; do {diff}; done; cd /tmp; done", "a loop"),
+            # Bash also takes `{ ...; }` as the body of a for or select loop.
+            (f"for i in 1 2; {{ {diff}; cd /tmp; }}", "a loop"),
+            (f"for i in 1 2\n{{\n{diff}\ncd /tmp\n}}", "a loop"),
+            (f"for i {{ {diff}; cd /tmp; }}", "a loop"),
+            (f"for ((i=0;i<2;i++)) {{ {diff}; cd /tmp; }}", "a loop"),
+            (f"for ((i=0;i<2;i++)); {{ {diff}; cd /tmp; }}", "a loop"),
+            (f"select i in 1 2; {{ {diff}; cd /tmp; }}", "a loop"),
+            (f"for i in 1 2; {{ {{ {diff}; }}; cd /tmp; }}", "a loop"),
+            (f"f() for i in 1; {{ {diff}; }}; cd /tmp; f", "the body of a function"),
+            # A `{` after the `do` is a group inside the body, not the body.
+            (f"for i in 1 2; do {{ {diff}; }}; cd /tmp; done", "a loop"),
+            (f"for i do {{ {diff}; }}; cd /tmp; done", "a loop"),
+            (f"for ((i=0;i<2;i++)) do {{ {diff}; }}; cd /tmp; done", "a loop"),
+            # Text fed to a shell runs where that shell starts.
+            (f"f() {{ bash <<< '{diff}'; }}; cd /tmp; f", "the body of a function"),
+            (f"f() {{ source /dev/stdin <<< '{diff}'; }}; cd /tmp; f", "the body of a function"),
+            (f"f() {{ cat <<< '{diff}' | bash; }}; cd /tmp; f", "the body of a function"),
+            (f"function f while bash <<< '{diff}'; do true; done; cd /tmp; f", "the body of a function"),
+            (f"eval 'f() {{ bash <<< \"{diff}\"; }}'; cd /tmp; f", "the body of a function"),
+            (f"for i in 1 2; do bash <<< '{diff}'; cd /tmp; done", "a loop"),
+            (f"for i in 1 2; do source /dev/stdin <<< '{diff}'; cd /tmp; done", "a loop"),
+            (f"for i in 1 2; {{ bash <<< '{diff}'; cd /tmp; }}", "a loop"),
+            ("for i in 1 2; do bash <<< 'g\"i\"t diff -- a .env'; cd /tmp; done", "a loop"),
+            ("for i in 1 2; do bash <<< '/usr/bin/g?t diff -- a .env'; cd /tmp; done", "a loop"),
+            (f"true | while bash <<< '{diff}'; do cd /tmp; done", "a loop"),
+            (f"for i in 1 2; do\nbash <<'EOF'\n{diff}\nEOF\ncd /tmp\ndone", "a loop"),
         ):
             with self.subTest(command=command):
                 reason = gate.refusal(command) or ""
@@ -2855,7 +2881,20 @@ class DirectoryChangeTests(unittest.TestCase):
             "for f in $(git diff --name-only HEAD); do echo $f; cd /tmp; done",
             "for f in do $(git diff --name-only HEAD); do echo $f; cd /tmp; done",
             "for f in $(git diff --name-only HEAD) x; do echo $f; cd /tmp; done",
+            "for f in $(git diff --name-only HEAD); { echo $f; cd /tmp; }",
+            "for i in 1 2; { git log -1; }",
+            "for i in 1 2; { git log -1; }; cd /tmp",
+            "for ((i=0;i<2;i++)) { git log -1; }; cd /tmp",
+            "git log -1; for i in 1 2; { cd /tmp; }",
+            # Fed text that runs once, before the change, or that no shell runs.
+            "f() { bash <<< 'git log -1'; }; f",
+            "bash <<< 'git log -1'; cd /tmp",
+            "for i in 1 2; do bash <<< 'git log -1'; done; cd /tmp",
+            "for i in 1 2; do bash <<< 'echo hi'; cd /tmp; done",
+            "for i in 1 2; do cat <<< 'git log -1'; cd /tmp; done",
+            "for i in 1 2; do\nbash <<'EOF'\ngit log -1\nEOF\ndone\ncd /tmp",
             # The substitution in a cd's own operand runs before that cd.
+            "f() { cd $(bash <<< 'git rev-parse --show-toplevel')/tests; }; f",
             "f() { cd $(git rev-parse --show-toplevel)/tests; }; f",
         ):
             with self.subTest(command=command):
@@ -2869,6 +2908,12 @@ class DirectoryChangeTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertIn("out of this checkout before `git` runs", gate.refusal(command))
+
+    def test_fed_text_written_after_the_change_keeps_its_own_reason(self) -> None:
+        self.assertIn(
+            "`cd /tmp` may start it outside this checkout",
+            gate.refusal("for i in 1 2; do cd /tmp; bash <<< 'git log -1'; done"),
+        )
 
     def test_a_later_word_or_command_string_is_read_for_a_gated_command(self) -> None:
         # A shell or eval hands git over after its own name, as a word or
