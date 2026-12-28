@@ -2854,6 +2854,9 @@ class DirectoryChangeTests(unittest.TestCase):
             # The words a for loop goes through are read before its first pass.
             "for f in $(git diff --name-only HEAD); do echo $f; cd /tmp; done",
             "for f in do $(git diff --name-only HEAD); do echo $f; cd /tmp; done",
+            "for f in $(git diff --name-only HEAD) x; do echo $f; cd /tmp; done",
+            # The substitution in a cd's own operand runs before that cd.
+            "f() { cd $(git rev-parse --show-toplevel)/tests; }; f",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(gate.refusal(command))

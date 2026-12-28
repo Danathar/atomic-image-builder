@@ -5027,11 +5027,15 @@ def runs_after_change(
     """
     closed: list[tuple[_Group, int]] = []
     _grouped_scan(tokens, masked, raws, {}, spans=closed)
-    repeated: list[tuple[int, int, str]] = []
+    # Each span stops short of its closer: no command stands in front of a
+    # closer in its own segment, and a segment that starts with one is no cd.
+    repeated: list[tuple[range, str]] = []
     for group, end in closed:
         start = group.start
         if group.function:
-            repeated.append((start, end, "the body of a function, which runs when it is called"))
+            repeated.append(
+                (range(start, end), "the body of a function, which runs when it is called")
+            )
         elif group.kind in COMPOUND_CLOSERS["done"]:
             if group.kind in LOOP_ASSIGNERS:
                 start = next(
@@ -5042,8 +5046,8 @@ def runs_after_change(
                     ),
                     start,
                 )
-            if start <= change <= end:
-                repeated.append((start, end, "a loop, which runs it again on the next pass"))
+            if change in range(start, end):
+                repeated.append((range(start, end), "a loop, which runs it again on the next pass"))
     before = (each for each in segment_positions(tokens, masked) if each[0] <= change)
     for positions in before:
         spend()
@@ -5055,16 +5059,18 @@ def runs_after_change(
         builtin = builtin_words(invocation)
         # `function f while git ...` starts its command before the loop, so a
         # command is inside from its last word.
-        when = next((what for start, end, what in repeated if start <= positions[-1] <= end), None)
+        when = next((what for span, what in repeated if positions[-1] in span), None)
         if trap_text(builtin) is not None:
             when = "a trap action, which runs at exit or on a signal"
         gated = gated_command(invocation) if when is not None else None
         if gated is not None:
             return gated, when
         scope = eval_scope(builtin)
-        inner = runs_after_change(*scope, len(scope[0])) if scope is not None else None
-        if inner is not None:
-            return inner
+        if scope is not None:
+            text_tokens, text_masked, text_raws = scope
+            inner = runs_after_change(text_tokens, text_masked, text_raws, len(text_tokens))
+            if inner is not None:
+                return inner
     return None
 
 
@@ -5375,7 +5381,7 @@ def stdin_shell(invocation: Invocation) -> tuple[str, bool] | None:
         return None
     builtin = builtin_words(invocation)
     operands = builtin[2:] if builtin[1:2] == ["--"] else builtin[1:]
-    if SOURCING_BUILTINS.intersection(builtin[:1]) and STDIN_FILES.intersection(operands[:1]):
+    if STDIN_FILES.intersection(operands[:1]) and builtin[0] in SOURCING_BUILTINS:
         return builtin[0], False
     program = words[0]
     if not invocation.wrapped and (
