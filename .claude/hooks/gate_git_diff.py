@@ -107,11 +107,14 @@ eight others: `VAR+=x cmd` (appending to an unset variable creates it),
 `--split-string=`, `export VAR=x; cmd`, and `declare -x` / `typeset -x` in a
 segment of its own with no gated command in it at all. So a word assigning
 one of those names is refused wherever it stands and whatever value it
-carries -- nothing in this repository sets any of them, which is what lets
+carries -- no pre-approved command needs any of them set, which is what lets
 the rule be unconditional rather than a judgement about which values are
-harmless. Unconditional also closes what scoping it to "a string that also
-runs a gated command" cannot: the Bash tool's shell outlives one call, so an
-`export` approved on its own would still be in the environment of the next
+harmless. Scripts here do set some: tests/e2e/coverage_scenarios.sh passes
+COVERAGE_FILE to `podman run`. Running the script is unaffected, since only
+the typed command is read, but typing that line is refused. Unconditional also
+closes what scoping it to "a string that also runs a gated command" cannot: the
+Bash tool's shell outlives one call, so an `export` approved on its own would
+still be in the environment of the next
 call's `git diff`. See REFUSED_ENVIRONMENT and assigned_environment().
 
 The name a command is spelled with is the last of that family. A path
@@ -441,8 +444,8 @@ REFUSED_ENVIRONMENT = (
     ),
     (
         "COVERAGE_FILE",
-        "names the data file coverage writes, any path included, the write a "
-        "redirection on the test run is refused for",
+        "names the data file coverage writes, any path included, with no "
+        "redirection to stop the allow rule matching",
     ),
     (
         "COVERAGE_DEBUG_FILE",
@@ -465,8 +468,8 @@ REFUSED_ENVIRONMENT = (
     ),
     (
         "RUFF_OUTPUT_FILE",
-        "names a file ruff overwrites with its report, the write `ruff check > "
-        "file` is refused for",
+        "names a file ruff overwrites with its report, the same write as `ruff "
+        "check > file` with no redirection to stop the allow rule matching",
     ),
     (
         "LD_PRELOAD",
@@ -6298,7 +6301,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 "including its -i, -S and --split-string forms, or as an export, declare "
                 "or typeset in another command of the same string -- in both of bash's "
                 "assignment operators, since += on an unset variable creates it, and "
-                "whatever value it carries, since nothing in this repository sets it. The "
+                "whatever value it carries, since no pre-approved command needs it set. The "
                 "Bash tool's shell outlives one call, so an export left unrefused here "
                 "would be in the environment of the next call's command; pass what the "
                 "command needs after its name instead"
