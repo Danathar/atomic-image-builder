@@ -3027,14 +3027,39 @@ class DirectoryChangeTests(unittest.TestCase):
                 self.assertIsNone(gate.refusal(command))
 
     def test_nesting_past_the_limit_before_a_change_is_not_half_read(self) -> None:
+        # Sourced text, since the other scans do not read it and so cannot
+        # raise first.
         def scan(count: int) -> object:
-            text = "eval " * count + "true; cd /tmp"
+            text = "true"
+            for _ in range(count):
+                text = f"source /dev/stdin <<< {shlex.quote(text)}"
+            text += "; cd /tmp"
             tokens = gate.tokenize(text)
-            return gate.runs_after_change(tokens, tokens, tokens, [], tokens.index("cd"))
+            masked = gate.tokenize(gate.mask_quotes_stripped(text))
+            change = tokens.index("cd")
+            return gate.runs_after_change(tokens, masked, gate.raw_words(text), [], change)
 
         self.assertIsNone(scan(gate.EVAL_DEPTH_LIMIT))
         with self.assertRaises(gate.OverBudget):
             scan(gate.EVAL_DEPTH_LIMIT + 1)
+
+    def test_every_redirection_word_and_text_is_reached(self) -> None:
+        diff = "git diff --no-index a .env"
+        for command, reason in (
+            # A word that cannot be split is skipped, and the next is still read.
+            (f'''cat <<< "' $(date)" <<< "$({diff})"''', "the redirection word"),
+            (f'<<<"$({diff})" cat', "the redirection word"),
+            (f"{{ bash; }} 2>/dev/null <<< '{diff}'", "runs the text on its standard input"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(reason, gate.refusal(command) or "")
+        # Text written on a later command is not the group's.
+        for command in (
+            f"{{ bash; }}; cat <<< '{diff}'",
+            f"{{ bash; }} 2>/dev/null; cat <<< '{diff}'",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
 
     def test_fed_text_written_after_the_change_keeps_its_own_reason(self) -> None:
         self.assertIn(
