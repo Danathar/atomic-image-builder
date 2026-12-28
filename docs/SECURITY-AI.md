@@ -369,7 +369,13 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   It is the shell's spelling of `git -C DIR` and `env -C DIR`, which were
   already refused. Once an earlier command of the string runs `cd`, `pushd`
   or `popd` (also behind `builtin` or `command`) to anywhere that may be
-  outside the checkout, a later git or gated command is refused. A change
+  outside the checkout, a later git or gated command is refused. So is one
+  written before the change that may run after it: in the body of a function
+  (`f() { git diff -- a .env; }; cd /tmp; f`), in a `trap` action, or in a loop
+  that also holds the change
+  ([#1140](https://github.com/Danathar/atomic-image-builder/issues/1140)).
+  Where the function is called is not worked out, so a change after its last
+  call is refused too. A change
   stays allowed only when its target is the project root (a literal path to
   it, or `$CLAUDE_PROJECT_DIR`) or a literal relative path with no `..`
   whose real path is inside the checkout, so `cd tests && git log` still
@@ -492,6 +498,9 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `cat <<'EOF' | bash`) are each refused when that text would be refused
   typed on its own
   ([#1128](https://github.com/Danathar/atomic-image-builder/issues/1128)).
+  `source /dev/stdin` and `. /dev/stdin` run such text in the current shell and
+  are read the same way
+  ([#1140](https://github.com/Danathar/atomic-image-builder/issues/1140)).
   A shell given a script file or `-c` gets the text as data, and it is not
   read. Text the command line does not hold (a file, another program's
   output) cannot be read here. A command name bash would rewrite is read as

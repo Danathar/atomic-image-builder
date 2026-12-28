@@ -2799,6 +2799,71 @@ class DirectoryChangeTests(unittest.TestCase):
     def test_the_refusal_names_the_first_change_that_leaves(self) -> None:
         self.assertIn("`cd /tmp` may move", gate.refusal("cd /tmp && cd /var && git status"))
 
+    def test_a_change_is_held_against_a_command_that_runs_after_it(self) -> None:
+        # Each git is written before the cd and may run after it (#1140).
+        diff = "git diff -- a .env"
+        for command, when in (
+            (f"f() {{ {diff}; }}; cd /tmp; f", "a function"),
+            (f"f()\n{{\n{diff}\n}}\ncd /tmp\nf", "a function"),
+            (f"f() ( {diff} ); cd /tmp; f", "a function"),
+            (f"function f {{ {diff}; }}; cd /tmp; f", "a function"),
+            (f"function f() {{ {diff}; }}; cd /tmp; f", "a function"),
+            (f"function f while {diff}; do true; done; cd /tmp; f", "a function"),
+            (f"f() {{ if true; then {diff}; fi; }}; pushd /tmp; f", "a function"),
+            (f"f() {{ bash -c '{diff}'; }}; cd /tmp; f", "a function"),
+            ("f() { podman images; }; cd /tmp; f", "a function"),
+            (f"f() {{ {diff}; }}; eval 'cd /tmp'; f", "a function"),
+            (f"eval 'f() {{ {diff}; }}'; cd /tmp; f", "a function"),
+            (f"trap '{diff}' EXIT; cd /tmp", "a trap action"),
+            (f"trap -- '{diff}' EXIT; cd /tmp", "a trap action"),
+            (f"builtin trap '{diff}' EXIT; cd /tmp", "a trap action"),
+            (f"eval \"trap '{diff}' EXIT\"; cd /tmp", "a trap action"),
+            (f"for i in 1 2; do {diff}; cd /tmp; done", "a loop"),
+            (f"for i in 1 2; do eval '{diff}; cd /tmp'; done", "a loop"),
+            (f"for ((i = 0; i < 2; i++)); do {diff}; cd /tmp; done", "a loop"),
+            (f"for i do {diff}; cd /tmp; done", "a loop"),
+            (f"select i in 1 2; do {diff}; cd /tmp; done", "a loop"),
+            (f"while {diff}; do cd /tmp; done", "a loop"),
+            (f"until {diff}; do cd /tmp; done", "a loop"),
+            (f"while true; do {diff}; cd /tmp; done", "a loop"),
+            (f"for i in 1 2; do for j in 1 2; do {diff}; done; cd /tmp; done", "a loop"),
+        ):
+            with self.subTest(command=command):
+                reason = gate.refusal(command) or ""
+                self.assertIn("may move the shell out of this checkout, and `", reason)
+                self.assertIn(f"stands in {when}", reason)
+
+    def test_a_command_that_cannot_run_after_the_change_is_left_alone(self) -> None:
+        for command in (
+            "f() { git log -1; }; f",
+            "f() { git log -1; }; cd \"$CLAUDE_PROJECT_DIR\"; f",
+            "f() { echo hi; }; git log -1; cd /tmp; f",
+            "{ git log -1; }; cd /tmp",
+            "if true; then git log -1; cd /tmp; fi",
+            "eval 'git log -1'; cd /tmp",
+            "eval 'for i in 1 2; do git log -1; done'; cd /tmp",
+            "trap 'git log -1' EXIT; echo done",
+            "git log -1; trap 'rm -f x' EXIT; cd /tmp",
+            "for i in 1 2; do git log -1; done",
+            "for i in 1 2; do git log -1; done; cd /tmp",
+            "git log -1; for i in 1 2; do cd /tmp; done",
+            "while git log -1; do sleep 1; done; cd /tmp",
+            # The words a for loop goes through are read before its first pass.
+            "for f in $(git diff --name-only HEAD); do echo $f; cd /tmp; done",
+            "for f in do $(git diff --name-only HEAD); do echo $f; cd /tmp; done",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
+    def test_a_command_written_after_the_change_keeps_its_own_reason(self) -> None:
+        for command in (
+            "for i in 1 2; do cd /tmp; git log -1; done",
+            "f() { cd /tmp; git log -1; }; f",
+            "cd /tmp; trap 'git log -1' EXIT",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("out of this checkout before `git` runs", gate.refusal(command))
+
     def test_a_later_word_or_command_string_is_read_for_a_gated_command(self) -> None:
         # A shell or eval hands git over after its own name, as a word or
         # inside a string, and it runs where the cd left the shell (#939).
@@ -5381,6 +5446,43 @@ class ShellFedTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 words = ["bash", *arguments.split()]
                 self.assertIs(gate.shell_reads_stdin(words, 0), expected)
+
+    def test_text_sourced_from_standard_input_is_read(self) -> None:
+        # `source` runs the text in this shell, with no shell named (#1140).
+        hidden = self.HIDDEN
+        for command in (
+            "source /dev/stdin <<< 'git log --output=x'",
+            f". /dev/stdin <<< '{hidden}'",
+            f"source -- /dev/stdin <<< '{hidden}'",
+            f"source /dev/fd/0 one two <<< '{hidden}'",
+            f"builtin source /proc/self/fd/0 <<< '{hidden}'",
+            f"X=1 source /dev/stdin <<< '{hidden}'",
+            f"echo '{hidden}' | source /dev/stdin",
+            f"printf '{hidden}\\n' | . /dev/stdin",
+            f"source /dev/stdin <<'EOF'\n{hidden}\nEOF",
+            # No gated command, but the setting stays removed in this shell.
+            "source /dev/stdin <<< 'unset GIT_CONFIG_COUNT'",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("runs the text on its standard input", gate.refusal(command) or "")
+        self.assertIn(
+            "source runs `git` from text on its standard input, and `cd /tmp` may start it",
+            gate.refusal("cd /tmp; source /dev/stdin <<< 'git diff -- x .env'"),
+        )
+
+    def test_harmless_or_unread_text_beside_source_is_left_alone(self) -> None:
+        hidden = self.HIDDEN
+        for command in (
+            "source /dev/stdin <<< 'git log -1'",
+            "echo 'echo hi' | source /dev/stdin",
+            "cd /tmp; source /dev/stdin <<< 'echo hi'",
+            f"echo '{hidden}' | source ./env.sh",
+            f"echo '{hidden}' | source ./env.sh /dev/stdin",
+            f"echo '{hidden}' | cat /dev/stdin",
+            f"echo '{hidden}' | grep source /dev/stdin",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
 
     def test_printf_output_is_what_printf_prints(self) -> None:
         for template, values in (

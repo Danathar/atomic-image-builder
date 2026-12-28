@@ -219,7 +219,14 @@ program from standard input, so `echo 'git diff --no-index a b' | bash`, the
 same through `printf`, `bash <<< '...'` and `bash <<'EOF'` all run git while
 the string holds no git command (#1128). Text the string itself prints or
 writes into such a shell is read as a command of its own and refused when it
-would be refused standing alone (see shell_fed_refusal()).
+would be refused standing alone (see shell_fed_refusal()). `source /dev/stdin`
+runs such text in this shell and is read the same way.
+
+Nor does a command always run where it is written. A function's body runs when
+it is called, a trap action at exit or on a signal, and a loop's body again on
+each pass, so `f() { git diff -- a .env; }; cd /tmp; f` runs git in /tmp. A
+directory change that leaves the checkout is held against those too (see
+runs_after_change()).
 
 And one residual, which a `PreToolUse` hook reading one command string cannot
 close: a wrapper that takes its command from somewhere this hook cannot read
@@ -2704,6 +2711,15 @@ def later_gated_command(invocation: Invocation) -> str | None:
     return None
 
 
+def gated_command(invocation: Invocation) -> str | None:
+    """The gated command an invocation runs, under its own name, as a later
+    word or in a command string it carries, or None."""
+    prefix = gated_prefix(invocation)
+    if prefix is not None:
+        return " ".join(prefix)
+    return "git" if git_position(invocation) is not None else later_gated_command(invocation)
+
+
 def opaque_wrapper_command(invocation: Invocation) -> tuple[str, str] | None:
     """The wrapper and the gated command it hides, or None.
 
@@ -4831,13 +4847,15 @@ def _grouped_scan(
     raws: list[str],
     functions: dict[str, tuple[bool, bool, str]],
     depth: int = 0,
+    spans: list[tuple[_Group, int]] | None = None,
 ) -> tuple[tuple[str, str, str, str] | None, dict[str, tuple[bool, bool, str]]]:
     """One pass of grouped_redirection() with the gated functions already
     known: what it refuses, and the gated functions this pass defines.
 
     The text of each `eval` is read for definitions too, down to
     EVAL_DEPTH_LIMIT, since eval runs it in this shell (#1052). `depth`
-    counts the evals this text sits inside.
+    counts the evals this text sits inside. Each group this text itself closes
+    is added to `spans`, when it is given, with the index of its closer.
     """
     defined: dict[str, tuple[bool, bool, str]] = {}
     called = _function_call_redirection(tokens, masked, raws, functions, depth)
@@ -4950,6 +4968,8 @@ def _grouped_scan(
                 index += 1  # `coproc NAME { ...; }`: the name; the group is next
         else:
             command = False
+        if closed is not None and spans is not None:
+            spans.append((closed, index))
         if closed is not None and closed.function and (closed.writes or closed.reads):
             defined[closed.function] = (closed.writes, closed.reads, closed.gated)
         if closed is not None and (closed.writes or closed.reads):
@@ -4983,6 +5003,68 @@ def _pop_group(stack: list[_Group], kinds: frozenset[str]) -> _Group | None:
             group = stack[position]
             del stack[position:]
             return group
+    return None
+
+
+def runs_after_change(
+    tokens: list[str], masked: list[str], raws: list[str], change: int
+) -> tuple[str, str] | None:
+    """A gated command written before the directory change in the command that
+    starts at token `change` which bash may still run after it, as (gated
+    name, what it stands in), or None.
+
+    A function's body runs when the function is called and a trap action at
+    exit or on a signal, so both count wherever they stand before the change.
+    Where the function is called is not worked out, which can only
+    over-refuse. A loop's body, and the condition of a `while` or `until`, run
+    again on the next pass, so they count when the change is in the same loop.
+    The words a `for` or `select` goes through are read once, before the first
+    pass, so its loop is read from its `do`.
+
+    A function or a trap that the text of an `eval` sets up is this shell's
+    too, so that text is read as well; a loop in it has ended by the change.
+    typed_refusal() has already refused a chain of evals too deep to read.
+    """
+    closed: list[tuple[_Group, int]] = []
+    _grouped_scan(tokens, masked, raws, {}, spans=closed)
+    repeated: list[tuple[int, int, str]] = []
+    for group, end in closed:
+        start = group.start
+        if group.function:
+            repeated.append((start, end, "the body of a function, which runs when it is called"))
+        elif group.kind in COMPOUND_CLOSERS["done"]:
+            if group.kind in LOOP_ASSIGNERS:
+                start = next(
+                    (
+                        index
+                        for index in range(start, end)
+                        if raws[index] == "do" and is_operator(masked[index - 1])
+                    ),
+                    start,
+                )
+            if start <= change <= end:
+                repeated.append((start, end, "a loop, which runs it again on the next pass"))
+    before = (each for each in segment_positions(tokens, masked) if each[0] <= change)
+    for positions in before:
+        spend()
+        invocation = command_words(
+            [tokens[index] for index in positions],
+            [masked[index] for index in positions],
+            [raws[index] for index in positions],
+        )
+        builtin = builtin_words(invocation)
+        # `function f while git ...` starts its command before the loop, so a
+        # command is inside from its last word.
+        when = next((what for start, end, what in repeated if start <= positions[-1] <= end), None)
+        if trap_text(builtin) is not None:
+            when = "a trap action, which runs at exit or on a signal"
+        gated = gated_command(invocation) if when is not None else None
+        if gated is not None:
+            return gated, when
+        scope = eval_scope(builtin)
+        inner = runs_after_change(*scope, len(scope[0])) if scope is not None else None
+        if inner is not None:
+            return inner
     return None
 
 
@@ -5237,6 +5319,8 @@ STDIN_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 SHELL_VALUED_LONG = frozenset({"--rcfile", "--init-file"})
 # A script operand that is standard input under another name.
 STDIN_FILES = frozenset({"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+# The builtins that run the file they are given in this shell (#1140).
+SOURCING_BUILTINS = frozenset({"source", "."})
 PIPES = frozenset({"|", "|&"})
 # One conversion of a printf format, `%%` included.
 PRINTF_DIRECTIVE = re.compile(r"%(?:%|[-+ #0]*(?:\*|[0-9]+)?(?:\.(?:\*|[0-9]*))?[A-Za-z])")
@@ -5282,10 +5366,17 @@ def stdin_shell(invocation: Invocation) -> tuple[str, bool] | None:
     its arguments (`timeout 5 bash`, `setarch x86_64 sh`), so each word is
     tried. A program that only prints or matches its words, a gated command
     (`shellcheck -s bash -`) and gh start no shell.
+
+    `source /dev/stdin` and `. /dev/stdin` start none either, but run the same
+    text in this one, so they are returned as the shell that reads it.
     """
     words = invocation.words
     if not words:
         return None
+    builtin = builtin_words(invocation)
+    operands = builtin[2:] if builtin[1:2] == ["--"] else builtin[1:]
+    if SOURCING_BUILTINS.intersection(builtin[:1]) and STDIN_FILES.intersection(operands[:1]):
+        return builtin[0], False
     program = words[0]
     if not invocation.wrapped and (
         program in ARGUMENT_ONLY_PROGRAMS
@@ -5468,7 +5559,8 @@ def shell_fed_refusal(
     this string hold only an echo and a bash. So each text that names a gated
     command is read as a command of its own, and all of them together when
     there are several, since the shell reads one after another. A text
-    that names none is left alone, as gated_command_strings() leaves one.
+    that names none is left alone, as gated_command_strings() leaves one,
+    unless `source` runs it: what it assigns then stays set in this shell.
 
     `entered` gives, for the token a pipeline starts at, typed_refusal()'s
     `changed` and `left` from before it. The shell starts in the directory
@@ -5482,9 +5574,10 @@ def shell_fed_refusal(
         for text in [*texts, "\n".join(texts)] if len(texts) > 1 else texts:
             spend()
             gated = string_gated_name(text) or string_gated_name(unquoted(text))
-            if gated is None and not spells_a_gated_name(text):
+            names_gated = gated is not None or spells_a_gated_name(text)
+            if not names_gated and shell not in SOURCING_BUILTINS:
                 continue
-            if moved or left is not None:
+            if names_gated and (moved or left is not None):
                 return (
                     f"{shell} runs `{gated or 'a gated command'}` from text on its standard "
                     f"input, and {f'`{left}`' if left is not None else 'the program in front of it'} "
@@ -6125,12 +6218,7 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                         )
         invocation = command_words(segment, twins, [raws[index] for index in positions])
         if left is not None or _session_outside is not None:
-            prefix = gated_prefix(invocation)
-            gated = "git" if git_position(invocation) is not None else None
-            if prefix is not None:
-                gated = " ".join(prefix)
-            if gated is None:
-                gated = later_gated_command(invocation)
+            gated = gated_command(invocation)
             if gated is not None and left is None:
                 return (
                     f"the session's working directory, {_session_outside}, is outside "
@@ -6225,6 +6313,25 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
                 for word, twin in [*inner.assigned, *zip(inner.words, inner.twins)]
             ):
                 inner_changed = True
+        # The first change that leaves is held against the commands written
+        # before it that bash may still run after it. A gated command after it
+        # is refused above.
+        rerun = (
+            runs_after_change(tokens, masked, raws, positions[0])
+            if left is not None and entered[positions[0]][1] is None
+            else None
+        )
+        if rerun is not None:
+            gated, when = rerun
+            return (
+                f"`{left}` may move the shell out of this checkout, and `{gated}`, "
+                f"written before it, stands in {when}, so it may run after the move, "
+                "where the operand checks here do not hold: `f() { git diff -- a.env b; "
+                "}; cd /some/dir; f` prints both files exactly as `cd /some/dir && git "
+                "diff -- a.env b` does. Whether it does run again is not worked out; run "
+                "the command from the checkout, in a call of its own without the "
+                "directory change"
+            )
         removed = next(filter(None, map(removed_settings_environment, [*ran, *trap_ran])), None)
         if removed is not None:
             return (
