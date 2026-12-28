@@ -277,7 +277,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   `diff.external` without needing `-c`, `GIT_DIR` and its relatives re-point
   the repository, index and object store, `PYTHONPATH` puts a module ahead of
   the audit's imports, `PYTHONUSERBASE` and `PYTHONPYCACHEPREFIX` make
-  `python3` load a planted startup file or compiled module, `LD_PRELOAD` loads code into any of these commands,
+  `python3` load a planted startup file or compiled module, `PYTHONPLATLIBDIR`
+  moves the standard library it loads, `COVERAGE_FILE`, `COVERAGE_DEBUG_FILE`
+  and `RUFF_OUTPUT_FILE` name a file those tools write, `COVERAGE_RCFILE`,
+  `COVERAGE_FORCE_CONFIG` and the `COVERAGE_PROCESS_*` pair hand coverage a
+  configuration that can load a plugin, `LD_PRELOAD` loads code into any of these commands,
   `BASH_ENV` names a file bash runs before the pre-approved test scripts,
   `SHELLOPTS` and `PS4` make bash run a command before each line of them it
   traces, a `BASH_FUNC_` variable replaces a command they call, and
