@@ -2803,20 +2803,19 @@ class DirectoryChangeTests(unittest.TestCase):
         # Each git is written before the cd and may run after it (#1140).
         diff = "git diff -- a .env"
         for command, when in (
-            (f"f() {{ {diff}; }}; cd /tmp; f", "a function"),
-            (f"f()\n{{\n{diff}\n}}\ncd /tmp\nf", "a function"),
-            (f"f() ( {diff} ); cd /tmp; f", "a function"),
-            (f"function f {{ {diff}; }}; cd /tmp; f", "a function"),
-            (f"function f() {{ {diff}; }}; cd /tmp; f", "a function"),
-            (f"function f while {diff}; do true; done; cd /tmp; f", "a function"),
-            (f"f() {{ if true; then {diff}; fi; }}; pushd /tmp; f", "a function"),
-            (f"f() {{ bash -c '{diff}'; }}; cd /tmp; f", "a function"),
-            ("f() { podman images; }; cd /tmp; f", "a function"),
-            (f"f() {{ {diff}; }}; eval 'cd /tmp'; f", "a function"),
-            (f"eval 'f() {{ {diff}; }}'; cd /tmp; f", "a function"),
+            (f"f() {{ {diff}; }}; cd /tmp; f", "the body of a function"),
+            (f"f()\n{{\n{diff}\n}}\ncd /tmp\nf", "the body of a function"),
+            (f"f() ( {diff} ); cd /tmp; f", "the body of a function"),
+            (f"function f {{ {diff}; }}; cd /tmp; f", "the body of a function"),
+            (f"function f() {{ {diff}; }}; cd /tmp; f", "the body of a function"),
+            (f"function f while {diff}; do true; done; cd /tmp; f", "the body of a function"),
+            (f"f() {{ if true; then {diff}; fi; }}; pushd /tmp; f", "the body of a function"),
+            (f"f() {{ bash -c '{diff}'; }}; cd /tmp; f", "the body of a function"),
+            ("f() { podman images; }; cd /tmp; f", "the body of a function"),
+            (f"f() {{ {diff}; }}; eval 'cd /tmp'; f", "the body of a function"),
+            (f"eval 'f() {{ {diff}; }}'; cd /tmp; f", "the body of a function"),
             (f"trap '{diff}' EXIT; cd /tmp", "a trap action"),
             (f"trap -- '{diff}' EXIT; cd /tmp", "a trap action"),
-            (f"builtin trap '{diff}' EXIT; cd /tmp", "a trap action"),
             (f"eval \"trap '{diff}' EXIT\"; cd /tmp", "a trap action"),
             (f"for i in 1 2; do {diff}; cd /tmp; done", "a loop"),
             (f"for i in 1 2; do eval '{diff}; cd /tmp'; done", "a loop"),
@@ -2832,6 +2831,10 @@ class DirectoryChangeTests(unittest.TestCase):
                 reason = gate.refusal(command) or ""
                 self.assertIn("may move the shell out of this checkout, and `", reason)
                 self.assertIn(f"stands in {when}", reason)
+
+    def test_a_trap_behind_builtin_is_refused_before_the_change_is_weighed(self) -> None:
+        reason = gate.refusal("builtin trap 'git diff -- a .env' EXIT; cd /tmp") or ""
+        self.assertIn("builtin runs `git` where this scan cannot check it", reason)
 
     def test_a_command_that_cannot_run_after_the_change_is_left_alone(self) -> None:
         for command in (
