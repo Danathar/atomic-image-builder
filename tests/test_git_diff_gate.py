@@ -2865,6 +2865,7 @@ class DirectoryChangeTests(unittest.TestCase):
             (f"for i {{ {diff}; cd /tmp; }}", "a loop"),
             (f"for ((i=0;i<2;i++)) {{ {diff}; cd /tmp; }}", "a loop"),
             (f"for ((i=0;i<2;i++)); {{ {diff}; cd /tmp; }}", "a loop"),
+            (f"if true; then for ((i=0;i<2;i++)) {{ {diff}; cd /tmp; }}; fi", "a loop"),
             (f"select i in 1 2; {{ {diff}; cd /tmp; }}", "a loop"),
             (f"for i in 1 2; {{ {{ {diff}; }}; cd /tmp; }}", "a loop"),
             (f"f() for i in 1; {{ {diff}; }}; cd /tmp; f", "the body of a function"),
@@ -2900,6 +2901,8 @@ class DirectoryChangeTests(unittest.TestCase):
             "f() { git log -1; }; f",
             "f() { git log -1; }; cd \"$CLAUDE_PROJECT_DIR\"; f",
             "f() { echo hi; }; git log -1; cd /tmp; f",
+            # One word long, so it ends right behind the function's closer.
+            "f() { echo hi; }; git; cd /tmp; f",
             "{ git log -1; }; cd /tmp",
             "if true; then git log -1; cd /tmp; fi",
             "eval 'git log -1'; cd /tmp",
@@ -3045,6 +3048,8 @@ class DirectoryChangeTests(unittest.TestCase):
             f"while true; do bash; done <<'EOF'\n{diff}\nEOF",
             f"( bash ) <<< '{diff}'",
             f"while true; do bash; done <<< '{diff}'",
+            # The command starts at the `!`, in front of the loop it stands in.
+            f"! while bash; do break; done <<< '{diff}'",
         ):
             with self.subTest(command=command):
                 self.assertIn("runs the text on its standard input", gate.refusal(command) or "")
