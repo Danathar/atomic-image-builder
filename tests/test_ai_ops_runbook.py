@@ -52,6 +52,7 @@ QUOTED_MESSAGES = {
     "Tier 4 paths": AGENT_AUDIT,
     'The description has no line starting "-- hive:"': AGENT_SIGNATURE,
     "Could not sync the snapshot drift issue:": SNAPSHOT_DRIFT,
+    "Could not sync the stale pin issue:": SNAPSHOT_DRIFT,
     "Bundled template snapshot trails upstream": SNAPSHOT_DRIFT,
 }
 

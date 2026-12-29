@@ -177,9 +177,11 @@ reproduces it on a workstation with KVM.
 covers every message `maintenance-audit.yml` prints and whether to act on it.
 Failures are fixable here; advisories mean something upstream moved.
 
-The audit keeps one tracking issue, *Bundled template snapshot trails
-upstream*, and rewrites it each week. Do not edit its body. If the run log
-says `Could not sync the snapshot drift issue:`, check the Actions setting in
+The audit keeps a tracking issue, *Bundled template snapshot trails
+upstream*, and a second one, *Pinned actions and images trail upstream*, and
+rewrites them each week. Do not edit their bodies. If the run log says
+`Could not sync the snapshot drift issue:` or
+`Could not sync the stale pin issue:`, check the Actions setting in
 [MAINTAINER.md's *Repo settings worth knowing*](../maintainer_docs/MAINTAINER.md#repo-settings-worth-knowing)
 before assuming the script broke.
 

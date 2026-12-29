@@ -99,6 +99,13 @@ OCI_MANIFEST_ACCEPT = ", ".join(
     )
 )
 USER_AGENT = "atomic-image-builder-maintenance-audit"
+# How a pin advisory says something other than "refresh this pin".
+# snapshot_drift_issue.py reads them to keep such an advisory out of the
+# tracking issue, so the wording has one home. Every check that could not be
+# made starts with the first one.
+UNCHECKED_PREFIX = "Unable to "
+UNKNOWN_DIRECTION = "the direction of the difference is unknown"
+REFRESH_WOULD_DOWNGRADE = "refreshing to it would downgrade the action"
 # The `key="value"` pairs of a `WWW-Authenticate: Bearer ...` challenge.
 BEARER_CHALLENGE_PARAM_RE = re.compile(r'(\w+)="([^"]*)"')
 USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s+([^@\s]+)@([^\s#]+)")
@@ -469,14 +476,14 @@ def describe_pin_drift(action: str, label: str, sha: str, head: str) -> str:
     except RuntimeError:
         comparison = None
     if comparison is None:
-        return f"{prefix}. Compare them before refreshing; the direction of the difference is unknown."
+        return f"{prefix}. Compare them before refreshing; {UNKNOWN_DIRECTION}."
     status, ahead, behind = comparison
     if status == "ahead":
         return f"{prefix}, {ahead} commit(s) newer. Repos generated from this pin ship the older action; refresh it."
     if status == "behind":
         return (
             f"{prefix}, which is {behind} commit(s) OLDER than the pin. Upstream moved the {kind} backwards -- "
-            "refreshing to it would downgrade the action. Leave the pin alone unless that is what you want."
+            f"{REFRESH_WOULD_DOWNGRADE}. Leave the pin alone unless that is what you want."
         )
     return f"{prefix}, on a diverged history. Review both before refreshing."
 
@@ -534,6 +541,25 @@ def audit_action_update_availability(
     return findings
 
 
+def audit_shipped_pins() -> list[str]:
+    """Every advisory about a pin that upstream has moved past.
+
+    snapshot_drift_issue.py files the same list as a tracking issue, so a new
+    pin check added here is both printed by the audit and tracked.
+    """
+    return [
+        *audit_action_update_availability(),
+        *audit_action_pin_freshness(),
+        # The three image pins are registry reads, but they age the same way.
+        *audit_brew_image_pin(),
+        *audit_disk_builder_image_pin(),
+        *audit_bluebuild_cli_image_pin(),
+        # The cosign version is a release pin rather than a digest, but it
+        # ages the same way and nothing else here would notice it (#737).
+        *audit_cosign_release(),
+    ]
+
+
 def run_audit(
     repo_root: Path, *, skip_upstream: bool, check_action_updates: bool = False
 ) -> tuple[list[str], list[str]]:
@@ -587,21 +613,12 @@ def run_audit(
                 findings.extend(drift_findings)
                 advisories.extend(drift_advisories)
     if check_action_updates:
-        advisories.extend(audit_action_update_availability())
-        advisories.extend(audit_action_pin_freshness())
+        advisories.extend(audit_shipped_pins())
         # Same gate, and for the same reason: this is the run that is allowed
         # to go and ask upstream whether a pin has gone stale. The offline
         # callers (--skip-upstream, from nightly-compliance and ai-fix) get
         # the local checks only.
         advisories.extend(audit_container_trust_roots(repo_root))
-        # And the same gate again for the three image pins, which are registry
-        # reads rather than downloads but age the same way.
-        advisories.extend(audit_brew_image_pin())
-        advisories.extend(audit_disk_builder_image_pin())
-        advisories.extend(audit_bluebuild_cli_image_pin())
-        # The cosign version is a release pin rather than a digest, but it
-        # ages the same way and nothing else here would notice it (#737).
-        advisories.extend(audit_cosign_release())
         # Same gate, different bucket: the release asset trailing contrib/aib
         # is the repo contradicting itself, so it fails rather than advises.
         wrapper_findings, wrapper_advisories = audit_wrapper_release(repo_root)

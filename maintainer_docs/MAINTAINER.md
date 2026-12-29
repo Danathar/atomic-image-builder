@@ -197,7 +197,7 @@ release](#cutting-a-release).
 | `publish-image.yml`           | push to `main`, release, dispatch      | Builds and pushes to GHCR                                                                                                                                                                                                                    |
 | `update-homebrew-formula.yml` | release published, dispatch            | Points the formula at the release on a `formula/<tag>` branch and opens an issue with the link that opens its pull request                                                                                                                   |
 | `publish-wrapper.yml`         | release published, dispatch            | Attaches `contrib/aib` and its sha256 to the release, which is what the recommended wrapper install downloads and verifies                                                                                                                   |
-| `maintenance-audit.yml`       | Mondays 06:00 UTC, dispatch            | Snapshot drift (and its tracking issue), action pin coverage, pin freshness, formula pin, released wrapper vs `contrib/aib`                                                                                                                  |
+| `maintenance-audit.yml`       | Mondays 06:00 UTC, dispatch            | Snapshot drift and stale pins (a tracking issue each), action pin coverage, pin freshness, formula pin, released wrapper vs `contrib/aib`                                                                                                    |
 | `nightly-compliance.yml`      | Daily 04:17 UTC, dispatch              | Rebuilds `main`'s image from scratch and re-runs the gate against it (a failure means something outside the repo moved); separately checks other repositories' copies of the shared safety files                                             |
 | `triage.yml`                  | Issue opened, dispatch                 | Adds an `acmm-lN` label by title, and `security` when the text names cosign, a signing key, gh_token, a credential, or prompt injection. Additive only; never removes a label                                                                |
 | `ai-fix.yml`                  | `ai-fix-requested` label, dispatch     | Posts the current gate result on the issue as context. Read-only: no code writes, no pull request, no model                                                                                                                                  |
@@ -296,6 +296,13 @@ it is: it does not open one, rewrite the body, or close it. Being unable to
 check is neither drift nor proof that the drift cleared, and the next run that
 can compare both snapshots decides. The audit itself still reports the failure
 as an advisory (or, for unloadable metadata, a failure) in the job summary.
+
+The same script keeps a second issue, *Pinned actions and images trail
+upstream*, by the same rules. It lists every action, image and cosign pin the
+audit advises refreshing, because those advisories went unread too: every audit
+run from early October to late December 2026 named the Homebrew image pin, and
+it was not moved. A pin whose tag moved backwards is left out, since the advice
+there is to do nothing.
 
 ### Advisory: a pin no longer matches its tag or branch
 
