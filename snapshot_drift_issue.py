@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Keep one tracking issue in sync with bundled template snapshot drift.
+"""Keep one tracking issue each for template snapshot drift and stale pins.
 
 Below SNAPSHOT_DRIFT_FAILURE_COMMITS the audit stays green (see #129), so the
 drift advisory reaches only the job summary of a passing run -- which nobody
 opens. This puts it in the issue list instead, where a stale snapshot is
 visible without anyone having to go looking for it.
 
-Deliberately one issue, reused: it is edited each week rather than refiled, and
-closed when the drift clears. A new issue per run would be the same weekly
-noise the advisory bucket exists to avoid, just in a different inbox.
+A pin that upstream has moved past -- an action, an image digest, the cosign
+release -- is an advisory for the same reason and went unread the same way, so
+it gets an issue of its own.
+
+Deliberately one issue per subject, reused: it is edited each week rather than
+refiled, and closed when the drift clears. A new issue per run would be the
+same weekly noise the advisory bucket exists to avoid, just in a different
+inbox.
 
 CI-only. Not COPY'd into the published image and never run by the tool.
 """
@@ -18,12 +23,17 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from maintenance_audit import (
+    REFRESH_WOULD_DOWNGRADE,
     SUBPROCESS_TIMEOUT_SECONDS,
     TEMPLATE_SOURCES,
+    UNCHECKED_PREFIX,
+    UNKNOWN_DIRECTION,
+    audit_shipped_pins,
     check_upstream_drift,
     load_template_source,
 )
@@ -33,6 +43,7 @@ from maintenance_audit import (
 # misses an existing issue files a duplicate; listing and comparing titles is
 # slower but answers from the current state rather than the index.
 ISSUE_TITLE = "Bundled template snapshot trails upstream"
+PIN_ISSUE_TITLE = "Pinned actions and images trail upstream"
 # `gh issue list --limit N` is not a page size, it is a cap -- gh pages through
 # the API on its own until it collects N items or runs out. 200 was low enough
 # that a repo with more open issues than that could push the tracking issue
@@ -121,6 +132,22 @@ def collect_drift(repo_root: Path) -> DriftReport:
     return report
 
 
+def collect_stale_pins() -> DriftReport:
+    # The signing keys the audit also checks are left out: a rotated key fails
+    # the nightly image build, which has a tracking issue of its own.
+    report = DriftReport()
+    for advisory in audit_shipped_pins():
+        if REFRESH_WOULD_DOWNGRADE in advisory:
+            # Upstream moved the tag backwards. The advice is to do nothing,
+            # so tracking it would hold the issue open for good.
+            continue
+        if advisory.startswith(UNCHECKED_PREFIX) or UNKNOWN_DIRECTION in advisory:
+            report.unchecked.append(advisory)
+        else:
+            report.messages.append(advisory)
+    return report
+
+
 def render_body(messages: list[str], *, run_url: str | None = None) -> str:
     lines = [
         "The bundled template snapshots are checked against their upstreams by",
@@ -145,6 +172,31 @@ def render_body(messages: list[str], *, run_url: str | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_pin_body(messages: list[str], *, run_url: str | None = None) -> str:
+    lines = [
+        "The weekly maintenance audit compares each pinned action, container image",
+        "and cosign release with its upstream. These have moved on. Repositories the",
+        "tool generates ship most of these pins, so they get the older version:",
+        "",
+    ]
+    lines.extend(f"- {message}" for message in messages)
+    lines.extend(
+        [
+            "",
+            "Each line says what to check before moving that pin. An image pin is a",
+            "review, not a bump: see *Pinned Images Shipped To Generated Repositories*",
+            "in `maintenance_notes.txt`.",
+            "",
+            "This issue is updated in place by `.github/workflows/maintenance-audit.yml`",
+            "and closes itself once every pin is current. Editing the body by hand will",
+            "be overwritten on the next run.",
+        ]
+    )
+    if run_url:
+        lines.extend(["", f"Last checked: {run_url}"])
+    return "\n".join(lines) + "\n"
+
+
 def written_by_this_workflow(author: object) -> bool:
     # Anything that is not a recognized actor object is not ours. An absent or
     # unexpected `author` has to read as "somebody else" rather than as "no
@@ -156,7 +208,7 @@ def written_by_this_workflow(author: object) -> bool:
     return isinstance(login, str) and login in TRACKING_ISSUE_AUTHORS
 
 
-def find_tracking_issue(repo: str | None = None) -> tuple[int, str] | None:
+def find_tracking_issue(repo: str | None = None, title: str = ISSUE_TITLE) -> tuple[int, str] | None:
     args = ["issue", "list", "--state", "open", "--limit", str(ISSUE_LIST_LIMIT), "--json", "number,title,body,author"]
     if repo:
         args.extend(["--repo", repo])
@@ -169,7 +221,7 @@ def find_tracking_issue(repo: str | None = None) -> tuple[int, str] | None:
     if not isinstance(payload, list):
         raise RuntimeError("Unexpected issue list payload")
     for item in payload:
-        if not isinstance(item, dict) or item.get("title") != ISSUE_TITLE:
+        if not isinstance(item, dict) or item.get("title") != title:
             continue
         # Skipped rather than reported. A squatted title is indistinguishable
         # here from a maintainer having hand-opened one, and this script must
@@ -186,57 +238,93 @@ def find_tracking_issue(repo: str | None = None) -> tuple[int, str] | None:
 
 
 def sync(repo_root: Path, *, repo: str | None = None, run_url: str | None = None) -> str:
-    report = collect_drift(repo_root)
+    return update_issue(
+        collect_drift(repo_root),
+        title=ISSUE_TITLE,
+        subject="snapshot drift",
+        compared="every bundled snapshot",
+        cleared="The bundled template snapshots now match their upstreams.",
+        render=render_body,
+        repo=repo,
+        run_url=run_url,
+    )
+
+
+def sync_pins(*, repo: str | None = None, run_url: str | None = None) -> str:
+    return update_issue(
+        collect_stale_pins(),
+        title=PIN_ISSUE_TITLE,
+        subject="stale pin",
+        compared="every pin",
+        cleared="Every pinned action, image and release is current.",
+        render=render_pin_body,
+        repo=repo,
+        run_url=run_url,
+    )
+
+
+def update_issue(
+    report: DriftReport,
+    *,
+    title: str,
+    subject: str,
+    compared: str,
+    cleared: str,
+    render: Callable[..., str],
+    repo: str | None,
+    run_url: str | None,
+) -> str:
     if report.unchecked:
         # A partial comparison can neither open the issue (an unreachable
         # upstream is not drift) nor close it (nothing says the drift cleared),
-        # and rewriting the body from a subset would drop the unchecked
-        # snapshot's line only for the next run to put it back -- the weekly
-        # churn this single reused issue exists to avoid. So leave it exactly
-        # as it is; the next run that can compare everything decides.
+        # and rewriting the body from a subset would drop the unchecked line
+        # only for the next run to put it back -- the weekly churn this single
+        # reused issue exists to avoid. So leave it exactly as it is; the next
+        # run that can compare everything decides.
         reasons = "\n".join(f"- {reason}" for reason in report.unchecked)
-        return f"Could not compare every bundled snapshot with its upstream; left the tracking issue as it is.\n{reasons}"
+        return f"Could not compare {compared} with its upstream; left the tracking issue as it is.\n{reasons}"
     messages = report.messages
-    existing = find_tracking_issue(repo)
+    existing = find_tracking_issue(repo, title)
     repo_args = ["--repo", repo] if repo else []
 
     if not messages:
         if existing is None:
-            return "No snapshot drift and no tracking issue open; nothing to do."
+            return f"No {subject} and no tracking issue open; nothing to do."
         number, _body = existing
-        run_gh(
-            ["issue", "comment", str(number), *repo_args, "--body",
-             "The bundled template snapshots now match their upstreams. Closing automatically."]
-        )
+        run_gh(["issue", "comment", str(number), *repo_args, "--body", f"{cleared} Closing automatically."])
         run_gh(["issue", "close", str(number), *repo_args])
-        return f"Snapshot drift cleared; closed #{number}."
+        return f"{subject.capitalize()} cleared; closed #{number}."
 
-    body = render_body(messages, run_url=run_url)
+    body = render(messages, run_url=run_url)
     if existing is None:
-        url = run_gh(["issue", "create", *repo_args, "--title", ISSUE_TITLE, "--body", body]).strip()
-        return f"Opened snapshot drift tracking issue: {url}"
+        url = run_gh(["issue", "create", *repo_args, "--title", title, "--body", body]).strip()
+        return f"Opened {subject} tracking issue: {url}"
 
     number, current_body = existing
     # The "Last checked" line changes every run, so compare everything above it.
     if current_body.split("\nLast checked:")[0].strip() == body.split("\nLast checked:")[0].strip():
-        return f"Snapshot drift unchanged; left #{number} as it is."
+        return f"{subject.capitalize()} unchanged; left #{number} as it is."
     run_gh(["issue", "edit", str(number), *repo_args, "--body", body])
-    return f"Snapshot drift changed; updated #{number}."
+    return f"{subject.capitalize()} changed; updated #{number}."
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Sync the bundled template snapshot drift tracking issue.")
+    parser = argparse.ArgumentParser(description="Sync the snapshot drift and stale pin tracking issues.")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent)
     parser.add_argument("--repo", default=None, help="owner/name, when not running inside the repo's own checkout.")
     parser.add_argument("--run-url", default=None, help="URL of the run doing the check, recorded in the body.")
     args = parser.parse_args(argv)
+    # Never fail the audit over issue bookkeeping: the audit's own exit code is
+    # the signal, and this is only how the advisory gets seen. Each is tried on
+    # its own, so trouble with one issue does not lose the other.
     try:
         print(sync(args.repo_root.resolve(), repo=args.repo, run_url=args.run_url))
     except RuntimeError as exc:
-        # Never fail the audit over issue bookkeeping: the audit's own exit
-        # code is the signal, and this is only how the advisory gets seen.
         print(f"Could not sync the snapshot drift issue: {exc}")
-        return 0
+    try:
+        print(sync_pins(repo=args.repo, run_url=args.run_url))
+    except RuntimeError as exc:
+        print(f"Could not sync the stale pin issue: {exc}")
     return 0
 
 

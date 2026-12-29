@@ -361,6 +361,12 @@ class TrackSnapshotDriftStepTests(_StepHarness):
             GITHUB_SERVER_URL="https://github.example",
             GITHUB_REPOSITORY="owner/repo",
             GITHUB_RUN_ID="4242",
+            # The script goes on to check the pins, which are HTTPS reads. A
+            # proxy nothing listens on fails them all at once, offline.
+            https_proxy="http://127.0.0.1:9",
+            HTTPS_PROXY="http://127.0.0.1:9",
+            no_proxy="",
+            NO_PROXY="",
             **env,
         )
 
@@ -404,6 +410,12 @@ class TrackSnapshotDriftStepTests(_StepHarness):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.gh_calls(), [])
         self.assertIn("left the tracking issue as it is", self.audit_log())
+
+    def test_the_step_checks_the_pins_and_does_not_file_a_failed_check(self) -> None:
+        self.run_drift_step()
+        self.assertIn("Could not compare every pin with its upstream", self.audit_log())
+        titles = [call[call.index("--title") + 1] for call in self.gh_calls() if "--title" in call]
+        self.assertEqual(titles, ["Bundled template snapshot trails upstream"])
 
     def test_the_drift_output_is_appended_to_the_audit_log(self) -> None:
         (self.project / "audit.log").write_text("Maintenance audit passed.\n")

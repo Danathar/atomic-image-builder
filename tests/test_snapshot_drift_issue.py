@@ -5,17 +5,22 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from maintenance_audit import SnapshotDrift
+from maintenance_audit import SnapshotDrift, describe_pin_drift
 from snapshot_drift_issue import (
     ISSUE_TITLE,
+    PIN_ISSUE_TITLE,
     SUBPROCESS_TIMEOUT_SECONDS,
     DriftReport,
     collect_drift,
+    collect_stale_pins,
     find_tracking_issue,
     main,
     render_body,
+    render_pin_body,
     run_gh,
     sync,
+    sync_pins,
+    update_issue,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -325,23 +330,117 @@ class SyncTests(unittest.TestCase):
         gh.assert_not_called()
 
 
+class StalePinTests(unittest.TestCase):
+    """The pin advisories, filed the way snapshot drift is."""
+
+    def pins(self, *advisories: str):
+        return patch("snapshot_drift_issue.audit_shipped_pins", return_value=list(advisories))
+
+    def test_a_stale_pin_opens_its_own_issue(self) -> None:
+        # An open snapshot issue must not be taken for the pin issue.
+        listed = issue_list({"number": 3, "title": ISSUE_TITLE, "body": "drift", "author": BOT_AUTHOR})
+        with self.pins("sigstore/cosign has released v9"):
+            with patch("snapshot_drift_issue.run_gh", side_effect=[listed, "https://example.test/issues/9\n"]) as gh:
+                message = sync_pins(run_url="https://example.test/run/1")
+        self.assertIn("https://example.test/issues/9", message)
+        create = gh.call_args.args[0]
+        self.assertEqual(create[:2], ["issue", "create"])
+        self.assertEqual(create[create.index("--title") + 1], PIN_ISSUE_TITLE)
+        body = create[create.index("--body") + 1]
+        self.assertIn("- sigstore/cosign has released v9", body)
+        self.assertIn("Last checked: https://example.test/run/1", body)
+
+    def test_the_body_leaves_out_the_run_when_there_is_none(self) -> None:
+        self.assertNotIn("Last checked", render_pin_body(["stale"]))
+
+    def test_an_unchanged_list_leaves_the_issue_alone(self) -> None:
+        body = render_pin_body(["stale"], run_url="https://example.test/run/1")
+        listed = issue_list({"number": 9, "title": PIN_ISSUE_TITLE, "body": body, "author": BOT_AUTHOR})
+        with self.pins("stale"), patch("snapshot_drift_issue.run_gh", return_value=listed) as gh:
+            message = sync_pins(run_url="https://example.test/run/2")
+        self.assertEqual(gh.call_count, 1)
+        self.assertIn("left #9 as it is", message)
+
+    def test_the_issue_closes_once_every_pin_is_current(self) -> None:
+        listed = issue_list({"number": 9, "title": PIN_ISSUE_TITLE, "body": "b", "author": BOT_AUTHOR})
+        with self.pins(), patch("snapshot_drift_issue.run_gh", return_value=listed) as gh:
+            message = sync_pins(repo="owner/name")
+        self.assertIn("closed #9", message)
+        self.assertEqual([call.args[0][:2] for call in gh.call_args_list[1:]], [["issue", "comment"], ["issue", "close"]])
+
+    def test_a_pin_ahead_of_its_tag_is_not_tracked(self) -> None:
+        # Real: upstream moved ublue-os/remove-unwanted-software's v8 back 26
+        # commits. The advice is to leave the pin, so an issue listing it
+        # could never close.
+        for comparison, tracked in ((("behind", 0, 26), 0), (("ahead", 6, 0), 1), (("diverged", 2, 3), 1)):
+            with self.subTest(comparison=comparison):
+                with patch("maintenance_audit.query_github_comparison", return_value=comparison):
+                    advisory = describe_pin_drift("owner/action", "v8", "a" * 40, "b" * 40)
+                with self.pins(advisory):
+                    report = collect_stale_pins()
+                self.assertEqual(len(report.messages), tracked)
+                self.assertEqual(report.unchecked, [])
+
+    def test_a_downgrade_does_not_hide_the_pins_listed_after_it(self) -> None:
+        # The skipped advisory comes first, so stopping there would read as
+        # every pin being current and close the issue.
+        with patch("maintenance_audit.query_github_comparison", return_value=("behind", 0, 26)):
+            downgrade = describe_pin_drift("owner/action", "v8", "a" * 40, "b" * 40)
+        with self.pins(downgrade, "stale"):
+            report = collect_stale_pins()
+        self.assertEqual(report, DriftReport(messages=["stale"]))
+
+    def test_the_run_url_cannot_be_passed_by_position(self) -> None:
+        with self.assertRaises(TypeError):
+            render_pin_body(["stale"], "https://example.test/run/1")
+
+    def test_the_issue_settings_cannot_be_passed_by_position(self) -> None:
+        # Three of them are adjacent strings, so a positional call could swap
+        # them without any error. The unchecked report keeps gh out of it.
+        report = DriftReport(unchecked=["rate limited"])
+        with self.assertRaises(TypeError):
+            update_issue(report, "title", "subject", "compared", "cleared", render_pin_body, None, None)
+
+    def test_a_pin_that_could_not_be_compared_is_unchecked(self) -> None:
+        with patch("maintenance_audit.query_github_comparison", side_effect=RuntimeError("rate limited")):
+            advisory = describe_pin_drift("owner/action", "v8", "a" * 40, "b" * 40)
+        with self.pins("stale", advisory), patch("snapshot_drift_issue.run_gh") as gh:
+            message = sync_pins()
+        gh.assert_not_called()
+        self.assertIn("left the tracking issue as it is", message)
+
+    def test_every_check_that_cannot_reach_upstream_is_unchecked(self) -> None:
+        # Driven through the real checks: one that worded its failure another
+        # way would be filed as a stale pin on a network error.
+        with patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
+            report = collect_stale_pins()
+        self.assertEqual(report.messages, [])
+        self.assertTrue(report.unchecked)
+
+
 class MainTests(unittest.TestCase):
     def test_main_prints_the_outcome(self) -> None:
         with patch("snapshot_drift_issue.sync", return_value="did a thing") as synced:
-            with patch("builtins.print") as printed:
-                self.assertEqual(main(["--repo-root", str(REPO_ROOT), "--run-url", "u"]), 0)
-        printed.assert_called_once_with("did a thing")
+            with patch("snapshot_drift_issue.sync_pins", return_value="did another") as pins:
+                with patch("builtins.print") as printed:
+                    self.assertEqual(main(["--repo-root", str(REPO_ROOT), "--run-url", "u"]), 0)
+        self.assertEqual([call.args for call in printed.call_args_list], [("did a thing",), ("did another",)])
         self.assertEqual(synced.call_args.kwargs["run_url"], "u")
+        self.assertEqual(pins.call_args.kwargs["run_url"], "u")
 
     def test_main_never_fails_the_audit_over_issue_bookkeeping(self) -> None:
         # The audit's own exit code is the signal. A GitHub hiccup here must
         # not turn a green audit red, which would recreate the problem #129
         # was filed about.
+        # Trouble with the first issue must not skip the second either.
         with patch("snapshot_drift_issue.sync", side_effect=RuntimeError("gh exploded")):
-            with patch("builtins.print") as printed:
-                self.assertEqual(main([]), 0)
-        self.assertIn("Could not sync", printed.call_args.args[0])
-        self.assertIn("gh exploded", printed.call_args.args[0])
+            with patch("snapshot_drift_issue.sync_pins", side_effect=RuntimeError("gh broke again")):
+                with patch("builtins.print") as printed:
+                    self.assertEqual(main([]), 0)
+        self.assertEqual(
+            [call.args[0] for call in printed.call_args_list],
+            ["Could not sync the snapshot drift issue: gh exploded", "Could not sync the stale pin issue: gh broke again"],
+        )
 
 
 if __name__ == "__main__":
