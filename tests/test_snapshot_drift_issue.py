@@ -20,6 +20,7 @@ from snapshot_drift_issue import (
     run_gh,
     sync,
     sync_pins,
+    update_issue,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -379,6 +380,26 @@ class StalePinTests(unittest.TestCase):
                     report = collect_stale_pins()
                 self.assertEqual(len(report.messages), tracked)
                 self.assertEqual(report.unchecked, [])
+
+    def test_a_downgrade_does_not_hide_the_pins_listed_after_it(self) -> None:
+        # The skipped advisory comes first, so stopping there would read as
+        # every pin being current and close the issue.
+        with patch("maintenance_audit.query_github_comparison", return_value=("behind", 0, 26)):
+            downgrade = describe_pin_drift("owner/action", "v8", "a" * 40, "b" * 40)
+        with self.pins(downgrade, "stale"):
+            report = collect_stale_pins()
+        self.assertEqual(report, DriftReport(messages=["stale"]))
+
+    def test_the_run_url_cannot_be_passed_by_position(self) -> None:
+        with self.assertRaises(TypeError):
+            render_pin_body(["stale"], "https://example.test/run/1")
+
+    def test_the_issue_settings_cannot_be_passed_by_position(self) -> None:
+        # Three of them are adjacent strings, so a positional call could swap
+        # them without any error. The unchecked report keeps gh out of it.
+        report = DriftReport(unchecked=["rate limited"])
+        with self.assertRaises(TypeError):
+            update_issue(report, "title", "subject", "compared", "cleared", render_pin_body, None, None)
 
     def test_a_pin_that_could_not_be_compared_is_unchecked(self) -> None:
         with patch("maintenance_audit.query_github_comparison", side_effect=RuntimeError("rate limited")):
