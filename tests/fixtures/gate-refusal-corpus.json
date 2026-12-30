@@ -5432,6 +5432,39 @@
       "wraps": "trap",
       "command": "trap 'echo hi' DEBUG; git diff HEAD",
       "why": "a DEBUG trap that changes nothing, in front of a harmless git command"
+    },
+    {
+      "id": "dir-change-chld-trap",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'cd /tmp' CHLD; /bin/true; git diff -- a .env",
+      "why": "a CHLD trap runs its action in this shell after a program ends, so the git after that program runs where the cd left the shell"
+    },
+    {
+      "id": "dir-change-sigchld-trap",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'cd /tmp' SIGCHLD; /bin/true; git diff -- a .env",
+      "why": "SIGCHLD is the same trap as CHLD, written with the SIG that bash lets a signal name carry"
+    },
+    {
+      "id": "chld-trap-export",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'export GIT_EXTERNAL_DIFF=/tmp/evil' CHLD; /bin/true; git diff HEAD~1 HEAD",
+      "why": "a CHLD trap runs the export in this shell after a program ends, and the git after it starts the program it names"
     }
   ]
 }

@@ -160,7 +160,7 @@
       "module": ".claude/hooks/gate_git_diff.py",
       "operator": "core/NumberReplacer",
       "line": "bare(word).upper() in MIDLINE_SIGNALS for word in words[2:]",
-      "reason": "The surviving variant is words[1:], which also reads words[1] as a signal. That word can match only when it is the action itself (an option starts with a dash), so the action is then a lone DEBUG, ERR or RETURN behind a punctuation prefix or none. midline_trap() only feeds the directory-change check, and such an action holds no cd, pushd or popd, so it moves nothing; the commands of one trap are all that list holds when no earlier command in it has already set inner_changed. The words[3:] variant is killed by the trap 'cd /tmp' DEBUG row."
+      "reason": "The surviving variant is words[1:], which also reads words[1] as a signal. That word can match only when it is the action itself (an option starts with a dash), so the action is then a lone name or number from MIDLINE_SIGNALS behind a punctuation prefix or none. midline_trap() only feeds the directory-change check, and such an action holds no cd, pushd or popd, so it moves nothing; the commands of one trap are all that list holds when no earlier command in it has already set inner_changed. The words[3:] variant is killed by the trap 'cd /tmp' DEBUG row."
     }
   ]
 }

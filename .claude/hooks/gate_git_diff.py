@@ -249,6 +249,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -5262,17 +5263,22 @@ def trap_text(words: list[str]) -> str | None:
 
 
 # The signals whose `trap` action runs in the middle of the line: before every
-# simple command, after one that fails, and when a function or a sourced file
-# returns. bash reads the names in either case.
-MIDLINE_SIGNALS = frozenset({"DEBUG", "ERR", "RETURN"})
+# simple command, after one that fails, when a function or a sourced file
+# returns, and after a child process ends, which any program run from the line
+# is. bash reads the names in either case. It takes a real signal with or
+# without SIG and by its number too; the other three have only the one name.
+MIDLINE_SIGNALS = frozenset(
+    {"DEBUG", "ERR", "RETURN", "CHLD", "SIGCHLD", str(int(signal.SIGCHLD))}
+)
 
 
 def midline_trap(words: list[str]) -> bool:
     """Is `words` a `trap` whose action may run between the commands after it?
 
-    `trap 'cd /tmp' DEBUG; git diff -- a .env` runs git in /tmp (#1154). An
-    action for any other signal runs at exit or when the signal arrives, so a
-    cd in it is not held against the commands after the trap.
+    `trap 'cd /tmp' DEBUG; git diff -- a .env` runs git in /tmp (#1154), and so
+    does `trap 'cd /tmp' CHLD; /bin/true; git diff -- a .env` (#1156). An action
+    for any other signal runs at exit or when the signal arrives, so a cd in it
+    is not held against the commands after the trap.
     """
     return trap_text(words) is not None and any(
         bare(word).upper() in MIDLINE_SIGNALS for word in words[2:]

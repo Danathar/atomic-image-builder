@@ -168,6 +168,11 @@ change itself in a `trap` action. bash runs the action of a `DEBUG`, `ERR` or
 action as running only when the script ends passes them. A gate passes the rows
 by applying what such an action changes to the commands after the trap.
 `allow-debug-trap` keeps a trap that changes nothing open.
+The `dir-change-chld-trap`, `dir-change-sigchld-trap` and `chld-trap-export`
+rows ([#1156](https://github.com/Danathar/atomic-image-builder/issues/1156)) do
+the same with a `CHLD` trap, which bash runs after any program the line starts
+has ended. bash takes that name with and without `SIG`, so a gate has to know
+both.
 
 ## A row
 

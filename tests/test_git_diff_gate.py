@@ -33,6 +33,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import string
 import subprocess
 import sys
@@ -2957,6 +2958,12 @@ class DirectoryChangeTests(unittest.TestCase):
             f"trap 'eval \"cd /tmp\"' DEBUG; {diff}",
             f"trap 'cd /tmp' ERR; false; {diff}",
             f"trap 'cd /tmp' RETURN; source /dev/null; {diff}",
+            # A child process ending is enough for this one (#1156).
+            f"trap 'cd /tmp' CHLD; /bin/true; {diff}",
+            f"trap 'cd /tmp' SIGCHLD; /bin/true; {diff}",
+            f"trap 'cd /tmp' chld; /bin/true; {diff}",
+            f"trap 'cd /tmp' SigChld; /bin/true; {diff}",
+            f"trap 'cd /tmp' {int(signal.SIGCHLD)}; /bin/true; {diff}",
             f"builtin trap 'cd /tmp' DEBUG; {diff}",
             f"eval \"trap 'cd /tmp' DEBUG\"; {diff}",
             f"source /dev/stdin <<< \"trap 'cd /tmp' DEBUG\"; {diff}",
@@ -2975,6 +2982,8 @@ class DirectoryChangeTests(unittest.TestCase):
         for command in (
             "trap 'cd /tmp' EXIT; git log -1",
             "trap 'cd /tmp' INT TERM; git log -1",
+            "trap 'cd /tmp' SIGINT 15; /bin/true; git log -1",
+            "trap 'echo hi' CHLD; /bin/true; git log -1",
             "trap 'echo hi' DEBUG; git log -1",
             "trap 'cd tests' DEBUG; git log -1",
             "git log -1; trap 'cd /tmp' DEBUG",
