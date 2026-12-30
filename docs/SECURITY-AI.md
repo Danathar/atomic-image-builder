@@ -380,6 +380,11 @@ Some of the above is mechanical rather than advisory, and that is deliberate:
   ([#1140](https://github.com/Danathar/atomic-image-builder/issues/1140)).
   A loop written with braces (`for i in 1 2; { ...; }`) and text handed to a
   shell there (`bash <<< '...'`) are read the same way.
+  A change in the action of a `DEBUG`, `ERR` or `RETURN` trap counts as one
+  written where the trap stands, since bash runs those between the commands of
+  the line (`trap 'cd /tmp' DEBUG; git diff -- a .env`). One in an `EXIT` trap
+  does not
+  ([#1154](https://github.com/Danathar/atomic-image-builder/issues/1154)).
   A later command counts when it stands in a quoted substitution of an
   assignment too (`cd /tmp; x="$(git diff -- a .env)"`)
   ([#1143](https://github.com/Danathar/atomic-image-builder/issues/1143)).

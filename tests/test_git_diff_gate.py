@@ -2945,6 +2945,45 @@ class DirectoryChangeTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn("out of this checkout before `git` runs", gate.refusal(command))
 
+    def test_a_change_in_a_trap_that_runs_mid_line_is_held_against_the_rest(self) -> None:
+        # bash runs these actions between the commands of the line (#1154).
+        diff = "git diff -- a .env"
+        for command in (
+            f"trap 'cd /tmp' DEBUG; {diff}",
+            f"trap 'cd /tmp' debug; {diff}",
+            f"trap -- 'cd /tmp' DEBUG; {diff}",
+            f"trap 'cd /tmp' EXIT DEBUG; {diff}",
+            f"trap 'echo hi; cd /tmp' DEBUG; {diff}",
+            f"trap 'eval \"cd /tmp\"' DEBUG; {diff}",
+            f"trap 'cd /tmp' ERR; false; {diff}",
+            f"trap 'cd /tmp' RETURN; source /dev/null; {diff}",
+            f"builtin trap 'cd /tmp' DEBUG; {diff}",
+            f"eval \"trap 'cd /tmp' DEBUG\"; {diff}",
+            f"source /dev/stdin <<< \"trap 'cd /tmp' DEBUG\"; {diff}",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(
+                    "`cd /tmp` may move the shell out of this checkout before `git` runs",
+                    gate.refusal(command) or "",
+                )
+        self.assertIn(
+            "stands in a loop",
+            gate.refusal(f"for i in 1 2; do {diff}; trap 'cd /tmp' DEBUG; done") or "",
+        )
+
+    def test_a_trap_that_moves_nothing_mid_line_is_left_alone(self) -> None:
+        for command in (
+            "trap 'cd /tmp' EXIT; git log -1",
+            "trap 'cd /tmp' INT TERM; git log -1",
+            "trap 'echo hi' DEBUG; git log -1",
+            "trap 'cd tests' DEBUG; git log -1",
+            "git log -1; trap 'cd /tmp' DEBUG",
+            "trap - DEBUG; git log -1",
+            "echo 'cd /tmp' DEBUG; git log -1",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(gate.refusal(command))
+
     def test_what_sourced_standard_input_sets_up_is_held_against_the_rest(self) -> None:
         # `source` runs the text in this shell, so its functions, traps and
         # directory changes outlive it (#1142).
