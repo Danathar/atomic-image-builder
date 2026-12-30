@@ -174,9 +174,10 @@ def render_body(messages: list[str], *, run_url: str | None = None) -> str:
 
 def render_pin_body(messages: list[str], *, run_url: str | None = None) -> str:
     lines = [
-        "The weekly maintenance audit compares each pinned action, container image",
-        "and cosign release with its upstream. These have moved on. Repositories the",
-        "tool generates ship most of these pins, so they get the older version:",
+        "The weekly maintenance audit compares each pinned action, container image,",
+        "cosign release and CI tool with its upstream. These have moved on.",
+        "Repositories the tool generates ship most of the pins that are not CI tools,",
+        "so they get the older version:",
         "",
     ]
     lines.extend(f"- {message}" for message in messages)

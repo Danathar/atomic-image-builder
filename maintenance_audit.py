@@ -110,6 +110,16 @@ REFRESH_WOULD_DOWNGRADE = "refreshing to it would downgrade the action"
 BEARER_CHALLENGE_PARAM_RE = re.compile(r'(\w+)="([^"]*)"')
 USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s+([^@\s]+)@([^\s#]+)")
 VERSION_TAG_RE = re.compile(r"^v(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
+# The three ways this repository's own workflows install a tool at a version:
+# a GitHub release download, `pip install name==version` and
+# `gem install name -v version`.
+RELEASE_DOWNLOAD_RE = re.compile(r"https://github\.com/(?P<name>[\w.-]+/[\w.-]+)/releases/download/(?P<version>v?\d[\w.]*)/")
+PIP_PIN_RE = re.compile(r"(?<!\S)(?P<name>[A-Za-z][\w.-]*)==(?P<version>\d[\w.]*)")
+GEM_PIN_RE = re.compile(r"\bgem install (?P<name>[\w-]+) -v (?P<version>\d[\w.]*)")
+SETUP_PYTHON_RE = re.compile(r"""^\s*python-version:\s*["']?(\d+)\.(\d+)""")
+# A release worth advising: no pre-release or development suffix.
+FINAL_VERSION_RE = re.compile(r"\d+(?:\.\d+){0,2}")
+REQUIRES_CLAUSE_RE = re.compile(r"\s*(~=|==|!=|>=|<=|>|<)\s*(\d+(?:\.\d+)*)(\.\*)?\s*")
 
 
 @dataclass(frozen=True)
@@ -541,7 +551,7 @@ def audit_action_update_availability(
     return findings
 
 
-def audit_shipped_pins() -> list[str]:
+def audit_shipped_pins(repo_root: Path = Path(__file__).resolve().parent) -> list[str]:
     """Every advisory about a pin that upstream has moved past.
 
     snapshot_drift_issue.py files the same list as a tracking issue, so a new
@@ -557,6 +567,7 @@ def audit_shipped_pins() -> list[str]:
         # The cosign version is a release pin rather than a digest, but it
         # ages the same way and nothing else here would notice it (#737).
         *audit_cosign_release(),
+        *audit_ci_tool_releases(repo_root),
     ]
 
 
@@ -613,7 +624,7 @@ def run_audit(
                 findings.extend(drift_findings)
                 advisories.extend(drift_advisories)
     if check_action_updates:
-        advisories.extend(audit_shipped_pins())
+        advisories.extend(audit_shipped_pins(repo_root))
         # Same gate, and for the same reason: this is the run that is allowed
         # to go and ask upstream whether a pin has gone stale. The offline
         # callers (--skip-upstream, from nightly-compliance and ai-fix) get
@@ -907,6 +918,140 @@ def audit_cosign_release() -> list[str]:
         "raising COSIGN_COMPATIBILITY_FLOOR rewrites generated repositories' workflows, "
         "so review the release notes before bumping."
     ]
+
+
+def iter_ci_tool_pins(repo_root: Path) -> dict[tuple[str, str, str], list[str]]:
+    """{(source, name, version): [workflow file, ...]} for every pinned CI tool.
+
+    Only this repository's own workflows are read. The bundled snapshots are
+    upstream's files, and their drift has a check of its own.
+    """
+    pins: dict[tuple[str, str, str], list[str]] = {}
+    directory = repo_root / WORKFLOW_DIRS[0]
+    for path in sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")]):
+        for line in path.read_text().splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            found = [("github", match) for match in RELEASE_DOWNLOAD_RE.finditer(line)]
+            if "pip install" in line:
+                found.extend(("pypi", match) for match in PIP_PIN_RE.finditer(line))
+            found.extend(("rubygems", match) for match in GEM_PIN_RE.finditer(line))
+            for source, match in found:
+                files = pins.setdefault((source, match.group("name"), match.group("version")), [])
+                if path.name not in files:
+                    files.append(path.name)
+    return pins
+
+
+def workflow_pythons(repo_root: Path, files: Sequence[str]) -> set[tuple[int, int]]:
+    """The Python versions the named workflows set up."""
+    pythons: set[tuple[int, int]] = set()
+    for name in files:
+        for line in (repo_root / WORKFLOW_DIRS[0] / name).read_text().splitlines():
+            match = SETUP_PYTHON_RE.match(line)
+            if match:
+                pythons.add((int(match.group(1)), int(match.group(2))))
+    return pythons
+
+
+def python_satisfies(python: tuple[int, int], requires_python: str) -> bool:
+    """Whether a Requires-Python specifier admits this minor version.
+
+    setup-python installs the newest patch of a minor version, so the patch is
+    taken to be higher than any a specifier names. A clause that cannot be read
+    is ignored, as pip ignores it.
+    """
+    version = (*python, 999)
+    for clause in requires_python.split(","):
+        match = REQUIRES_CLAUSE_RE.fullmatch(clause)
+        if match is None:
+            continue
+        operator, text, wildcard = match.groups()
+        bound = tuple(int(part) for part in text.split("."))
+        padded = bound + (0,) * (3 - len(bound))
+        if operator in ("==", "!="):
+            equal = version[: len(bound)] == bound if wildcard else version == padded
+            allowed = equal == (operator == "==")
+        elif operator == "~=":
+            allowed = version >= padded and version[: len(bound) - 1] == bound[:-1]
+        else:
+            allowed = {
+                ">=": version >= padded,
+                "<=": version <= padded,
+                ">": version > padded,
+                "<": version < padded,
+            }[operator]
+        if not allowed:
+            return False
+    return True
+
+
+def newest_installable_release(payload: object, pythons: set[tuple[int, int]]) -> str | None:
+    """The highest final PyPI release pip can install on every given Python.
+
+    `info.version` is the newest release whatever it requires, so advising it
+    can name one that the workflows cannot install.
+    """
+    releases = payload.get("releases") if isinstance(payload, dict) else None
+    if not isinstance(releases, dict):
+        return None
+    installable = [
+        version
+        for version, files in releases.items()
+        if FINAL_VERSION_RE.fullmatch(version)
+        and isinstance(files, list)
+        and any(
+            isinstance(file, dict)
+            and not file.get("yanked")
+            and all(python_satisfies(python, file.get("requires_python") or "") for python in pythons)
+            for file in files
+        )
+    ]
+    return max(installable, key=lambda version: tuple(int(part) for part in version.split(".")), default=None)
+
+
+def query_latest_tool_version(source: str, name: str, pythons: set[tuple[int, int]] | None = None) -> str:
+    if source == "github":
+        return query_latest_release(name)[0]
+    if source == "pypi":
+        url = f"https://pypi.org/pypi/{name}/json"
+    else:
+        url = f"https://rubygems.org/api/v1/versions/{name}/latest.json"
+    try:
+        payload = json.loads(fetch_bytes(url))
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid JSON response from {url}: {exc}") from exc
+    if source == "pypi":
+        version = newest_installable_release(payload, pythons or set())
+    else:
+        version = payload.get("version") if isinstance(payload, dict) else None
+    if not isinstance(version, str) or not version:
+        raise RuntimeError(f"Unexpected version payload from {url}")
+    return version
+
+
+def audit_ci_tool_releases(repo_root: Path) -> list[str]:
+    """Advise when a tool CI installs at a fixed version has a newer release.
+
+    These versions are typed into the workflows by hand. Renovate here only
+    reads Dockerfile FROM lines and Dependabot is not configured, so nothing
+    else says when one falls behind. The version is read from the workflow, so
+    a tool added there is checked without being listed here.
+    """
+    advisories: list[str] = []
+    for (source, name, version), files in sorted(iter_ci_tool_pins(repo_root).items()):
+        try:
+            latest = query_latest_tool_version(source, name, workflow_pythons(repo_root, files))
+        except RuntimeError as exc:
+            advisories.append(f"Unable to query the latest release of {name}: {exc}")
+            continue
+        # just, PyPI and RubyGems write versions without the "v".
+        if is_newer_version_available(f"v{version.removeprefix('v')}", f"v{latest.removeprefix('v')}"):
+            advisories.append(
+                f"CI tool {name} has released {latest}; the pinned version is {version}, in "
+                f"{', '.join(files)}. Move every file together, with the sha256 where one is recorded."
+            )
+    return advisories
 
 
 def query_latest_release(repo: str) -> tuple[str, dict[str, str]]:

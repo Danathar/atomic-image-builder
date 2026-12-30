@@ -34,11 +34,13 @@ from maintenance_audit import (
     audit_action_update_availability,
     audit_bluebuild_cli_image_pin,
     audit_brew_image_pin,
+    audit_ci_tool_releases,
     audit_container_trust_roots,
     audit_cosign_release,
     audit_disk_builder_image_pin,
     audit_local_snapshot,
     audit_pin_table_shapes,
+    audit_shipped_pins,
     audit_upstream_drift,
     audit_wrapper_release,
     describe_pin_drift,
@@ -50,16 +52,19 @@ from maintenance_audit import (
     github_api_json,
     github_repo_slug,
     is_newer_version_available,
+    iter_ci_tool_pins,
     iter_pinned_downloads,
     iter_pinned_refs,
     load_template_source,
     main,
     parse_version_tag,
     parse_wrapper_checksum,
+    python_satisfies,
     query_github_comparison,
     query_github_ref_sha,
     query_latest_github_semver_tag,
     query_latest_release,
+    query_latest_tool_version,
     query_remote_head,
     resolve_registry_tag_digest,
     run_audit,
@@ -621,7 +626,7 @@ class MaintenanceAuditTests(unittest.TestCase):
             "maintenance_audit.audit_brew_image_pin", return_value=[]
         ), patch("maintenance_audit.audit_disk_builder_image_pin", return_value=[]), patch(
             "maintenance_audit.audit_bluebuild_cli_image_pin", return_value=[]
-        ), patch("maintenance_audit.audit_wrapper_release", return_value=([], [])), patch("maintenance_audit.audit_cosign_release", return_value=[]):
+        ), patch("maintenance_audit.audit_wrapper_release", return_value=([], [])), patch("maintenance_audit.audit_cosign_release", return_value=[]), patch("maintenance_audit.audit_ci_tool_releases", return_value=[]):
             with patch(
                 "maintenance_audit.audit_action_update_availability", return_value=["stale pin"]
             ):
@@ -956,7 +961,7 @@ class ContainerTrustRootAuditTests(unittest.TestCase):
                         "maintenance_audit.audit_disk_builder_image_pin", return_value=[]
                     ), patch("maintenance_audit.audit_bluebuild_cli_image_pin", return_value=[]), patch(
                         "maintenance_audit.audit_wrapper_release", return_value=([], [])
-                    ), patch("maintenance_audit.audit_cosign_release", return_value=[]):
+                    ), patch("maintenance_audit.audit_cosign_release", return_value=[]), patch("maintenance_audit.audit_ci_tool_releases", return_value=[]):
                         repo_root = Path(__file__).resolve().parents[1]
                         run_audit(repo_root, skip_upstream=True, check_action_updates=False)
                         self.assertEqual(checked.call_count, 0)
@@ -1174,7 +1179,7 @@ class BrewPayloadPinAuditTests(unittest.TestCase):
         with patch("maintenance_audit.audit_brew_image_pin", return_value=["moved"]) as checked:
             with patch("maintenance_audit.audit_disk_builder_image_pin", return_value=[]), patch(
                 "maintenance_audit.audit_bluebuild_cli_image_pin", return_value=[]
-            ), patch("maintenance_audit.audit_wrapper_release", return_value=([], [])), patch("maintenance_audit.audit_cosign_release", return_value=[]):
+            ), patch("maintenance_audit.audit_wrapper_release", return_value=([], [])), patch("maintenance_audit.audit_cosign_release", return_value=[]), patch("maintenance_audit.audit_ci_tool_releases", return_value=[]):
                 with patch("maintenance_audit.audit_container_trust_roots", return_value=[]):
                     with patch("maintenance_audit.audit_action_update_availability", return_value=[]):
                         with patch("maintenance_audit.audit_action_pin_freshness", return_value=[]):
@@ -1232,7 +1237,7 @@ class DiskBuilderPinAuditTests(unittest.TestCase):
         with patch("maintenance_audit.audit_disk_builder_image_pin", return_value=["moved"]) as checked:
             with patch("maintenance_audit.audit_brew_image_pin", return_value=[]), patch(
                 "maintenance_audit.audit_bluebuild_cli_image_pin", return_value=[]
-            ), patch("maintenance_audit.audit_wrapper_release", return_value=([], [])), patch("maintenance_audit.audit_cosign_release", return_value=[]):
+            ), patch("maintenance_audit.audit_wrapper_release", return_value=([], [])), patch("maintenance_audit.audit_cosign_release", return_value=[]), patch("maintenance_audit.audit_ci_tool_releases", return_value=[]):
                 with patch("maintenance_audit.audit_container_trust_roots", return_value=[]):
                     with patch("maintenance_audit.audit_action_update_availability", return_value=[]):
                         with patch("maintenance_audit.audit_action_pin_freshness", return_value=[]):
@@ -1290,7 +1295,7 @@ class BlueBuildCliPinAuditTests(unittest.TestCase):
         with patch("maintenance_audit.audit_bluebuild_cli_image_pin", return_value=["moved"]) as checked:
             with patch("maintenance_audit.audit_brew_image_pin", return_value=[]), patch(
                 "maintenance_audit.audit_disk_builder_image_pin", return_value=[]
-            ), patch("maintenance_audit.audit_wrapper_release", return_value=([], [])), patch("maintenance_audit.audit_cosign_release", return_value=[]):
+            ), patch("maintenance_audit.audit_wrapper_release", return_value=([], [])), patch("maintenance_audit.audit_cosign_release", return_value=[]), patch("maintenance_audit.audit_ci_tool_releases", return_value=[]):
                 with patch("maintenance_audit.audit_container_trust_roots", return_value=[]):
                     with patch("maintenance_audit.audit_action_update_availability", return_value=[]):
                         with patch("maintenance_audit.audit_action_pin_freshness", return_value=[]):
@@ -1394,7 +1399,7 @@ class CosignReleaseAuditTests(unittest.TestCase):
                 "maintenance_audit.audit_disk_builder_image_pin", return_value=[]
             ), patch("maintenance_audit.audit_bluebuild_cli_image_pin", return_value=[]), patch(
                 "maintenance_audit.audit_wrapper_release", return_value=([], [])
-            ):
+            ), patch("maintenance_audit.audit_ci_tool_releases", return_value=[]):
                 with patch("maintenance_audit.audit_container_trust_roots", return_value=[]):
                     with patch("maintenance_audit.audit_action_update_availability", return_value=[]):
                         with patch("maintenance_audit.audit_action_pin_freshness", return_value=[]):
@@ -1408,6 +1413,162 @@ class CosignReleaseAuditTests(unittest.TestCase):
                             self.assertEqual(checked.call_count, 1)
                             self.assertIn("newer", advisories)
                             self.assertNotIn("newer", findings)
+
+
+class CiToolReleaseAuditTests(unittest.TestCase):
+    """The tools CI installs at a fixed version are checked for newer releases."""
+
+    WORKFLOW = """\
+      # pip install old==0.0.1
+      - run: |
+          pip install coverage==7.16.0 ruff==0.17.2
+          gem install bashcov -v 4.0.0 --no-document
+          curl -o just.tar.gz \\
+            https://github.com/casey/just/releases/download/1.59.0/just-1.59.0.tar.gz
+          test "$a"==1
+"""
+    PINS = {
+        ("pypi", "coverage", "7.16.0"),
+        ("pypi", "ruff", "0.17.2"),
+        ("rubygems", "bashcov", "4.0.0"),
+        ("github", "casey/just", "1.59.0"),
+    }
+
+    def _root(self, tmp: str, **workflows: str) -> Path:
+        directory = Path(tmp) / ".github/workflows"
+        directory.mkdir(parents=True)
+        for name, text in workflows.items():
+            (directory / f"{name}.yml").write_text(text)
+        return Path(tmp)
+
+    def _audit(self, latest: object, **workflows: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("maintenance_audit.query_latest_tool_version", side_effect=latest):
+                return audit_ci_tool_releases(self._root(tmp, **workflows))
+
+    def test_each_install_form_is_read_and_a_comment_is_not(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pins = iter_ci_tool_pins(self._root(tmp, ci=self.WORKFLOW, nightly=self.WORKFLOW))
+        self.assertEqual(set(pins), self.PINS)
+        for files in pins.values():
+            self.assertEqual(files, ["ci.yml", "nightly.yml"])
+
+    def test_every_tool_install_in_this_repository_is_read(self) -> None:
+        # A new spelling, such as `pip install "name==1.0"`, would otherwise
+        # leave that tool out of the audit without a word.
+        root = Path(__file__).resolve().parents[1]
+        installs = [
+            line
+            for path in sorted((root / ".github/workflows").glob("*.y*ml"))
+            for line in path.read_text().splitlines()
+            if re.search(r"pip install|gem install|/releases/download/", line) and not line.lstrip().startswith("#")
+        ]
+        self.assertTrue(installs)
+        for line in installs:
+            with self.subTest(line=line.strip()), tempfile.TemporaryDirectory() as tmp:
+                pins = iter_ci_tool_pins(self._root(tmp, ci=line))
+                self.assertEqual(len(pins), max(1, line.count("==")))
+
+    def test_a_newer_release_names_both_versions_and_every_file(self) -> None:
+        text = "pip install ruff==0.17.2"
+        (advisory,) = self._audit(["0.17.8"], ci=text, fix=text)
+        self.assertIn("ruff has released 0.17.8; the pinned version is 0.17.2, in ci.yml, fix.yml", advisory)
+
+    def test_versions_compare_with_or_without_a_leading_v(self) -> None:
+        url = "https://github.com/o/tool/releases/download/{}/tool.tar.gz"
+        for pinned, latest, count in (
+            ("1.59.0", "1.60.0", 1),
+            ("v2.15.1", "v2.19.0", 1),
+            ("v2.9.0", "2.10.0", 1),
+            ("1.60.0", "1.60.0", 0),
+            ("1.60.0", "1.59.0", 0),
+        ):
+            with self.subTest(pinned=pinned, latest=latest):
+                self.assertEqual(len(self._audit([latest], ci=url.format(pinned))), count)
+
+    def test_a_failed_query_is_said_so_and_the_rest_are_still_checked(self) -> None:
+        advisories = self._audit(
+            [RuntimeError("timed out"), "9.0.0"], ci="pip install coverage==7.16.0 ruff==0.17.2"
+        )
+        self.assertEqual(advisories[0], "Unable to query the latest release of coverage: timed out")
+        self.assertIn("ruff has released 9.0.0", advisories[1])
+
+    def test_each_source_is_asked_at_its_own_address(self) -> None:
+        with patch("maintenance_audit.query_latest_release", return_value=("v2.0.0", {})) as release:
+            self.assertEqual(query_latest_tool_version("github", "o/tool"), "v2.0.0")
+        release.assert_called_once_with("o/tool")
+        for source, body, url in (
+            ("pypi", b'{"releases": {"1.2.3": [{}]}}', "https://pypi.org/pypi/tool/json"),
+            ("rubygems", b'{"version": "1.2.3"}', "https://rubygems.org/api/v1/versions/tool/latest.json"),
+        ):
+            with self.subTest(source=source), patch("maintenance_audit.fetch_bytes", return_value=body) as fetch:
+                self.assertEqual(query_latest_tool_version(source, "tool"), "1.2.3")
+                fetch.assert_called_once_with(url)
+
+    def test_an_answer_without_a_version_is_an_error(self) -> None:
+        for body in (b"not json", b"\xff", b"[]", b"{}", b'{"releases": null}', b'{"releases": {"1.0": []}}'):
+            with self.subTest(body=body), patch("maintenance_audit.fetch_bytes", return_value=body):
+                with self.assertRaises(RuntimeError):
+                    query_latest_tool_version("pypi", "tool")
+
+    def test_a_release_needing_a_newer_python_is_not_advised(self) -> None:
+        releases = {
+            "7.16.0": [{"requires_python": ">=3.10"}],
+            "7.16.2": [{"requires_python": ">=3.10"}],
+            "7.17.0": [{"requires_python": ">=3.10", "yanked": True}],
+            "7.18.0rc1": [{"requires_python": ">=3.10"}],
+            "7.18.1": [{"requires_python": ">=3.11"}],
+        }
+        body = json.dumps({"info": {"version": "7.18.1"}, "releases": releases}).encode()
+        workflow = 'python-version: "3.10"\npip install coverage=={}'
+        with tempfile.TemporaryDirectory() as tmp, patch("maintenance_audit.fetch_bytes", return_value=body):
+            root = self._root(tmp, ci=workflow.format("7.16.0"))
+            (advisory,) = audit_ci_tool_releases(root)
+            self.assertIn("coverage has released 7.16.2;", advisory)
+            (root / ".github/workflows/ci.yml").write_text(workflow.format("7.16.2"))
+            self.assertEqual(audit_ci_tool_releases(root), [])
+
+    def test_every_workflow_python_has_to_be_able_to_install_it(self) -> None:
+        body = b'{"releases": {"1.0": [{"requires_python": "<3.12"}], "2.0": [{"requires_python": ">=3.11"}]}}'
+        with patch("maintenance_audit.fetch_bytes", return_value=body):
+            self.assertEqual(query_latest_tool_version("pypi", "tool", {(3, 11)}), "2.0")
+            self.assertEqual(query_latest_tool_version("pypi", "tool", {(3, 10)}), "1.0")
+            with self.assertRaises(RuntimeError):
+                query_latest_tool_version("pypi", "tool", {(3, 10), (3, 12)})
+
+    def test_requires_python_clauses(self) -> None:
+        for specifier, allowed in (
+            ("", True),
+            (">=3.10", True),
+            (">=3.10.1", True),
+            (">=3.11", False),
+            (">3.9", True),
+            ("<=3.10", False),
+            ("<4", True),
+            ("<3.10", False),
+            ("==3.*", True),
+            ("==3.10", False),
+            ("!=3.10.*", False),
+            (">=3.8, !=3.9.*", True),
+            ("~=3.8", True),
+            ("~=3.9.0", False),
+            (">=3.6.*", True),
+            ("nonsense", True),
+        ):
+            with self.subTest(specifier=specifier):
+                self.assertEqual(python_satisfies((3, 10), specifier), allowed)
+
+    def test_the_shipped_pin_list_includes_the_ci_tools(self) -> None:
+        # snapshot_drift_issue.py files this list, so being in it is what gets
+        # a stale tool into the tracking issue.
+        others = (
+            "audit_action_update_availability", "audit_action_pin_freshness", "audit_brew_image_pin",
+            "audit_disk_builder_image_pin", "audit_bluebuild_cli_image_pin", "audit_cosign_release",
+        )
+        with patch.multiple("maintenance_audit", **{name: lambda: [] for name in others}):
+            with patch("maintenance_audit.audit_ci_tool_releases", return_value=["old tool"]) as checked:
+                self.assertEqual(audit_shipped_pins(Path("/checkout")), ["old tool"])
+        checked.assert_called_once_with(Path("/checkout"))
 
 
 class WrapperReleaseAuditTests(unittest.TestCase):
@@ -1791,7 +1952,7 @@ class WrapperReleaseAuditTests(unittest.TestCase):
         # are collected.
         with patch("maintenance_audit.audit_wrapper_release", return_value=(["trailing"], ["unsure"])) as checked, patch(
             "maintenance_audit.audit_cosign_release", return_value=[]
-        ):
+        ), patch("maintenance_audit.audit_ci_tool_releases", return_value=[]):
             with patch("maintenance_audit.audit_disk_builder_image_pin", return_value=[]), patch(
                 "maintenance_audit.audit_bluebuild_cli_image_pin", return_value=[]
             ):
