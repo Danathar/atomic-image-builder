@@ -968,18 +968,18 @@ def python_satisfies(python: tuple[int, int], requires_python: str) -> bool:
             continue
         operator, text, wildcard = match.groups()
         bound = tuple(int(part) for part in text.split("."))
-        padded = bound + (0,) * (3 - len(bound))
+        # A shorter bound needs no zeros added: the patch above is higher anyway.
         if operator in ("==", "!="):
-            equal = version[: len(bound)] == bound if wildcard else version == padded
+            equal = version[: len(bound)] == bound if wildcard else version == bound
             allowed = equal == (operator == "==")
         elif operator == "~=":
-            allowed = version >= padded and version[: len(bound) - 1] == bound[:-1]
+            allowed = version >= bound and version[: len(bound) - 1] == bound[:-1]
         else:
             allowed = {
-                ">=": version >= padded,
-                "<=": version <= padded,
-                ">": version > padded,
-                "<": version < padded,
+                ">=": version >= bound,
+                "<=": version <= bound,
+                ">": version > bound,
+                "<": version < bound,
             }[operator]
         if not allowed:
             return False

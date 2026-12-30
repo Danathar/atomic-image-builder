@@ -1511,6 +1511,12 @@ class CiToolReleaseAuditTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     query_latest_tool_version("pypi", "tool")
 
+    def test_a_gem_version_that_is_not_text_is_an_error(self) -> None:
+        for body in (b'{"version": 5}', b'{"version": ""}'):
+            with self.subTest(body=body), patch("maintenance_audit.fetch_bytes", return_value=body):
+                with self.assertRaises(RuntimeError):
+                    query_latest_tool_version("rubygems", "tool")
+
     def test_a_release_needing_a_newer_python_is_not_advised(self) -> None:
         releases = {
             "7.16.0": [{"requires_python": ">=3.10"}],
@@ -1552,8 +1558,17 @@ class CiToolReleaseAuditTests(unittest.TestCase):
             (">=3.8, !=3.9.*", True),
             ("~=3.8", True),
             ("~=3.9.0", False),
+            ("~=3.10.0", True),
             (">=3.6.*", True),
             ("nonsense", True),
+            ("nonsense, <3.10", False),
+            # The patch python_satisfies assumes, where each operator turns.
+            ("==3.10.999", True),
+            ("~=3.10.999", True),
+            (">=3.10.999", True),
+            ("<=3.10.999", True),
+            (">3.10.999", False),
+            ("<3.10.999", False),
         ):
             with self.subTest(specifier=specifier):
                 self.assertEqual(python_satisfies((3, 10), specifier), allowed)
