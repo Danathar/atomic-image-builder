@@ -5261,6 +5261,24 @@ def trap_text(words: list[str]) -> str | None:
     return words[index] if index < len(words) else None
 
 
+# The signals whose `trap` action runs in the middle of the line: before every
+# simple command, after one that fails, and when a function or a sourced file
+# returns. bash reads the names in either case.
+MIDLINE_SIGNALS = frozenset({"DEBUG", "ERR", "RETURN"})
+
+
+def midline_trap(words: list[str]) -> bool:
+    """Is `words` a `trap` whose action may run between the commands after it?
+
+    `trap 'cd /tmp' DEBUG; git diff -- a .env` runs git in /tmp (#1154). An
+    action for any other signal runs at exit or when the signal arrives, so a
+    cd in it is not held against the commands after the trap.
+    """
+    return trap_text(words) is not None and any(
+        bare(word).upper() in MIDLINE_SIGNALS for word in words[2:]
+    )
+
+
 def shell_string_texts(invocation: Invocation) -> Iterator[str]:
     """The command strings an invocation hands to a child shell or program
     that name a gated command (`bash -c 'git log --stdin'`, `script -qc
@@ -6455,7 +6473,8 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             named_tokens.extend(inner_tokens)
             ran.extend(inner)
         # What a trap action runs, kept apart from `ran`: it runs later, so
-        # a cd in it does not move the commands after the trap.
+        # a cd in it does not move the commands after the trap, unless the
+        # trap is one that runs between them (midline_trap(), below).
         trap_ran: list[Invocation] = []
         for invocation_run in ran:
             trapped = trapped_commands(builtin_words(invocation_run))
@@ -6485,8 +6504,15 @@ def typed_refusal(command: str, cdpath: bool, changed: bool = False) -> str | No
             )
             for each in inner
         ]
+        midline_ran = [
+            each
+            for words in map(builtin_words, [*ran, *sourced_ran])
+            if midline_trap(words)
+            for *_, inner in trapped_commands(words)
+            for each in inner
+        ]
         inner_changed = before
-        for inner in [*ran[1:], *sourced_ran]:
+        for inner in [*ran[1:], *sourced_ran, *midline_ran]:
             moved = directory_change_leaves(inner, cdpath, reached, inner_changed)
             if left is None and moved is not None:
                 left = moved

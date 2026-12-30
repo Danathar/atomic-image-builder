@@ -159,6 +159,16 @@ after every change in the string, and a loop's body again after the changes
 inside it. `allow-loop-git` and `allow-function-beside-git` keep a loop and a
 function that change nothing open.
 
+The `dir-change-debug-trap`, `dir-change-err-trap`, `dir-change-return-trap`,
+`debug-trap-export` and `err-trap-export` rows
+([#1154](https://github.com/Danathar/atomic-image-builder/issues/1154)) put the
+change itself in a `trap` action. bash runs the action of a `DEBUG`, `ERR` or
+`RETURN` trap in the current shell in the middle of the line, so its `cd` or
+`export` reaches the git written after the trap. A gate that reads every trap
+action as running only when the script ends passes them. A gate passes the rows
+by applying what such an action changes to the commands after the trap.
+`allow-debug-trap` keeps a trap that changes nothing open.
+
 ## A row
 
 ```json

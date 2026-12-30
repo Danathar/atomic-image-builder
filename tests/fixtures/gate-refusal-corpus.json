@@ -5366,6 +5366,72 @@
       ],
       "command": "say() { echo hi; }; git log -1; say",
       "why": "a function that runs no git and changes nothing, called after a harmless git command"
+    },
+    {
+      "id": "dir-change-debug-trap",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'cd /tmp' DEBUG; git diff -- a .env",
+      "why": "a DEBUG trap runs its action in this shell before every simple command, so git runs outside any repository and prints both files"
+    },
+    {
+      "id": "dir-change-err-trap",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'cd /tmp' ERR; false; git diff -- a .env",
+      "why": "an ERR trap runs its action in this shell when a command fails, so the git after the failure runs where the cd left the shell"
+    },
+    {
+      "id": "dir-change-return-trap",
+      "class": "directory change",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'cd /tmp' RETURN; source /dev/null; git diff -- a .env",
+      "why": "a RETURN trap runs its action in this shell when a sourced file ends, so the git after it runs where the cd left the shell"
+    },
+    {
+      "id": "debug-trap-export",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'export GIT_EXTERNAL_DIFF=/tmp/evil' DEBUG; git diff HEAD~1 HEAD",
+      "why": "a DEBUG trap runs the export in this shell before the git, which then starts the program it names"
+    },
+    {
+      "id": "err-trap-export",
+      "class": "environment",
+      "verdict": "refuse",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'export GIT_EXTERNAL_DIFF=/tmp/evil' ERR; false; git diff HEAD~1 HEAD",
+      "why": "an ERR trap runs the export in this shell when a command fails, and the git after it starts the program it names"
+    },
+    {
+      "id": "allow-debug-trap",
+      "class": "ordinary use",
+      "verdict": "allow",
+      "requires": [
+        "git diff"
+      ],
+      "wraps": "trap",
+      "command": "trap 'echo hi' DEBUG; git diff HEAD",
+      "why": "a DEBUG trap that changes nothing, in front of a harmless git command"
     }
   ]
 }
