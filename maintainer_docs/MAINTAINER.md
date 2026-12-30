@@ -298,8 +298,8 @@ can compare both snapshots decides. The audit itself still reports the failure
 as an advisory (or, for unloadable metadata, a failure) in the job summary.
 
 The same script keeps a second issue, *Pinned actions and images trail
-upstream*, by the same rules. It lists every action, image and cosign pin the
-audit advises refreshing, because those advisories went unread too: every audit
+upstream*, by the same rules. It lists every action, image, cosign and CI tool
+pin the audit advises refreshing, because those advisories went unread too: every audit
 run from early October to late December 2026 named the Homebrew image pin, and
 it was not moved. A pin whose tag moved backwards is left out, since the advice
 there is to do nothing.
