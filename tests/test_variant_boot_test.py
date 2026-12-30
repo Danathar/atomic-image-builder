@@ -41,6 +41,7 @@ from variant_boot_test import (
     boot,
     build,
     compare_with_upstream,
+    fault_for,
     generate,
     guest_script,
     host_failure,
@@ -591,6 +592,20 @@ class BlameTests(unittest.TestCase):
         self.assertIn("Unknown", compare_with_upstream(ours, booted(reached=False)))
 
 
+class FaultTests(unittest.TestCase):
+    def test_a_failure_before_any_boot_is_blamed_by_its_stage(self) -> None:
+        # None of these stages has a base boot to compare with, so each needs
+        # its own answer instead of "could not be compared".
+        for stage, blamed in (
+            ("generate", "atomic-image-builder: "),
+            ("setup", "The runner or bcvk, not the base: "),
+            ("host", "The runner or bcvk, not the base: "),
+            ("build", "Unclear from the stage alone: "),
+        ):
+            with self.subTest(stage=stage):
+                self.assertTrue(fault_for(stage).startswith(blamed), fault_for(stage))
+
+
 class BootTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -861,6 +876,61 @@ class IssueTests(unittest.TestCase):
                 body = create[create.index("--body") + 1]
                 self.assertNotIn("variant_boot_test.py run", body)
                 self.assertIn("Prepare the host", body)
+
+    def test_the_body_says_what_failed_and_whose_fault_it_is(self) -> None:
+        result = self.failed()
+        result.base_digest = "sha256:abc"
+        body = render_issue_body(result, run_url=None)
+        self.assertIn("\n\npodman build failed.\n\n", body)
+        self.assertIn("\n**Whose fault:** Unclear\n", body)
+        self.assertIn("| Base digest | `sha256:abc` |", body)
+        self.assertNotIn("Failed units", body)
+        self.assertNotIn("Run: ", body)
+
+    def test_a_job_that_recorded_nothing_is_blamed_on_the_runner_setup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            setup = load_result(Path(tmp) / "result.json", Slot(base_by_key("aurora"), CONTAINERFILE))
+        body = render_issue_body(setup, run_url=None)
+        self.assertIn("\n\nNo result was recorded: ", body)
+        self.assertIn("**Whose fault:** Runner setup, not the base", body)
+        self.assertIn("| Base digest | `not recorded` |", body)
+
+    def test_the_command_to_reproduce_names_the_method_only_when_it_is_not_the_default(self) -> None:
+        for method, args in ((CONTAINERFILE, ""), (BLUEBUILD, " --method bluebuild")):
+            with self.subTest(method=method):
+                self.assertIn(
+                    f"\npython3 variant_boot_test.py run --base bazzite{args} --work /var/tmp/aib-boot-bazzite\n",
+                    render_issue_body(self.failed(method), run_url=None),
+                )
+
+    def test_every_gh_call_names_the_repository_it_was_given(self) -> None:
+        passed = Result(base="bazzite", method=CONTAINERFILE, image_uri="x", stage="passed", passed=True)
+        listed = json.dumps([{"number": 4, "title": issue_title("bazzite"), "author": BOT_AUTHOR}])
+        for repo, named in (("o/r", True), (None, False)):
+            for result, issues in ((self.failed(), "[]"), (self.failed(), listed), (passed, listed)):
+                with self.subTest(repo=repo, passed=result.passed, issues=issues):
+                    with patch("variant_boot_test.run_gh", side_effect=lambda args, issues=issues: issues if args[1] == "list" else "") as gh:
+                        sync_issue(result, repo=repo, run_url=None)
+                    self.assertGreater(gh.call_count, 1)
+                    for call in gh.call_args_list:
+                        args = call.args[0]
+                        self.assertEqual("--repo" in args, named, args)
+                        if named:
+                            self.assertEqual(args[args.index("--repo") + 1], "o/r")
+
+    def test_a_pass_says_which_issues_it_closed_and_links_the_run(self) -> None:
+        passed = Result(base="bazzite", method=CONTAINERFILE, image_uri="x", stage="passed", passed=True)
+        listed = json.dumps([{"number": 4, "title": issue_title("bazzite"), "author": BOT_AUTHOR}])
+        for issues, run_url, note, message in (
+            (listed, "https://run", "Passed again: https://run Closing automatically.", "bazzite passed; closed #4."),
+            (listed, None, "Passed again. Closing automatically.", "bazzite passed; closed #4."),
+            ("[]", None, None, "bazzite passed; no open issue."),
+        ):
+            with self.subTest(issues=issues, run_url=run_url):
+                with patch("variant_boot_test.run_gh", side_effect=lambda args, issues=issues: issues if args[1] == "list" else "") as gh:
+                    self.assertEqual(sync_issue(passed, repo=None, run_url=run_url), message)
+                notes = [call.args[0][-1] for call in gh.call_args_list if call.args[0][1] == "comment"]
+                self.assertEqual(notes, [note] if note else [])
 
     def test_the_body_names_the_failed_units_in_both_images(self) -> None:
         result = self.failed()
