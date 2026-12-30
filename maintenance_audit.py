@@ -116,6 +116,10 @@ VERSION_TAG_RE = re.compile(r"^v(\d+)(?:\.(\d+))?(?:\.(\d+))?$")
 RELEASE_DOWNLOAD_RE = re.compile(r"https://github\.com/(?P<name>[\w.-]+/[\w.-]+)/releases/download/(?P<version>v?\d[\w.]*)/")
 PIP_PIN_RE = re.compile(r"(?<!\S)(?P<name>[A-Za-z][\w.-]*)==(?P<version>\d[\w.]*)")
 GEM_PIN_RE = re.compile(r"\bgem install (?P<name>[\w-]+) -v (?P<version>\d[\w.]*)")
+SETUP_PYTHON_RE = re.compile(r"""^\s*python-version:\s*["']?(\d+)\.(\d+)""")
+# A release worth advising: no pre-release or development suffix.
+FINAL_VERSION_RE = re.compile(r"\d+(?:\.\d+){0,2}")
+REQUIRES_CLAUSE_RE = re.compile(r"\s*(~=|==|!=|>=|<=|>|<)\s*(\d+(?:\.\d+)*)(\.\*)?\s*")
 
 
 @dataclass(frozen=True)
@@ -939,7 +943,74 @@ def iter_ci_tool_pins(repo_root: Path) -> dict[tuple[str, str, str], list[str]]:
     return pins
 
 
-def query_latest_tool_version(source: str, name: str) -> str:
+def workflow_pythons(repo_root: Path, files: Sequence[str]) -> set[tuple[int, int]]:
+    """The Python versions the named workflows set up."""
+    pythons: set[tuple[int, int]] = set()
+    for name in files:
+        for line in (repo_root / WORKFLOW_DIRS[0] / name).read_text().splitlines():
+            match = SETUP_PYTHON_RE.match(line)
+            if match:
+                pythons.add((int(match.group(1)), int(match.group(2))))
+    return pythons
+
+
+def python_satisfies(python: tuple[int, int], requires_python: str) -> bool:
+    """Whether a Requires-Python specifier admits this minor version.
+
+    setup-python installs the newest patch of a minor version, so the patch is
+    taken to be higher than any a specifier names. A clause that cannot be read
+    is ignored, as pip ignores it.
+    """
+    version = (*python, 999)
+    for clause in requires_python.split(","):
+        match = REQUIRES_CLAUSE_RE.fullmatch(clause)
+        if match is None:
+            continue
+        operator, text, wildcard = match.groups()
+        bound = tuple(int(part) for part in text.split("."))
+        padded = bound + (0,) * (3 - len(bound))
+        if operator in ("==", "!="):
+            equal = version[: len(bound)] == bound if wildcard else version == padded
+            allowed = equal == (operator == "==")
+        elif operator == "~=":
+            allowed = version >= padded and version[: len(bound) - 1] == bound[:-1]
+        else:
+            allowed = {
+                ">=": version >= padded,
+                "<=": version <= padded,
+                ">": version > padded,
+                "<": version < padded,
+            }[operator]
+        if not allowed:
+            return False
+    return True
+
+
+def newest_installable_release(payload: object, pythons: set[tuple[int, int]]) -> str | None:
+    """The highest final PyPI release pip can install on every given Python.
+
+    `info.version` is the newest release whatever it requires, so advising it
+    can name one that the workflows cannot install.
+    """
+    releases = payload.get("releases") if isinstance(payload, dict) else None
+    if not isinstance(releases, dict):
+        return None
+    installable = [
+        version
+        for version, files in releases.items()
+        if FINAL_VERSION_RE.fullmatch(version)
+        and isinstance(files, list)
+        and any(
+            isinstance(file, dict)
+            and not file.get("yanked")
+            and all(python_satisfies(python, file.get("requires_python") or "") for python in pythons)
+            for file in files
+        )
+    ]
+    return max(installable, key=lambda version: tuple(int(part) for part in version.split(".")), default=None)
+
+
+def query_latest_tool_version(source: str, name: str, pythons: set[tuple[int, int]] | None = None) -> str:
     if source == "github":
         return query_latest_release(name)[0]
     if source == "pypi":
@@ -950,9 +1021,10 @@ def query_latest_tool_version(source: str, name: str) -> str:
         payload = json.loads(fetch_bytes(url))
     except ValueError as exc:
         raise RuntimeError(f"Invalid JSON response from {url}: {exc}") from exc
-    if source == "pypi" and isinstance(payload, dict):
-        payload = payload.get("info")
-    version = payload.get("version") if isinstance(payload, dict) else None
+    if source == "pypi":
+        version = newest_installable_release(payload, pythons or set())
+    else:
+        version = payload.get("version") if isinstance(payload, dict) else None
     if not isinstance(version, str) or not version:
         raise RuntimeError(f"Unexpected version payload from {url}")
     return version
@@ -969,7 +1041,7 @@ def audit_ci_tool_releases(repo_root: Path) -> list[str]:
     advisories: list[str] = []
     for (source, name, version), files in sorted(iter_ci_tool_pins(repo_root).items()):
         try:
-            latest = query_latest_tool_version(source, name)
+            latest = query_latest_tool_version(source, name, workflow_pythons(repo_root, files))
         except RuntimeError as exc:
             advisories.append(f"Unable to query the latest release of {name}: {exc}")
             continue

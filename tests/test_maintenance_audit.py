@@ -59,6 +59,7 @@ from maintenance_audit import (
     main,
     parse_version_tag,
     parse_wrapper_checksum,
+    python_satisfies,
     query_github_comparison,
     query_github_ref_sha,
     query_latest_github_semver_tag,
@@ -1497,7 +1498,7 @@ class CiToolReleaseAuditTests(unittest.TestCase):
             self.assertEqual(query_latest_tool_version("github", "o/tool"), "v2.0.0")
         release.assert_called_once_with("o/tool")
         for source, body, url in (
-            ("pypi", b'{"info": {"version": "1.2.3"}}', "https://pypi.org/pypi/tool/json"),
+            ("pypi", b'{"releases": {"1.2.3": [{}]}}', "https://pypi.org/pypi/tool/json"),
             ("rubygems", b'{"version": "1.2.3"}', "https://rubygems.org/api/v1/versions/tool/latest.json"),
         ):
             with self.subTest(source=source), patch("maintenance_audit.fetch_bytes", return_value=body) as fetch:
@@ -1505,10 +1506,57 @@ class CiToolReleaseAuditTests(unittest.TestCase):
                 fetch.assert_called_once_with(url)
 
     def test_an_answer_without_a_version_is_an_error(self) -> None:
-        for body in (b"not json", b"\xff", b"[]", b"{}", b'{"info": null}', b'{"info": {"version": ""}}'):
+        for body in (b"not json", b"\xff", b"[]", b"{}", b'{"releases": null}', b'{"releases": {"1.0": []}}'):
             with self.subTest(body=body), patch("maintenance_audit.fetch_bytes", return_value=body):
                 with self.assertRaises(RuntimeError):
                     query_latest_tool_version("pypi", "tool")
+
+    def test_a_release_needing_a_newer_python_is_not_advised(self) -> None:
+        releases = {
+            "7.16.0": [{"requires_python": ">=3.10"}],
+            "7.16.2": [{"requires_python": ">=3.10"}],
+            "7.17.0": [{"requires_python": ">=3.10", "yanked": True}],
+            "7.18.0rc1": [{"requires_python": ">=3.10"}],
+            "7.18.1": [{"requires_python": ">=3.11"}],
+        }
+        body = json.dumps({"info": {"version": "7.18.1"}, "releases": releases}).encode()
+        workflow = 'python-version: "3.10"\npip install coverage=={}'
+        with tempfile.TemporaryDirectory() as tmp, patch("maintenance_audit.fetch_bytes", return_value=body):
+            root = self._root(tmp, ci=workflow.format("7.16.0"))
+            (advisory,) = audit_ci_tool_releases(root)
+            self.assertIn("coverage has released 7.16.2;", advisory)
+            (root / ".github/workflows/ci.yml").write_text(workflow.format("7.16.2"))
+            self.assertEqual(audit_ci_tool_releases(root), [])
+
+    def test_every_workflow_python_has_to_be_able_to_install_it(self) -> None:
+        body = b'{"releases": {"1.0": [{"requires_python": "<3.12"}], "2.0": [{"requires_python": ">=3.11"}]}}'
+        with patch("maintenance_audit.fetch_bytes", return_value=body):
+            self.assertEqual(query_latest_tool_version("pypi", "tool", {(3, 11)}), "2.0")
+            self.assertEqual(query_latest_tool_version("pypi", "tool", {(3, 10)}), "1.0")
+            with self.assertRaises(RuntimeError):
+                query_latest_tool_version("pypi", "tool", {(3, 10), (3, 12)})
+
+    def test_requires_python_clauses(self) -> None:
+        for specifier, allowed in (
+            ("", True),
+            (">=3.10", True),
+            (">=3.10.1", True),
+            (">=3.11", False),
+            (">3.9", True),
+            ("<=3.10", False),
+            ("<4", True),
+            ("<3.10", False),
+            ("==3.*", True),
+            ("==3.10", False),
+            ("!=3.10.*", False),
+            (">=3.8, !=3.9.*", True),
+            ("~=3.8", True),
+            ("~=3.9.0", False),
+            (">=3.6.*", True),
+            ("nonsense", True),
+        ):
+            with self.subTest(specifier=specifier):
+                self.assertEqual(python_satisfies((3, 10), specifier), allowed)
 
     def test_the_shipped_pin_list_includes_the_ci_tools(self) -> None:
         # snapshot_drift_issue.py files this list, so being in it is what gets
