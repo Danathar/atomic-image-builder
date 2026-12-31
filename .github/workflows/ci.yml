@@ -227,16 +227,38 @@ jobs:
 
       # Each turn puts its own interpreter first on PATH. setup-python leaves
       # `python3` meaning 3.15, so a test that starts `python3` would otherwise
-      # run 3.15 inside an earlier pass. `command -v` is on its own line so a
-      # missing interpreter fails the step instead of falling through to
-      # whichever `python3` comes next.
+      # run 3.15 inside another version's pass. `command -v` is on its own line
+      # so a missing interpreter fails the step instead of falling through to
+      # whichever `python3` comes next, and every version is looked up before
+      # any pass starts.
+      #
+      # The passes run at the same time. Each has a temporary directory of its
+      # own, because the tool keeps a fixed-name state directory in the
+      # temporary directory. Each pass's output is printed whole, and every
+      # exit status is collected, so one failure neither hides nor stops the
+      # other passes.
       - name: Check the unit suite on newer Python
         run: |
           set -euo pipefail
-          for version in 3.13 3.14 3.15; do
+          versions=(3.13 3.14 3.15)
+          declare -A bin pid
+          for version in "${versions[@]}"; do
             interpreter="$(command -v "python$version")"
-            PATH="${interpreter%/*}:$PATH" python3 -m unittest discover -s tests
+            bin[$version]="${interpreter%/*}"
           done
+          for version in "${versions[@]}"; do
+            scratch="$(mktemp -d)"
+            TMPDIR="$scratch" PATH="${bin[$version]}:$PATH" python3 -m unittest discover -s tests \
+              > "$RUNNER_TEMP/unit-$version.log" 2>&1 &
+            pid[$version]=$!
+          done
+          status=0
+          for version in "${versions[@]}"; do
+            result=passed
+            wait "${pid[$version]}" || { result=failed; status=1; }
+            printf 'Python %s %s\n%s\n' "$version" "$result" "$(<"$RUNNER_TEMP/unit-$version.log")"
+          done
+          exit "$status"
 
   # Line coverage says a line ran; this says whether a test would notice it
   # breaking. mutation_check.py mutates only the lines the pull request

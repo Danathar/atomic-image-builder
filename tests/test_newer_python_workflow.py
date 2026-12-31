@@ -8,8 +8,10 @@ ruleset requires.
 
 The step's shell is executed against stand-in interpreters rather than
 searched for version strings. setup-python leaves `python3` meaning the last
-version listed, so a body that reads correctly can still hand both passes'
-child processes the same interpreter, or skip a version and stay green.
+version listed, so a body that reads correctly can still hand every pass's
+child processes the same interpreter, or skip a version and stay green. The
+passes run at the same time, so a body can also lose a failed pass's exit
+status or output, or let two passes share a temporary directory.
 """
 
 from __future__ import annotations
@@ -35,9 +37,22 @@ SUITE_STEP = "Check the unit suite on newer Python"
 VERSIONS = ["3.13", "3.14", "3.15"]
 
 # Records which version's directory the script was found in, the name it was
-# started as, and its arguments.
+# started as, and its arguments. It then waits for every installed version to
+# have started, which only passes that run at the same time can satisfy.
 STUB = """#!{bash}
 printf '%s %s %s\\n' "{version}" "${{0##*/}}" "$*" >> "{log}"
+printf '%s\\n' "$TMPDIR" > "{started}/{version}"
+for other in {others}; do
+    until [[ -s "{started}/$other" ]]; do
+        if (( SECONDS >= 10 )); then
+            echo "python $other never started beside {version}"
+            exit 9
+        fi
+        "{sleep}" 0.05
+    done
+done
+echo "output of {version} on stdout"
+echo "output of {version} on stderr" >&2
 exit {code}
 """
 
@@ -62,11 +77,16 @@ class NewerPythonSetupTests(unittest.TestCase):
 
 
 class NewerPythonSuiteTests(unittest.TestCase):
-    def run_step(self, installed: list[str], failing: str | None = None) -> tuple[int, list[str]]:
+    def run_step(
+        self, installed: list[str], failing: str | None = None
+    ) -> tuple[int, list[str], str, list[str]]:
+        """Exit code, calls made, the step's output and each pass's TMPDIR."""
         bash = shutil.which("bash")
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "calls"
             log.touch()
+            started = Path(tmp) / "started"
+            started.mkdir()
             path = []
             # Newest first, as setup-python leaves PATH: bare `python3` is the
             # last version it was given.
@@ -75,35 +95,69 @@ class NewerPythonSuiteTests(unittest.TestCase):
                 bin_dir.mkdir()
                 for name in ("python3", f"python{version}"):
                     stub = bin_dir / name
-                    stub.write_text(STUB.format(bash=bash, version=version, log=log, code=int(version == failing)))
+                    stub.write_text(
+                        STUB.format(
+                            bash=bash,
+                            version=version,
+                            log=log,
+                            started=started,
+                            others=" ".join(installed),
+                            sleep=shutil.which("sleep"),
+                            code=int(version == failing),
+                        )
+                    )
                     stub.chmod(0o755)
                 path.append(str(bin_dir))
-            # Nothing else on PATH, so an interpreter installed on the machine
-            # running this test cannot stand in for a missing one.
+            # Nothing else on PATH but the one tool the step needs, so an
+            # interpreter installed on the machine running this test cannot
+            # stand in for a missing one.
+            tools = Path(tmp) / "tools"
+            tools.mkdir()
+            (tools / "mktemp").symlink_to(shutil.which("mktemp"))
+            path.append(str(tools))
             proc = subprocess.run(
                 [bash, "-e", "-c", step_run_body(CI_WORKFLOW, SUITE_STEP)],
-                env={"PATH": ":".join(path)},
+                env={"PATH": ":".join(path), "RUNNER_TEMP": tmp, "TMPDIR": tmp},
                 cwd=tmp,
                 capture_output=True,
                 text=True,
             )
-            return proc.returncode, log.read_text().splitlines()
+            scratch = [marker.read_text().strip() for marker in sorted(started.iterdir())]
+            # The TMPDIR the step itself was given is not a pass's own.
+            scratch = [directory for directory in scratch if directory != tmp]
+            return proc.returncode, log.read_text().splitlines(), proc.stdout, scratch
+
+    def assert_every_pass_ran_and_printed(self, calls: list[str], output: str) -> None:
+        self.assertEqual(sorted(calls), [f"{version} python3 -m unittest discover -s tests" for version in VERSIONS])
+        for version in VERSIONS:
+            self.assertIn(f"output of {version} on stdout", output)
+            self.assertIn(f"output of {version} on stderr", output)
 
     def test_each_version_runs_the_suite_with_python3_meaning_itself(self) -> None:
-        code, calls = self.run_step(VERSIONS)
-        self.assertEqual(code, 0)
-        self.assertEqual(calls, [f"{version} python3 -m unittest discover -s tests" for version in VERSIONS])
+        code, calls, output, _ = self.run_step(VERSIONS)
+        self.assertEqual(code, 0, output)
+        self.assert_every_pass_ran_and_printed(calls, output)
+        for version in VERSIONS:
+            self.assertIn(f"Python {version} passed", output)
 
-    def test_a_failure_on_either_version_fails_the_step(self) -> None:
+    def test_each_pass_has_its_own_temporary_directory(self) -> None:
+        _, _, output, scratch = self.run_step(VERSIONS)
+        self.assertEqual(len(set(scratch)), len(VERSIONS), output)
+
+    def test_a_failure_on_any_version_fails_the_step(self) -> None:
         for version in VERSIONS:
             with self.subTest(version=version):
-                self.assertNotEqual(self.run_step(VERSIONS, failing=version)[0], 0)
+                code, calls, output, _ = self.run_step(VERSIONS, failing=version)
+                self.assertEqual(code, 1, output)
+                self.assert_every_pass_ran_and_printed(calls, output)
+                self.assertIn(f"Python {version} failed", output)
 
     def test_a_missing_version_fails_the_step(self) -> None:
         for version in VERSIONS:
             with self.subTest(missing=version):
-                code, _ = self.run_step([other for other in VERSIONS if other != version])
+                code, calls, _, _ = self.run_step([other for other in VERSIONS if other != version])
                 self.assertNotEqual(code, 0)
+                self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
