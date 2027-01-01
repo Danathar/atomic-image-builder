@@ -689,6 +689,14 @@ class BootTests(unittest.TestCase):
             )
         return result, bcvk
 
+    def test_the_check_lists_cannot_be_passed_by_position(self) -> None:
+        # Packages and services are both lists of names, so a positional call
+        # could swap them without any error. The stub returns real output, so a
+        # boot that accepted them would finish instead of failing further in.
+        done = subprocess.CompletedProcess([], 0, "AIB-DONE\n", "")
+        with patch("variant_boot_test.subprocess.run", return_value=done), self.assertRaises(TypeError):
+            boot("localhost/aib-test:x", self.work / "boot-1", ("tmux",), ("podman.socket",))
+
     def test_a_timed_out_boot_keeps_what_the_guest_reported(self) -> None:
         # subprocess keeps a timed-out command's output as bytes even with
         # text=True; formatting them hid the guest's report in one b'...' line.
