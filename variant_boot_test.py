@@ -75,6 +75,12 @@ NIGHTLY_SLOTS: tuple[tuple[str, str], ...] = (
 # check whatever the tool generated.
 TEST_PACKAGES = ("tmux",)
 TEST_SERVICES = ("podman.socket",)
+# Removing a base package makes build.sh take its other path, one dnf5
+# transaction that removes and installs (#1121). mtr is a network diagnostic
+# tool that every base ships and no desktop or boot step needs. The generated
+# script only skips a removal the base does not have, which would leave that
+# path unbuilt and every check passing, so require_removal() fails such a build.
+TEST_REMOVED_PACKAGES = ("mtr",)
 TEST_OWNER = "aib-nightly"
 
 # Units that fail in an ephemeral VM for a reason that is not a defect of the
@@ -286,6 +292,7 @@ def test_config(slot: Slot) -> Config:
         image_desc=f"Nightly boot test of {slot.base.name}",
         packages=list(TEST_PACKAGES),
         services=list(TEST_SERVICES),
+        removed_packages=list(TEST_REMOVED_PACKAGES),
         signing_enabled=True,
         github_user=TEST_OWNER,
     )
@@ -405,6 +412,20 @@ def base_reference(base: BaseImage, log_path: Path) -> str:
 
 
 
+def require_removal(log_path: Path) -> None:
+    """Fail a build whose base did not have a package the test asks to remove."""
+    log = log_path.read_text()
+    # The expanded message only: the script's own source, which a build log can
+    # echo, says "$pkg" here.
+    absent = [name for name in TEST_REMOVED_PACKAGES if f"Skipping removal of {name} because it is not installed" in log]
+    if absent:
+        raise StageFailure(
+            "build",
+            f"The base image does not ship {', '.join(absent)}, so the removal was skipped and not tested.",
+            "The boot test itself, not the base or the tool: choose another package for TEST_REMOVED_PACKAGES in variant_boot_test.py.",
+        )
+
+
 def image_digest(reference: str) -> str:
     proc = subprocess.run(
         ["podman", "image", "inspect", "--format", "{{.Digest}}", reference],
@@ -416,7 +437,7 @@ def image_digest(reference: str) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def guest_script(packages: Sequence[str], services: Sequence[str]) -> str:
+def guest_script(packages: Sequence[str], services: Sequence[str], removed: Sequence[str] = ()) -> str:
     """The checks, as a bash script the guest runs once SSH is up."""
     return "\n".join(
         [
@@ -425,6 +446,9 @@ def guest_script(packages: Sequence[str], services: Sequence[str]) -> str:
             f'echo "{MARKER}STATE ${{state:-timeout}}"',
             f"for p in {' '.join(shlex.quote(p) for p in packages)}; do",
             f'  if rpm -q --quiet "$p"; then echo "{MARKER}CHECK package:$p pass"; else echo "{MARKER}CHECK package:$p fail not-installed"; fi',
+            "done",
+            f"for p in {' '.join(shlex.quote(p) for p in removed)}; do",
+            f'  if rpm -q --quiet "$p"; then echo "{MARKER}CHECK removed:$p fail still-installed"; else echo "{MARKER}CHECK removed:$p pass"; fi',
             "done",
             f"for s in {' '.join(shlex.quote(s) for s in services)}; do",
             '  enabled="$(systemctl is-enabled "$s" 2>&1)"; active="$(systemctl is-active "$s" 2>&1)"',
@@ -498,7 +522,7 @@ def write_units(directory: Path) -> Path:
     return directory
 
 
-def boot(image: str, log_dir: Path, *, packages: Sequence[str], services: Sequence[str]) -> Boot:
+def boot(image: str, log_dir: Path, *, packages: Sequence[str], services: Sequence[str], removed: Sequence[str] = ()) -> Boot:
     log_dir.mkdir(parents=True, exist_ok=True)
     units = write_units(log_dir.parent / "units")
     # The script travels as a file on a read-only virtiofs mount rather than
@@ -506,7 +530,7 @@ def boot(image: str, log_dir: Path, *, packages: Sequence[str], services: Sequen
     # read in the run's artifact.
     script_dir = log_dir / "checks"
     script_dir.mkdir(exist_ok=True)
-    (script_dir / "checks.sh").write_text(guest_script(packages, services) + "\n")
+    (script_dir / "checks.sh").write_text(guest_script(packages, services, removed) + "\n")
     command = [
         "bcvk", "ephemeral", "run-ssh",
         "--memory", VM_MEMORY,
@@ -620,6 +644,7 @@ def run_slot(slot: Slot, work: Path, *, keep_image: bool = False) -> Result:
         result.stage = "build"
         build(slot, context, work / "build.log")
         built = True
+        require_removal(work / "build.log")
         result.base_digest = image_digest(base_reference(slot.base, work / "build.log"))
         booted = None
         for attempt in (1, 2):
@@ -628,7 +653,7 @@ def run_slot(slot: Slot, work: Path, *, keep_image: bool = False) -> Result:
             # It is a retry of the boot only; the build is not repeated here
             # (build() itself repeats only a base pull the registry dropped).
             result.attempts = attempt
-            retry = boot(slot.tag, work / f"boot-{attempt}", packages=TEST_PACKAGES, services=TEST_SERVICES)
+            retry = boot(slot.tag, work / f"boot-{attempt}", packages=TEST_PACKAGES, services=TEST_SERVICES, removed=TEST_REMOVED_PACKAGES)
             judged = judge(retry)
             if booted is not None and judged[0] == "host":
                 # A retry bcvk never started says nothing about the image, so

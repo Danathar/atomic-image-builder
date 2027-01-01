@@ -53,6 +53,7 @@ from variant_boot_test import (
     parse_guest_output,
     plan,
     render_issue_body,
+    require_removal,
     run_slot,
     sync_issue,
     write_units,
@@ -157,6 +158,15 @@ class GenerateTests(unittest.TestCase):
             self.assertIn("tmux", build_sh)
             self.assertIn("systemctl enable podman.socket", build_sh)
             self.assertIn("FROM quay.io/fedora-ostree-desktops/sway-atomic", (context / "Containerfile").read_text())
+
+    def test_the_generated_project_removes_a_package_while_installing_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            context = Path(tmp) / "project"
+            generate(Slot(base_by_key("sway-atomic"), CONTAINERFILE), context)
+            build_sh = (context / "build_files" / "build.sh").read_text()
+        self.assertIn("dnf5 do -y --allowerasing", build_sh)
+        self.assertIn("for pkg in \\\n    mtr\n", build_sh)
+        self.assertIn('--action=remove "${packages_to_remove[@]}"', build_sh)
 
     def test_the_project_is_written_by_the_same_method_as_the_menus_local_build(self) -> None:
         # The test is only worth running if it builds what "Test build
@@ -444,7 +454,7 @@ class GuestScriptTests(unittest.TestCase):
     parser never sees.
     """
 
-    def run_script(self, *, state: str, installed: str, enabled: str, active: str, failed: str) -> str:
+    def run_script(self, *, state: str, installed: str, enabled: str, active: str, failed: str, removed: tuple[str, ...] = ()) -> str:
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp)
             stubs = {
@@ -466,7 +476,7 @@ exit 1
                 (bin_dir / name).chmod(0o755)
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
             proc = subprocess.run(
-                ["bash", "-c", guest_script(["tmux", "vim"], ["podman.socket"])], capture_output=True, text=True, env=env, check=False
+                ["bash", "-c", guest_script(["tmux", "vim"], ["podman.socket"], removed)], capture_output=True, text=True, env=env, check=False
             )
             return proc.stdout
 
@@ -487,6 +497,30 @@ exit 1
         self.assertEqual(statuses["package:vim"], ("fail", "not-installed"))
         self.assertEqual(statuses["service:podman.socket"], ("fail", "enabled=disabled,active=inactive"))
         self.assertEqual(units, [])
+
+    def test_a_removed_package_passes_only_when_it_is_gone(self) -> None:
+        output = self.run_script(state="running", installed="whois", enabled="enabled", active="active", failed="", removed=("mtr", "whois"))
+        _, _, checks, _ = parse_guest_output(output)
+        statuses = {c["name"]: (c["status"], c["detail"]) for c in checks}
+        self.assertEqual(statuses["removed:mtr"], ("pass", ""))
+        self.assertEqual(statuses["removed:whois"], ("fail", "still-installed"))
+
+
+class RequireRemovalTests(unittest.TestCase):
+    def check(self, log: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build.log"
+            path.write_text(log)
+            require_removal(path)
+
+    def test_a_skipped_removal_fails_the_build(self) -> None:
+        with self.assertRaises(StageFailure) as caught:
+            self.check("Skipping removal of mtr because it is not installed in the base image.\n")
+        self.assertEqual(caught.exception.stage, "build")
+        self.assertIn("mtr", caught.exception.summary)
+
+    def test_the_scripts_own_source_in_the_log_is_not_a_skip(self) -> None:
+        self.check('echo "Skipping removal of $pkg because it is not installed in the base image."\n')
 
 
 class ParseTests(unittest.TestCase):
@@ -704,7 +738,7 @@ class RunSlotTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.work = Path(self.tmp.name)
         self.slot = Slot(base_by_key("kinoite"), CONTAINERFILE)
-        for target, value in (("generate", None), ("build", None), ("base_reference", "quay.io/x:1"), ("image_digest", "sha256:abc")):
+        for target, value in (("generate", None), ("build", None), ("base_reference", "quay.io/x:1"), ("image_digest", "sha256:abc"), ("require_removal", None)):
             patcher = patch(f"variant_boot_test.{target}", return_value=value)
             setattr(self, target, patcher.start())
             self.addCleanup(patcher.stop)
@@ -729,6 +763,13 @@ class RunSlotTests(unittest.TestCase):
         self.assertEqual(boot.call_args.args[0], "quay.io/fedora-ostree-desktops/kinoite:44")
         self.assertEqual(result.upstream_failed_units, ["sddm.service"])
         self.assertIn("Upstream", result.fault)
+
+    def test_a_skipped_removal_fails_the_slot_without_booting(self) -> None:
+        self.require_removal.side_effect = StageFailure("build", "mtr was not there", "The boot test itself")
+        with patch("variant_boot_test.boot") as boot:
+            result = run_slot(self.slot, self.work)
+        self.assertEqual((result.passed, result.stage), (False, "build"))
+        boot.assert_not_called()
 
     def test_a_generate_failure_stops_before_anything_is_built(self) -> None:
         self.generate.side_effect = StageFailure("generate", "could not write", "atomic-image-builder: ...")
