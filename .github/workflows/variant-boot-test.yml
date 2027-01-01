@@ -135,8 +135,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils virtiofsd
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/bcvk.tar.gz" \
-            https://github.com/bootc-dev/bcvk/releases/download/v0.19.0/bcvk-x86_64-unknown-linux-gnu.tar.gz
-          echo "e6e3e2e8c13546d30481b035217442de78f2efe3e5a3bd3dbfb58d38345b4b98  $RUNNER_TEMP/bcvk.tar.gz" | sha256sum -c -
+            https://github.com/bootc-dev/bcvk/releases/download/v0.22.0/bcvk-x86_64-unknown-linux-gnu.tar.gz
+          echo "eb72198c0d36fab75bfcadbb6794a87afa6f496a4da6b1b34d27728243fa6474  $RUNNER_TEMP/bcvk.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/bcvk.tar.gz" -C "$RUNNER_TEMP/bin" bcvk-x86_64-unknown-linux-gnu
           mv "$RUNNER_TEMP/bin/bcvk-x86_64-unknown-linux-gnu" "$RUNNER_TEMP/bin/bcvk"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
