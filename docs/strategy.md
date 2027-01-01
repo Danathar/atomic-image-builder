@@ -60,6 +60,15 @@ If one of those commits wrote the faulty lines, check out `<previous-tag>`
 and try the same input. If `<previous-tag>` got it right, the bug is a
 regression of this release.
 
+Also check what the tool runs on. Under the aib wrapper that is this project's
+container, so a new Fedora release there can change what the tool does with no
+commit to the faulty file, as #1103 did in v0.14.0. If this prints anything,
+try the input in the container of each tag:
+
+```bash
+git diff <previous-tag>..<tag> -- Containerfile container/
+```
+
 If none of them did, the defect is older than this release, but that alone
 does not make it latent: a behavior can break in one release and be reported
 two releases later. Walk back one tag at a time, running the same `git log`
