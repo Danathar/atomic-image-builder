@@ -33,6 +33,12 @@ this if desired.
 
 Workflow Patcher Indentation Sensitivity
 ----------------------------------------
+Spelling is covered separately.  tests/test_workflow_spelling.py respells every
+key of each bundled workflow (quotes, a space before the colon, a trailing
+comment) and requires the same patched result.  Read a key by its parsed name
+(workflow_key, workflow_block_key, step_uses_action), never by comparing the
+text of the line: that skips the other spellings without a word.
+
 patch_workflow_signing_steps, ensure_workflow_job_env_entries, and the per-line
 patch_container_workflow / patch_bluebuild_workflow helpers in
 atomic_image_builder.py all depend on the exact indentation used by the bundled
