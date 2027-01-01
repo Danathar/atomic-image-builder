@@ -67,13 +67,14 @@ NIGHTLY_SLOTS: tuple[tuple[str, str], ...] = (
 
 # What the generated project is asked to add, chosen to exercise the two
 # customizations every user reaches for: a package, installed with dnf5 by the
-# generated build.sh, and a service, enabled by it. tmux is in the Fedora
-# repositories every base builds from, and podman.socket ships in every base
+# generated build.sh, and a service, enabled by it. figlet is in the Fedora
+# repositories every base builds from and no base ships it, so finding it is
+# the tool's doing, and podman.socket ships in every base
 # and is disabled by default, so "enabled and active" is the tool's doing.
 # sshd.service is deliberately not the test service: the VM needs it running
 # for bcvk to connect at all (see ROOTHOME_UNIT), which would pass the
 # check whatever the tool generated.
-TEST_PACKAGES = ("tmux",)
+TEST_PACKAGES = ("figlet",)
 TEST_SERVICES = ("podman.socket",)
 # Removing a base package makes build.sh take its other path, one dnf5
 # transaction that removes and installs (#1121). mtr is a network diagnostic
@@ -82,6 +83,26 @@ TEST_SERVICES = ("podman.socket",)
 # path unbuilt and every check passing, so require_removal() fails such a build.
 TEST_REMOVED_PACKAGES = ("mtr",)
 TEST_OWNER = "aib-nightly"
+
+# The package each base's desktop cannot do without, asked for after the swap:
+# an image that lost its desktop can still boot and settle with no failed unit.
+# Each is one of the tool's PROTECTED_DESKTOP_PACKAGES, and a base added to
+# BASE_IMAGES has to be given one here.
+DESKTOP_PACKAGES: dict[str, str] = {
+    "bazzite": "plasma-workspace",
+    "bazzite-gnome": "gnome-shell",
+    "bazzite-dx": "plasma-workspace",
+    "bazzite-dx-gnome": "gnome-shell",
+    "aurora": "plasma-workspace",
+    "aurora-dx": "plasma-workspace",
+    "bluefin": "gnome-shell",
+    "bluefin-dx": "gnome-shell",
+    "silverblue": "gnome-shell",
+    "kinoite": "plasma-workspace",
+    "sway-atomic": "sway",
+    "budgie-atomic": "budgie-desktop",
+    "cosmic-atomic": "cosmic-session",
+}
 
 # Units that fail in an ephemeral VM for a reason that is not a defect of the
 # image. Every entry carries the reason, and nothing is added without one: an
@@ -437,7 +458,7 @@ def image_digest(reference: str) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def guest_script(packages: Sequence[str], services: Sequence[str], removed: Sequence[str] = ()) -> str:
+def guest_script(packages: Sequence[str], services: Sequence[str], removed: Sequence[str] = (), desktop: str = "") -> str:
     """The checks, as a bash script the guest runs once SSH is up."""
     return "\n".join(
         [
@@ -449,6 +470,9 @@ def guest_script(packages: Sequence[str], services: Sequence[str], removed: Sequ
             "done",
             f"for p in {' '.join(shlex.quote(p) for p in removed)}; do",
             f'  if rpm -q --quiet "$p"; then echo "{MARKER}CHECK removed:$p fail still-installed"; else echo "{MARKER}CHECK removed:$p pass"; fi',
+            "done",
+            f"for p in {shlex.quote(desktop) if desktop else ''}; do",
+            f'  if rpm -q --quiet "$p"; then echo "{MARKER}CHECK desktop:$p pass"; else echo "{MARKER}CHECK desktop:$p fail not-installed"; fi',
             "done",
             f"for s in {' '.join(shlex.quote(s) for s in services)}; do",
             '  enabled="$(systemctl is-enabled "$s" 2>&1)"; active="$(systemctl is-active "$s" 2>&1)"',
@@ -522,7 +546,9 @@ def write_units(directory: Path) -> Path:
     return directory
 
 
-def boot(image: str, log_dir: Path, *, packages: Sequence[str], services: Sequence[str], removed: Sequence[str] = ()) -> Boot:
+def boot(
+    image: str, log_dir: Path, *, packages: Sequence[str], services: Sequence[str], removed: Sequence[str] = (), desktop: str = ""
+) -> Boot:
     log_dir.mkdir(parents=True, exist_ok=True)
     units = write_units(log_dir.parent / "units")
     # The script travels as a file on a read-only virtiofs mount rather than
@@ -530,7 +556,7 @@ def boot(image: str, log_dir: Path, *, packages: Sequence[str], services: Sequen
     # read in the run's artifact.
     script_dir = log_dir / "checks"
     script_dir.mkdir(exist_ok=True)
-    (script_dir / "checks.sh").write_text(guest_script(packages, services, removed) + "\n")
+    (script_dir / "checks.sh").write_text(guest_script(packages, services, removed, desktop) + "\n")
     command = [
         "bcvk", "ephemeral", "run-ssh",
         "--memory", VM_MEMORY,
@@ -653,7 +679,14 @@ def run_slot(slot: Slot, work: Path, *, keep_image: bool = False) -> Result:
             # It is a retry of the boot only; the build is not repeated here
             # (build() itself repeats only a base pull the registry dropped).
             result.attempts = attempt
-            retry = boot(slot.tag, work / f"boot-{attempt}", packages=TEST_PACKAGES, services=TEST_SERVICES, removed=TEST_REMOVED_PACKAGES)
+            retry = boot(
+                slot.tag,
+                work / f"boot-{attempt}",
+                packages=TEST_PACKAGES,
+                services=TEST_SERVICES,
+                removed=TEST_REMOVED_PACKAGES,
+                desktop=DESKTOP_PACKAGES[slot.base.key],
+            )
             judged = judge(retry)
             if booted is not None and judged[0] == "host":
                 # A retry bcvk never started says nothing about the image, so
