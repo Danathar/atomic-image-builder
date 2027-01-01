@@ -253,14 +253,17 @@ DISK_ARTIFACT_NAME = "${{ env.IMAGE_NAME }}-${{ matrix.disk-type }}"
 # and may carry a comment, which is the owner's and stays: the input this reads
 # is dropped either way, and a ternary left behind always picks the ARM runner.
 DISK_RUNNER_CHOICE_RE = re.compile(
-    r"""^(\s*runs-on:\s*)(['"]?)\$\{\{\s*inputs\.platform\s*==\s*'{1,2}amd64'{1,2}"""
+    r"""^(\s*(?:runs-on|"runs-on"|'runs-on')\s*:\s*)(['"]?)\$\{\{\s*inputs\.platform\s*==\s*'{1,2}amd64'{1,2}"""
     r"""\s*&&\s*'{1,2}([^']+)'{1,2}\s*\|\|\s*'{1,2}[^']+'{1,2}\s*\}\}\2(\s*(?:#.*)?)$"""
 )
 # The two conditions upstream ships on the platform input. The first gates a
 # step that only ever ran on ARM, so it goes with ARM; the second is now
-# always true, so only the condition goes.
-DISK_ARM_ONLY_IF = "if: inputs.platform == 'arm64'"
-DISK_NON_ARM_IF = "if: inputs.platform != 'arm64'"
+# always true, so only the condition goes. The key, the value and a comment are
+# read in every spelling, as the runner ternary above is.
+DISK_PLATFORM_IF_RE = re.compile(
+    r"""^\s*(?:if|"if"|'if')\s*:\s*(['"]?)inputs\.platform\s*(?P<operator>[=!]=)"""
+    r"""\s*'{1,2}arm64'{1,2}\1\s*(?:#.*)?$"""
+)
 # `BIB_IMAGE` as the bundled template spells it, in the workflow's env block
 # (`key: "value"`) and in image-template.env (`key="value"`). The reference is
 # matched on its repository and any tag or digest, so a repository written
@@ -268,7 +271,7 @@ DISK_NON_ARM_IF = "if: inputs.platform != 'arm64'"
 # different repository is the user's own choice of builder and passes through
 # untouched, the way every patcher here no-ops on text it does not recognise.
 DISK_BUILDER_IMAGE_RE = re.compile(
-    r"^(?P<prefix>\s*BIB_IMAGE[=:]\s*)(?P<quote>['\"]?)"
+    r"^(?P<prefix>\s*(?P<key_quote>['\"]?)BIB_IMAGE(?P=key_quote)\s*[=:]\s*)(?P<quote>['\"]?)"
     + re.escape(BOOTC_IMAGE_BUILDER_IMAGE_REPO)
     + r"(?:[:@][^'\"\s#]*)?(?P=quote)(?P<suffix>\s*(?:#.*)?)$"
 )
@@ -2126,6 +2129,11 @@ def workflow_block_key(stripped_line: str) -> str | None:
     to define the variable in, and the image shipped unsigned on a green run.
     """
     return workflow_key_name(WORKFLOW_BLOCK_KEY_RE.match(stripped_line))
+
+
+def is_cron_entry(stripped_line: str) -> bool:
+    """Whether a stripped line is a `- cron:` item, in any spelling of the key."""
+    return stripped_line.startswith("- ") and workflow_key(stripped_line.removeprefix("- ").lstrip()) == "cron"
 
 
 # The top-level `on:` key opening the trigger block, in every spelling YAML
@@ -7390,11 +7398,11 @@ class App:
                 continue
             line = pin_action_uses_line(line)
             stripped = line.strip()
-            if stripped.startswith("- cron:"):
+            if is_cron_entry(stripped):
                 indent = line[: len(line) - len(line.lstrip())]
                 output.append(f"{indent}- cron: '{DEFAULT_GITHUB_BUILD_CRON}'")
                 continue
-            if stripped.startswith("IMAGE_DESC:") and index not in scalar_body:
+            if workflow_key(stripped) == "IMAGE_DESC" and index not in scalar_body:
                 # Rewritten where it stands. A top-level, job or step env
                 # entry is equally the key, and writing it at two spaces
                 # moved a nested one out of its mapping (#524). A value
@@ -7661,9 +7669,10 @@ class App:
         # inputs.platform survives, so a third condition fails loudly instead
         # of shipping a workflow that cannot resolve it.
         def patch_step(step_lines: list[str]) -> list[str]:
-            if any(line.strip() == DISK_ARM_ONLY_IF for line in step_lines):
+            conditions = [DISK_PLATFORM_IF_RE.match(line) for line in step_lines]
+            if any(condition is not None and condition["operator"] == "==" for condition in conditions):
                 return []
-            return [line for line in step_lines if line.strip() != DISK_NON_ARM_IF]
+            return [line for line, condition in zip(step_lines, conditions) if condition is None]
 
         return patch_workflow_steps("\n".join(lines), patch_step)
 
@@ -7860,9 +7869,12 @@ class App:
         def patch_step(step_lines: list[str]) -> list[str]:
             if not step_lines:
                 return []
-            if not any(re.search(r"uses:\s+blue-build/github-action@", line) for line in step_lines):
+            if not step_uses_action(step_lines, "blue-build/github-action"):
                 return step_lines
-            with_index = next((idx for idx, step_line in enumerate(step_lines) if step_line.strip() == "with:"), None)
+            with_index = next(
+                (idx for idx, step_line in enumerate(step_lines) if workflow_block_key(step_line.strip()) == "with"),
+                None,
+            )
             if with_index is None:
                 return step_lines
             # The inputs go at the indent the owner's own inputs use. Written
@@ -7929,7 +7941,7 @@ class App:
             # used for rechunk/build_chunked_oci just above.
             step_lines = drop_entries(step_lines, wanted_keys)
             with_index = next(
-                idx for idx, step_line in enumerate(step_lines) if step_line.strip() == "with:"
+                idx for idx, step_line in enumerate(step_lines) if workflow_block_key(step_line.strip()) == "with"
             )
             return step_lines[: with_index + 1] + wanted_lines + step_lines[with_index + 1 :]
 
@@ -7955,7 +7967,7 @@ class App:
                 if stripped.startswith("#") and line_indent > replaced_cron_indent:
                     continue
                 replaced_cron_indent = None
-            if stripped.startswith("- cron:"):
+            if is_cron_entry(stripped):
                 indent = line[: len(line) - len(line.lstrip())]
                 output.append(f"{indent}- cron: '{DEFAULT_GITHUB_BUILD_CRON}'")
                 replaced_cron_indent = len(indent)
