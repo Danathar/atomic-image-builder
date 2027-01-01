@@ -1527,7 +1527,7 @@ class BuilderTests(unittest.TestCase):
             """
         )
         patched = app.patch_container_workflow(workflow)
-        self.assertIn("cosign-release: 'v3.1.5'", patched)
+        self.assertIn("cosign-release: 'v3.1.7'", patched)
         self.assertIn(
             "cosign sign --new-bundle-format=false --use-signing-config=false -y --key", patched
         )
@@ -1563,16 +1563,16 @@ class BuilderTests(unittest.TestCase):
         # The rewrite is a migration for repos generated against Cosign 2.x.
         # Before it checked the version it rewrote every value to the floor,
         # so an owner who bumped past it lost the bump on the next update.
-        for release in ("v2.6.3", "v3.0.0", "v3.1.1", "3.1.0"):
+        for release in ("v2.6.3", "v3.0.0", "v3.1.1", "3.1.0", "v3.1.5"):
             with self.subTest(release=release):
                 text = self.cosign_installer_step(f"          cosign-release: '{release}'")
                 self.assertEqual(
                     patch_cosign_compatibility(text),
-                    self.cosign_installer_step("          cosign-release: 'v3.1.5'"),
+                    self.cosign_installer_step("          cosign-release: 'v3.1.7'"),
                 )
 
     def test_patch_cosign_compatibility_leaves_newer_releases_alone(self) -> None:
-        for release in ("v3.1.5", "v3.2.0", "v3.10.1", "v4.0.0"):
+        for release in ("v3.1.7", "v3.2.0", "v3.10.1", "v4.0.0"):
             with self.subTest(release=release):
                 text = self.cosign_installer_step(f"          cosign-release: '{release}'")
                 self.assertEqual(patch_cosign_compatibility(text), text)
@@ -1603,7 +1603,7 @@ class BuilderTests(unittest.TestCase):
         text = self.cosign_installer_step('          cosign-release: "v2.6.3"  # bumped by hand')
         self.assertEqual(
             patch_cosign_compatibility(text),
-            self.cosign_installer_step('          cosign-release: "v3.1.5"  # bumped by hand'),
+            self.cosign_installer_step('          cosign-release: "v3.1.7"  # bumped by hand'),
         )
 
     def test_patch_cosign_compatibility_raises_an_unquoted_release(self) -> None:
@@ -1611,9 +1611,9 @@ class BuilderTests(unittest.TestCase):
         # Missing it left 2.x installed while the signing step still gained
         # flags only 2.6.0 and later accept, so `cosign sign` failed (#525).
         for line, expected in (
-            ("          cosign-release: v2.2.4", "          cosign-release: v3.1.5"),
-            ("          cosign-release: v2.2.4  # pinned", "          cosign-release: v3.1.5  # pinned"),
-            ("          'cosign-release' : \"v2.2.4\"", "          'cosign-release' : \"v3.1.5\""),
+            ("          cosign-release: v2.2.4", "          cosign-release: v3.1.7"),
+            ("          cosign-release: v2.2.4  # pinned", "          cosign-release: v3.1.7  # pinned"),
+            ("          'cosign-release' : \"v2.2.4\"", "          'cosign-release' : \"v3.1.7\""),
         ):
             with self.subTest(line=line):
                 patched = patch_cosign_compatibility(self.cosign_installer_step(line))
@@ -1642,7 +1642,7 @@ class BuilderTests(unittest.TestCase):
             """
         )
         patched = app.patch_container_workflow(workflow)
-        self.assertIn("      cosign-release: v3.1.5\n", patched)
+        self.assertIn("      cosign-release: v3.1.7\n", patched)
         self.assertNotIn("v2.2.4", patched)
         self.assertIn("cosign sign --new-bundle-format=false --use-signing-config=false -y", patched)
         self.assertIn(f'uses: "sigstore/cosign-installer@{ACTION_PINS["sigstore/cosign-installer"][0]}"', patched)
@@ -1677,7 +1677,7 @@ class BuilderTests(unittest.TestCase):
         patched = patch_cosign_compatibility(workflow_text)
         expected = workflow_text.replace(
             "        with:\n          cosign-release: '2.6.3'\n        env:",
-            "        with:\n          cosign-release: 'v3.1.5'\n        env:",
+            "        with:\n          cosign-release: 'v3.1.7'\n        env:",
         )
         self.assertNotEqual(expected, workflow_text, "the fixture must carry the installer's pin")
         self.assertEqual(patched, expected.rstrip("\n"))
@@ -1702,7 +1702,7 @@ class BuilderTests(unittest.TestCase):
         )
         patched = app.patch_container_workflow(workflow)
         self.assertIn("cosign-release: 'v4.0.0'", patched)
-        self.assertNotIn("v3.1.5", patched)
+        self.assertNotIn("v3.1.7", patched)
         self.assertIn("--new-bundle-format=false", patched)
 
     def test_patch_cosign_compatibility_bundled_snapshot_shape(self) -> None:
@@ -1839,7 +1839,7 @@ class BuilderTests(unittest.TestCase):
             """
         )
         patched = app.patch_container_workflow(workflow)
-        self.assertIn("cosign-release: 'v3.1.5'", patched)
+        self.assertIn("cosign-release: 'v3.1.7'", patched)
         self.assertIn("--new-bundle-format=false", patched)
         self.assertNotIn("cosign sign -y \\", patched)
 
