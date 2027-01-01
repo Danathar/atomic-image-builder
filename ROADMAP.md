@@ -60,13 +60,14 @@ How close the project is to the bar under "Current state", one row per
 tagged release. Only releases tagged after the bar was decided on 2026-10-01
 count. v0.10.0 (2026-09-21) came before it, so it does not.
 
-**Clean releases in a row: 1 of 3.**
+**Clean releases in a row: 0 of 3.**
 
-| Release | Date       | Containerfile regressions | BlueBuild regressions | Latent bugs found                                    | Unit coverage | Open five-stage correctness issues | Counts |
-| ------- | ---------- | ------------------------- | --------------------- | ---------------------------------------------------- | ------------- | ---------------------------------- | ------ |
-| v0.11.0 | 2026-10-05 | #695, #697                | none                  | #696, #698, #699, #700, #701, #702, #703, #704, #706 | 99%           | 0                                  | no     |
-| v0.12.0 | 2026-10-16 | #817                      | none                  | #810                                                 | 99%           | 0                                  | no     |
-| v0.13.0 | 2026-11-17 | none                      | none                  | none                                                 | 99%           | 0                                  | yes    |
+| Release | Date       | Containerfile regressions | BlueBuild regressions | Latent bugs found                                                                                       | Unit coverage | Open five-stage correctness issues | Counts |
+| ------- | ---------- | ------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------- | ------------- | ---------------------------------- | ------ |
+| v0.11.0 | 2026-10-05 | #695, #697, #1095         | #1095                 | #696, #698, #699, #700, #701, #702, #703, #704, #706                                                    | 99%           | 0                                  | no     |
+| v0.12.0 | 2026-10-16 | #817                      | none                  | #810                                                                                                    | 99%           | 0                                  | no     |
+| v0.13.0 | 2026-11-17 | none                      | none                  | none                                                                                                    | 99%           | 0                                  | yes    |
+| v0.14.0 | 2026-12-25 | #1103, #1122              | #1103, #1119, #1122   | #1088, #1089, #1090, #1094, #1095, #1096, #1098, #1099, #1101, #1102, #1104, #1105, #1107, #1110, #1111 | 99%           | 0                                  | no     |
 
 v0.11.0 was first recorded as clean. The audit of 2026-10-10 then found two
 bugs that v0.10.0 did not have, both in the update that rewrites an older
@@ -78,6 +79,12 @@ regression. They are listed as latent here. Tracing one further back could
 only make it a regression of a release older than this table, so it cannot
 change any *Counts*.
 
+Part of #1095, reported in December, is a v0.11.0 regression too. An update puts
+an older action version back in place of a newer one the owner accepted. Every
+release did that to a plain action line, so that part is latent. v0.11.0 began
+to do it to a line whose value is in quotes, which v0.10.0 left alone. Both
+build methods are affected. The row already said "no", so no count changes.
+
 v0.12.0 was also first recorded as clean, on its release day. Two scan and
 update bugs were reported against it afterwards, each through the pull request
 that fixed it. #817 is a regression: v0.12.0 (#723) made a regenerated
@@ -88,12 +95,22 @@ Update. At v0.11.0 the same repo got a Containerfile that built. #810, which des
 another person's tool-built image as one of yours, is latent: v0.10.0 already
 does the same.
 
-v0.13.0 counts as clean. No issue labelled bug has been opened since its
-release day (2026-11-17), none was open on that day, and the tagged commit's
-unit coverage of 99% meets the gate. Since the tag, the only changes to the
-tool itself are two template snapshot refreshes and the Fedora 45 base image
-bump, so a later report against it is unlikely to be new; if one comes, add it
-to this row and redo *Counts*.
+v0.13.0 counts as clean. No bug was open on its release day (2026-11-17), and
+the tagged commit's unit coverage of 99% meets the gate. The latent bugs listed
+for v0.14.0 are in v0.13.0 as well, but v0.13.0 did not introduce any of them.
+
+v0.14.0 is not clean. #1103, #1119 and #1122 have one cause. The tool takes the
+Fedora release it recommends from the system it runs on, and under the aib wrapper that
+is the container. v0.14.0 moved the container from Fedora 44 to 45 (#1013). With
+v0.13.0, a Fedora Atomic 44 system scanned through aib kept release 44. With
+v0.14.0, pressing Enter at the same questions gives an image of release 45. The
+tool's own code for this did not change, so a comparison of that file alone does
+not show it. Homebrew installs run on the user's own system and were not affected.
+
+The other 15 bugs in the row were reported on the release day too, and none
+worked in v0.13.0. All 18 were fixed on the main branch that same day. Bugs reported then
+that are outside scan, carry and build, such as sign-in, screen messages and key
+rotation, are not listed.
 
 After each tagged release, add a row and
 update the count above. [docs/strategy.md](docs/strategy.md) has the command
