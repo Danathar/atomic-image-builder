@@ -64,6 +64,7 @@ TARGETS = {
         "test_using_doc",
         "test_variant_boot_test",
         "test_workflow_dependencies",
+        "test_workflow_spelling",
     ),
     "coverage_badge.py": ("test_ci_coverage_workflow", "test_coverage_badge", "test_metrics_doc", "test_strategy_doc"),
     "format_markdown_tables.py": ("test_architecture_doc", "test_atomic_image_builder", "test_format_markdown_tables"),

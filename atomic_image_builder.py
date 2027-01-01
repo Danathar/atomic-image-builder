@@ -2133,7 +2133,7 @@ def workflow_block_key(stripped_line: str) -> str | None:
 
 def is_cron_entry(stripped_line: str) -> bool:
     """Whether a stripped line is a `- cron:` item, in any spelling of the key."""
-    return stripped_line.startswith("- ") and workflow_key(stripped_line[2:].lstrip()) == "cron"
+    return stripped_line.startswith("- ") and workflow_key(stripped_line.removeprefix("- ").lstrip()) == "cron"
 
 
 # The top-level `on:` key opening the trigger block, in every spelling YAML
