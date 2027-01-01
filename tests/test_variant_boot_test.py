@@ -523,6 +523,12 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual((stage, unexpected), ("checks", ["sddm.service"]))
         self.assertIn("sddm.service", summary)
 
+    def test_a_unit_bcvk_masks_is_not_allowlisted(self) -> None:
+        # The pinned bcvk masks bootloader-update.service in the VM, so seeing
+        # it fail means the mask is gone and the run should say so.
+        stage, _, unexpected = judge(booted(checks=passing_checks(), units=["bootloader-update.service"]))
+        self.assertEqual((stage, unexpected), ("checks", ["bootloader-update.service"]))
+
     def test_a_failed_check_fails_even_when_systemd_says_running(self) -> None:
         checks = [{"name": "service:podman.socket", "status": "fail", "detail": "enabled=disabled,active=inactive"}]
         self.assertEqual(judge(booted(state="running", checks=checks))[0], "checks")

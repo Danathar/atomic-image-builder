@@ -83,10 +83,6 @@ TEST_OWNER = "aib-nightly"
 # The upstream base is booted the same way when a check fails, but only to say
 # whose failure it is -- a unit failing in both is still a failure.
 ALLOWED_FAILED_UNITS: dict[str, str] = {
-    "bootloader-update.service": (
-        "bcvk boots the image's kernel directly from a virtiofs root, so there is no "
-        "/boot or /sysroot block device for bootupd to find"
-    ),
     "mcelog.service": (
         "seen in a VM on an AMD host: mcelog exits with 'AMD Processor family 25: mcelog does not support "
         "this processor'. The guest sees the host's CPU, so this follows the machine, not the image"

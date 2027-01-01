@@ -45,7 +45,7 @@ run agrees with CI instead of disagreeing in either direction:
 pip install coverage==7.16.0 ruff==0.17.2
 ```
 
-One test also needs [`just`](https://github.com/casey/just) — CI pins v1.59.0
+One test also needs [`just`](https://github.com/casey/just) — CI pins v1.60.0
 by sha256, the same way it pins hadolint and actionlint. It runs the generated
 Justfile's `spawn-vm` recipe with command stubs, because that recipe forwards
 arguments to another recipe and neither `just --fmt --check` nor a dry run
@@ -237,13 +237,15 @@ belong in it. To match CI locally, install the same release from
 `.github/actionlint.yaml` names `ubuntu-26.04` as a known runner label only
 because actionlint v1.7.12 predates that hosted image, which
 `variant-boot-test.yml` needs for its podman 5, QEMU and virtiofsd. That
-workflow also downloads bcvk v0.19.0 by sha256 to boot each generated image
+workflow also downloads bcvk v0.22.0 by sha256 to boot each generated image
 in a VM, and first runs bcvk's own CI host setup from `bootc-dev/actions` at a
 pinned commit; without it virtiofsd never starts on the hosted runner. Neither
 pin is bumped automatically. Move the bcvk version and sha256 with bcvk's
-releases; review the `bootc-actions` commit when its host setup changes, and
-keep the bcvk version that setup installs in step with the one pinned here.
-The same test runs on a Linux workstation with KVM, podman and bcvk:
+releases, and review the `bootc-actions` commit when its host setup changes.
+That setup still installs bcvk v0.19.0 of its own; the download pinned here
+goes ahead of it on `PATH`, so it is the one the test runs.
+The same test runs on a Linux workstation with KVM, podman and bcvk v0.22.0
+or newer (older releases leave `bootloader-update.service` failed in the VM):
 `python3 variant_boot_test.py run --base <key> --work /var/tmp/aib-boot`,
 where `<key>` is a `BASE_IMAGES` key such as `sway-atomic`. It pulls the base
 (2 to 6 GB compressed) and builds on top of it, so like any local podman
