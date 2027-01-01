@@ -2355,7 +2355,7 @@ def enclosing_workflow_key(lines: Sequence[str], item_index: int) -> str | None:
 # The oldest Cosign release the generated signing step works with. Workflows
 # pinned below it are raised to it; anything at or above it is the owner's
 # choice and stays. The bundled snapshot pins this same version.
-COSIGN_COMPATIBILITY_FLOOR = "v3.1.5"
+COSIGN_COMPATIBILITY_FLOOR = "v3.1.7"
 # A whole line that is the `cosign-release:` input: the key at the start of
 # the line, in any spelling, a value, and nothing after it but an optional
 # comment. Anchoring both ends is what keeps a shell line that merely

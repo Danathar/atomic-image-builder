@@ -1021,3 +1021,11 @@ repo without a disk_config/ directory at all is left untouched.
 Action required: none on a schedule. Both patchers only touch text this tool
 already generates or the BlueBuild image template ships, so there is nothing
 here for a user to configure by hand.
+
+Cosign Floor Ahead Of The Bundled Snapshot
+------------------------------------------
+v3.1.7 was pinned here before image-template moved past v3.1.5 (#1164, security
+fixes), so the containerfile snapshot's cosign-release line differs from its
+recorded upstream revision. This is a deliberate exception to leaving the
+snapshot unedited, because tests hold that line to COSIGN_COMPATIBILITY_FLOOR.
+A snapshot refresh must keep the newer value until upstream catches up.
