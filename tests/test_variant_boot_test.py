@@ -15,6 +15,7 @@ from atomic_image_builder import (
     BASE_IMAGES,
     BLUEBUILD_TEMPLATE_DIR,
     CONTAINERFILE_TEMPLATE_DIR,
+    PROTECTED_DESKTOP_PACKAGES,
     CommandError,
 )
 from variant_boot_test import (
@@ -24,11 +25,14 @@ from variant_boot_test import (
     BUILD_RETRY_PAUSE_SECONDS,
     BUILD_TIMEOUT_SECONDS,
     CONTAINERFILE,
+    DESKTOP_PACKAGES,
     GUEST_SCRIPT_MOUNT,
     HOST_ISSUE_TITLE,
     NIGHTLY_SLOTS,
     ROOTHOME_UNIT,
     SCHEDULE_OFFSET,
+    TEST_PACKAGES,
+    TEST_REMOVED_PACKAGES,
     WORST_CASE_SLOT_SECONDS,
     Boot,
     HeadlessGum,
@@ -53,6 +57,7 @@ from variant_boot_test import (
     parse_guest_output,
     plan,
     render_issue_body,
+    require_removal,
     run_slot,
     sync_issue,
     write_units,
@@ -108,6 +113,12 @@ class ScheduleTests(unittest.TestCase):
         self.assertIn("sway-atomic", str(caught.exception))
 
 
+class DesktopPackageTests(unittest.TestCase):
+    def test_every_base_names_a_desktop_package_the_tool_protects(self) -> None:
+        self.assertEqual(set(DESKTOP_PACKAGES), {base.key for base in BASE_IMAGES})
+        self.assertLessEqual(set(DESKTOP_PACKAGES.values()), set(PROTECTED_DESKTOP_PACKAGES))
+
+
 class PlanCommandTests(unittest.TestCase):
     def test_the_matrix_is_json_the_workflow_can_feed_to_fromJSON(self) -> None:
         with patch("builtins.print") as printed:
@@ -154,9 +165,18 @@ class GenerateTests(unittest.TestCase):
             context = Path(tmp) / "project"
             generate(Slot(base_by_key("sway-atomic"), CONTAINERFILE), context)
             build_sh = (context / "build_files" / "build.sh").read_text()
-            self.assertIn("tmux", build_sh)
+            self.assertIn("figlet", build_sh)
             self.assertIn("systemctl enable podman.socket", build_sh)
             self.assertIn("FROM quay.io/fedora-ostree-desktops/sway-atomic", (context / "Containerfile").read_text())
+
+    def test_the_generated_project_removes_a_package_while_installing_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            context = Path(tmp) / "project"
+            generate(Slot(base_by_key("sway-atomic"), CONTAINERFILE), context)
+            build_sh = (context / "build_files" / "build.sh").read_text()
+        self.assertIn("dnf5 do -y --allowerasing", build_sh)
+        self.assertIn("for pkg in \\\n    mtr\n", build_sh)
+        self.assertIn('--action=remove "${packages_to_remove[@]}"', build_sh)
 
     def test_the_project_is_written_by_the_same_method_as_the_menus_local_build(self) -> None:
         # The test is only worth running if it builds what "Test build
@@ -444,7 +464,9 @@ class GuestScriptTests(unittest.TestCase):
     parser never sees.
     """
 
-    def run_script(self, *, state: str, installed: str, enabled: str, active: str, failed: str) -> str:
+    def run_script(
+        self, *, state: str, installed: str, enabled: str, active: str, failed: str, removed: tuple[str, ...] = (), desktop: str = ""
+    ) -> str:
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = Path(tmp)
             stubs = {
@@ -466,7 +488,7 @@ exit 1
                 (bin_dir / name).chmod(0o755)
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
             proc = subprocess.run(
-                ["bash", "-c", guest_script(["tmux", "vim"], ["podman.socket"])], capture_output=True, text=True, env=env, check=False
+                ["bash", "-c", guest_script(["tmux", "vim"], ["podman.socket"], removed, desktop)], capture_output=True, text=True, env=env, check=False
             )
             return proc.stdout
 
@@ -487,6 +509,38 @@ exit 1
         self.assertEqual(statuses["package:vim"], ("fail", "not-installed"))
         self.assertEqual(statuses["service:podman.socket"], ("fail", "enabled=disabled,active=inactive"))
         self.assertEqual(units, [])
+
+    def test_a_removed_package_passes_only_when_it_is_gone(self) -> None:
+        output = self.run_script(state="running", installed="whois", enabled="enabled", active="active", failed="", removed=("mtr", "whois"))
+        _, _, checks, _ = parse_guest_output(output)
+        statuses = {c["name"]: (c["status"], c["detail"]) for c in checks}
+        self.assertEqual(statuses["removed:mtr"], ("pass", ""))
+        self.assertEqual(statuses["removed:whois"], ("fail", "still-installed"))
+
+    def test_the_desktop_package_passes_only_when_it_is_still_installed(self) -> None:
+        for installed, expected in (("sway", ("pass", "")), ("tmux", ("fail", "not-installed"))):
+            with self.subTest(installed=installed):
+                output = self.run_script(state="running", installed=installed, enabled="enabled", active="active", failed="", desktop="sway")
+                _, _, checks, _ = parse_guest_output(output)
+                statuses = {c["name"]: (c["status"], c["detail"]) for c in checks}
+                self.assertEqual(statuses["desktop:sway"], expected)
+
+
+class RequireRemovalTests(unittest.TestCase):
+    def check(self, log: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "build.log"
+            path.write_text(log)
+            require_removal(path)
+
+    def test_a_skipped_removal_fails_the_build(self) -> None:
+        with self.assertRaises(StageFailure) as caught:
+            self.check("Skipping removal of mtr because it is not installed in the base image.\n")
+        self.assertEqual(caught.exception.stage, "build")
+        self.assertIn("mtr", caught.exception.summary)
+
+    def test_the_scripts_own_source_in_the_log_is_not_a_skip(self) -> None:
+        self.check('echo "Skipping removal of $pkg because it is not installed in the base image."\n')
 
 
 class ParseTests(unittest.TestCase):
@@ -630,8 +684,18 @@ class BootTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, output, "")
 
         with patch("variant_boot_test.subprocess.run", side_effect=run) as bcvk:
-            result = boot("localhost/aib-test:x", log_dir, packages=("tmux",), services=("podman.socket",))
+            result = boot(
+                "localhost/aib-test:x", log_dir, packages=("tmux",), services=("podman.socket",), removed=("mtr",), desktop="sway"
+            )
         return result, bcvk
+
+    def test_the_check_lists_cannot_be_passed_by_position(self) -> None:
+        # Packages and services are both lists of names, so a positional call
+        # could swap them without any error. The stub returns real output, so a
+        # boot that accepted them would finish instead of failing further in.
+        done = subprocess.CompletedProcess([], 0, "AIB-DONE\n", "")
+        with patch("variant_boot_test.subprocess.run", return_value=done), self.assertRaises(TypeError):
+            boot("localhost/aib-test:x", self.work / "boot-1", ("tmux",), ("podman.socket",))
 
     def test_a_timed_out_boot_keeps_what_the_guest_reported(self) -> None:
         # subprocess keeps a timed-out command's output as bytes even with
@@ -657,7 +721,7 @@ class BootTests(unittest.TestCase):
         result, bcvk = self.boot("AIB-STATE running\nAIB-CHECK package:tmux pass\nAIB-DONE\n", journal="{}\n")
         log_dir = self.work / "boot-1"
         script = (log_dir / "checks" / "checks.sh").read_text()
-        self.assertEqual(script, guest_script(("tmux",), ("podman.socket",)) + "\n")
+        self.assertEqual(script, guest_script(("tmux",), ("podman.socket",), ("mtr",), "sway") + "\n")
         command = bcvk.call_args.args[0]
         self.assertEqual(command[:3], ["bcvk", "ephemeral", "run-ssh"])
         self.assertEqual(command[command.index("--systemd-units") + 1], str(self.work / "units"))
@@ -704,7 +768,7 @@ class RunSlotTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.work = Path(self.tmp.name)
         self.slot = Slot(base_by_key("kinoite"), CONTAINERFILE)
-        for target, value in (("generate", None), ("build", None), ("base_reference", "quay.io/x:1"), ("image_digest", "sha256:abc")):
+        for target, value in (("generate", None), ("build", None), ("base_reference", "quay.io/x:1"), ("image_digest", "sha256:abc"), ("require_removal", None)):
             patcher = patch(f"variant_boot_test.{target}", return_value=value)
             setattr(self, target, patcher.start())
             self.addCleanup(patcher.stop)
@@ -729,6 +793,19 @@ class RunSlotTests(unittest.TestCase):
         self.assertEqual(boot.call_args.args[0], "quay.io/fedora-ostree-desktops/kinoite:44")
         self.assertEqual(result.upstream_failed_units, ["sddm.service"])
         self.assertIn("Upstream", result.fault)
+
+    def test_the_generated_image_is_asked_about_the_swap_and_its_desktop(self) -> None:
+        with patch("variant_boot_test.boot", return_value=booted(checks=passing_checks())) as boot:
+            run_slot(self.slot, self.work)
+        asked = boot.call_args.kwargs
+        self.assertEqual((asked["packages"], asked["removed"], asked["desktop"]), (TEST_PACKAGES, TEST_REMOVED_PACKAGES, "plasma-workspace"))
+
+    def test_a_skipped_removal_fails_the_slot_without_booting(self) -> None:
+        self.require_removal.side_effect = StageFailure("build", "mtr was not there", "The boot test itself")
+        with patch("variant_boot_test.boot") as boot:
+            result = run_slot(self.slot, self.work)
+        self.assertEqual((result.passed, result.stage), (False, "build"))
+        boot.assert_not_called()
 
     def test_a_generate_failure_stops_before_anything_is_built(self) -> None:
         self.generate.side_effect = StageFailure("generate", "could not write", "atomic-image-builder: ...")
