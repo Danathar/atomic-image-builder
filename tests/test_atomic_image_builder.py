@@ -4937,6 +4937,86 @@ class BuilderTests(unittest.TestCase):
         generate_mock.assert_not_called()
         self.assertIn(("warn", "cosign, gh are required to rotate the signing key."), stub.messages)
 
+    def run_that_fails(self, *failing: str, stdout: str = "", stderr: str = "boom"):
+        """A stand-in for run() in which every command that starts with ``failing`` exits 1.
+
+        It obeys ``check`` as the real one does. A stand-in that ignores it
+        cannot tell a failure the caller handles from one that ends the screen.
+        """
+        succeed = self.signing_run_stub()
+
+        def fake_run(args, *, check=True, **options):
+            if tuple(args[: len(failing)]) != failing:
+                return succeed(args, check=check, **options)
+            proc = subprocess.CompletedProcess(list(args), 1, stdout, stderr)
+            if check:
+                raise CommandError(atomic_image_builder.command_failure_detail(args, proc))
+            return proc
+
+        return fake_run
+
+    def test_failed_github_lookups_mean_unknown_instead_of_ending_the_screen(self) -> None:
+        app = self.make_app()
+        app.gum = GumStub()
+        # gh prints GitHub's error as JSON on stdout when a lookup fails.
+        with patch("atomic_image_builder.run", side_effect=self.run_that_fails("gh", stdout='{"message":"Not Found"}')):
+            self.assertIsNone(app.remote_state_payload("example", "test-image"))
+            self.assertEqual(app.batch_check_state_files("example", [{"name": "test-image"}]), set())
+            self.assertEqual(app.repo_default_branch("example", "test-image"), "main")
+            self.assertFalse(app.image_build_succeeded("example", "test-image"))
+
+    def test_generate_and_upload_signing_key_explains_which_step_failed(self) -> None:
+        for failing, message in (
+            (("cosign", "generate-key-pair"), "Unable to generate a cosign keypair"),
+            (("gh", "secret", "set", "COSIGN_PASSWORD"), "Unable to upload COSIGN_PASSWORD"),
+        ):
+            with self.subTest(failing):
+                app = self.make_app()
+                app.gum = GumStub()
+                with patch("atomic_image_builder.run", side_effect=self.run_that_fails(*failing)):
+                    with self.assertRaisesRegex(CommandError, message):
+                        app.generate_and_upload_signing_key(
+                            "example", "test-image", upload_failed_note="x", half_complete_note="y"
+                        )
+
+    def test_generate_and_upload_signing_key_offers_a_retry_when_the_key_upload_fails(self) -> None:
+        for app, note in ((self.make_app(), "half complete"), (self.make_bluebuild_app(), "upload failed")):
+            with self.subTest(app.config.method):
+                app.gum = GumStub()
+                app.gum.confirm = lambda _prompt, default=False: False
+                fake_run = self.run_that_fails("gh", "secret", "set", "SIGNING_SECRET")
+                with patch("atomic_image_builder.run", side_effect=fake_run):
+                    self.assertIsNone(
+                        app.generate_and_upload_signing_key(
+                            "example", "test-image", upload_failed_note="upload failed", half_complete_note="half complete"
+                        )
+                    )
+                self.assertIn(("error", note), app.gum.messages)
+
+    def test_generate_and_upload_signing_key_uploads_nothing_without_a_complete_keypair(self) -> None:
+        for label, returncode, written in (
+            ("cosign failed after writing both files", 1, ("cosign.key", "cosign.pub")),
+            ("no private key", 0, ("cosign.pub",)),
+            ("no public key", 0, ("cosign.key",)),
+        ):
+            with self.subTest(label):
+                app = self.make_app()
+                app.gum = GumStub()
+                commands: list[str] = []
+
+                def fake_run(args, *, cwd=None, returncode=returncode, written=written, commands=commands, **_options):
+                    commands.append(args[0])
+                    for name in written:
+                        (cwd / name).write_text("KEY")
+                    return subprocess.CompletedProcess(list(args), returncode, "", "")
+
+                with patch("atomic_image_builder.run", side_effect=fake_run):
+                    with self.assertRaisesRegex(CommandError, "Unable to generate a cosign keypair"):
+                        app.generate_and_upload_signing_key(
+                            "example", "test-image", upload_failed_note="x", half_complete_note="y"
+                        )
+                self.assertEqual(commands, ["cosign"])
+
     def test_generate_and_upload_signing_key_skips_password_for_bluebuild(self) -> None:
         app = self.make_bluebuild_app()
         app.gum = GumStub()
@@ -7583,6 +7663,30 @@ class BuilderTests(unittest.TestCase):
                         app.do_build()
         self.assertIn(["gh", "repo", "delete", "example/test-image", "--yes"], run_calls)
 
+    def test_do_build_reports_the_first_failure_even_when_the_cleanup_fails_too(self) -> None:
+        for cleanup_works in (True, False):
+            with self.subTest(cleanup_works=cleanup_works):
+                app = self.make_app()
+                app.github_available = True
+                app.github_user = "example"
+                app.gum = GumStub()
+                fail_cleanup = self.run_that_fails("gh", "repo", "delete")
+
+                def fake_run(args, *, cleanup_works=cleanup_works, fail_cleanup=fail_cleanup, **options):
+                    if args[:3] == ["gh", "repo", "view"]:
+                        return subprocess.CompletedProcess(list(args), 1, "", "")
+                    if cleanup_works:
+                        return subprocess.CompletedProcess(list(args), 0, "", "")
+                    return fail_cleanup(args, **options)
+
+                with patch("atomic_image_builder.command_exists", return_value=True):
+                    with patch("atomic_image_builder.run", side_effect=fake_run):
+                        with patch.object(app, "ensure_signing_ready", side_effect=CommandError("signing failed")):
+                            with self.assertRaisesRegex(CommandError, "signing failed"):
+                                app.do_build()
+                told = ("warn", "I could not remove the new GitHub repo automatically.") in app.gum.messages
+                self.assertEqual(told, not cleanup_works)
+
     def test_do_build_never_deletes_a_repo_it_already_pushed_to(self) -> None:
         # The cleanup exists to remove an *empty* repo after a failed setup.
         # Once the push lands, that repo holds the user's configuration, and
@@ -7762,6 +7866,18 @@ class BuilderTests(unittest.TestCase):
         # A user who answered no to gh's "Authenticate Git with your GitHub
         # credentials?" is logged in, but git still asks for a password.
         self.assertEqual(self.github_password_for_a_push(""), "from-gh")
+
+    def test_looking_for_a_git_password_never_prompts(self) -> None:
+        # A prompt here would wait for an answer on a screen that shows none,
+        # whatever the user's shell asks for. setUp() puts os.environ back.
+        os.environ.update(GIT_TERMINAL_PROMPT="1", GIT_ASKPASS="/usr/bin/askpass", GCM_INTERACTIVE="always")
+        app = self.make_app()
+        with patch("atomic_image_builder.run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run_mock:
+            app.configure_temp_repo_push_login(Path("/nonexistent"))
+        lookup = run_mock.call_args_list[0]
+        self.assertEqual(lookup.args[0], ["git", "credential", "fill"])
+        silent = {"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+        self.assertEqual({name: lookup.kwargs["env"].get(name) for name in silent}, silent)
 
     def test_push_asks_the_users_own_credential_helper_first(self) -> None:
         helper = "\thelper = \"!f() { test $1 = get && printf 'username=me\\\\npassword=mine\\\\n'; }; f\"\n"
@@ -8261,6 +8377,8 @@ class BuilderTests(unittest.TestCase):
             if args[0] == "git":
                 return real_run(args, **{**options, "capture": True})
             if args[:3] == ["gh", "repo", "view"]:
+                # No such repo yet, which is an answer and not a failure.
+                self.assertIs(options.get("check"), False)
                 return subprocess.CompletedProcess(list(args), 1, "", "")
             return stand_in(args, **options)
 
@@ -8329,6 +8447,35 @@ class BuilderTests(unittest.TestCase):
                 published = self.published_files(origin)
                 self.assertIn("image-template.env", published)
                 self.assertIn("cosign.pub", published)
+
+    def published_workflow(self, origin: Path) -> str:
+        return subprocess.run(
+            ["git", "show", "main:.github/workflows/build.yml"], cwd=origin, text=True, capture_output=True, check=True
+        ).stdout
+
+    def test_new_and_updated_repos_get_the_workflow_this_tool_patches(self) -> None:
+        # The bundled template's own workflow also passes for a build, but it
+        # carries a placeholder description and different signing conditions.
+        template = (atomic_image_builder.CONTAINERFILE_TEMPLATE_DIR / ".github/workflows/build.yml").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            origin = self.use_git_settings(Path(tmp), "")
+            app = self.signed_in_app()
+            expected = app.patch_container_workflow(template)
+            self.assertNotEqual(expected, template)
+            self.assertEqual(self.run_with_real_git(app.do_build), "")
+            self.assertEqual(self.published_workflow(origin), expected)
+
+            # An update restores it when it is the only file that was lost.
+            repo_dir = Path(tmp) / "clone"
+            subprocess.run(["git", "clone", "-q", str(origin), str(repo_dir)], check=True, capture_output=True)
+            app.configure_temp_repo_git_identity(repo_dir)
+            subprocess.run(["git", "rm", "-q", ".github/workflows/build.yml"], cwd=repo_dir, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "Lose the workflow"], cwd=repo_dir, check=True)
+            subprocess.run(["git", "push", "-q", "origin", "HEAD"], cwd=repo_dir, check=True, capture_output=True)
+            self.assertNotIn(".github/workflows/build.yml", self.published_files(origin))
+            error = self.run_with_real_git(app.push_update, owner="example", repo="test-image", repo_dir=repo_dir)
+            self.assertEqual(error, "")
+            self.assertEqual(self.published_workflow(origin), expected)
 
     def test_rotate_signing_key_pushes_the_key_whatever_the_users_git_settings(self) -> None:
         # The new secrets are on GitHub before the commit, so a commit the
@@ -11006,6 +11153,15 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(result, SCAN_UNSUPPORTED_BASE)
         self.assertEqual(len(sections), 1)
         self.assertIn("custom image is not supported", " ".join(sections[0][1]))
+
+    def test_scanned_removals_alone_decide_whether_the_switch_needs_a_reset(self) -> None:
+        app = self.make_app()
+        app.config.scanned_removed = ["firefox"]
+        app.config.removed_packages = ["firefox"]
+        self.assertTrue(app.carried_scan_customizations())
+        # The user took it off the list again and removes another package.
+        app.config.removed_packages = ["toolbox"]
+        self.assertFalse(app.carried_scan_customizations())
 
     def test_scanned_image_owner_repo_parses_only_ghcr_owner_repo_refs(self) -> None:
         app = self.make_app()
